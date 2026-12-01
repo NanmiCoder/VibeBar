@@ -1,8 +1,10 @@
 mod pty_quota;
 mod storage;
+mod token_usage;
 
 use chrono::{DateTime, Utc};
 use pty_quota::QuotaSnapshot;
+use token_usage::LocalTokenUsageReport;
 use serde::Serialize;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -25,9 +27,10 @@ const BLUR_TOGGLE_SUPPRESS_MS: u64 = 320;
 pub struct AppStateSnapshot {
     pub snapshot: Option<QuotaSnapshot>,
     pub settings: AppSettings,
+    pub resolved_language: String,
     pub refreshing: bool,
     pub last_error: Option<String>,
-    pub cooldown_notice: Option<String>,
+    pub cooldown_remaining_secs: Option<u64>,
     pub agy_detected_path: Option<String>,
 }
 
@@ -36,12 +39,35 @@ struct SharedState {
     settings: AppSettings,
     refreshing: bool,
     last_error: Option<String>,
-    cooldown_notice: Option<String>,
+    cooldown_remaining_secs: Option<u64>,
     last_live_fetch: Option<Instant>,
     last_live_fetch_utc: Option<DateTime<Utc>>,
     last_blur_hide: Option<Instant>,
     /// Incremented ONLY when `refresh_interval_minutes` changes.
     schedule_epoch: u64,
+}
+
+fn detect_system_language() -> &'static str {
+    let locale = sys_locale::get_locale().unwrap_or_default();
+    if locale.to_ascii_lowercase().starts_with("zh") {
+        "zh"
+    } else {
+        "en"
+    }
+}
+
+fn resolve_language(pref: &str, system_lang: &str) -> &'static str {
+    match pref.trim().to_ascii_lowercase().as_str() {
+        "zh" => "zh",
+        "en" => "en",
+        _ => {
+            if system_lang.to_ascii_lowercase().starts_with("zh") {
+                "zh"
+            } else {
+                "en"
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -58,27 +84,35 @@ impl AppStateHandle {
         }
     }
 
+    fn effective_lang(&self) -> &'static str {
+        let pref = self.inner.0.lock().unwrap().settings.language.clone();
+        resolve_language(&pref, detect_system_language())
+    }
+
     fn view(&self) -> AppStateSnapshot {
         // Clone state and drop mutex BEFORE scanning PATH on disk.
-        let (snapshot, settings, refreshing, last_error, cooldown_notice) = {
+        let (snapshot, settings, refreshing, last_error, cooldown_remaining_secs) = {
             let guard = self.inner.0.lock().unwrap();
             (
                 guard.snapshot.clone(),
                 guard.settings.clone(),
                 guard.refreshing,
                 guard.last_error.clone(),
-                guard.cooldown_notice.clone(),
+                guard.cooldown_remaining_secs,
             )
         };
+        let resolved_language =
+            resolve_language(&settings.language, detect_system_language()).to_string();
         let detected = pty_quota::find_agy_binary(settings.custom_agy_path.as_deref())
             .ok()
             .map(|p| p.to_string_lossy().into_owned());
         AppStateSnapshot {
             snapshot,
             settings,
+            resolved_language,
             refreshing,
             last_error,
-            cooldown_notice,
+            cooldown_remaining_secs,
             agy_detected_path: detected,
         }
     }
@@ -126,17 +160,35 @@ fn format_tray_summary(snapshot: &QuotaSnapshot) -> (Option<String>, String) {
     }
 
     let tooltip = if parts.is_empty() {
-        "AgyQuota · Official CLI".to_string()
+        "AgyUsage · Official CLI".to_string()
     } else {
-        format!("AgyQuota · {}", parts.join(" | "))
+        format!("AgyUsage · {}", parts.join(" | "))
     };
     (short_title, tooltip)
+}
+
+fn build_tray_menu<R: tauri::Runtime, M: Manager<R>>(
+    manager: &M,
+    lang: &str,
+) -> tauri::Result<Menu<R>> {
+    let is_zh = lang == "zh";
+    let toggle_label = if is_zh { "显示 / 隐藏面板" } else { "Show / Hide Panel" };
+    let refresh_label = if is_zh { "立即刷新额度" } else { "Refresh Quota Now" };
+    let quit_label = if is_zh { "退出 AgyUsage" } else { "Quit AgyUsage" };
+
+    let toggle_i = MenuItem::with_id(manager, "toggle", toggle_label, true, None::<&str>)?;
+    let refresh_i = MenuItem::with_id(manager, "refresh", refresh_label, true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(manager)?;
+    let quit_i = MenuItem::with_id(manager, "quit", quit_label, true, None::<&str>)?;
+    Menu::with_items(manager, &[&toggle_i, &refresh_i, &sep, &quit_i])
 }
 
 fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
+    let lang = state.effective_lang();
+    let is_zh = lang == "zh";
     let (show_title, refreshing, snap) = {
         let guard = state.inner.0.lock().unwrap();
         (
@@ -147,7 +199,12 @@ fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
     };
 
     if refreshing {
-        let _ = tray.set_tooltip(Some("AgyQuota · Querying official agy /usage…"));
+        let tip = if is_zh {
+            "AgyUsage · 正在通过官方 agy /usage 查询…"
+        } else {
+            "AgyUsage · Querying official agy /usage…"
+        };
+        let _ = tray.set_tooltip(Some(tip));
         #[cfg(target_os = "macos")]
         {
             if show_title {
@@ -173,7 +230,12 @@ fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
         #[cfg(not(target_os = "macos"))]
         let _ = title;
     } else {
-        let _ = tray.set_tooltip(Some("AgyQuota · Click to check quota via official agy CLI"));
+        let tip = if is_zh {
+            "AgyUsage · 点击通过官方 agy CLI 查看额度与用量"
+        } else {
+            "AgyUsage · Click to check quota & local token usage"
+        };
+        let _ = tray.set_tooltip(Some(tip));
         #[cfg(target_os = "macos")]
         let _ = tray.set_title(Some(""));
     }
@@ -202,8 +264,7 @@ fn trigger_refresh(app: AppHandle, state: AppStateHandle, force: bool) {
             if elapsed < min_gap && guard.snapshot.is_some() {
                 if force {
                     let wait_s = (min_gap - elapsed).as_secs().max(1);
-                    guard.cooldown_notice =
-                        Some(format!("冷却保护中，请 {wait_s} 秒后再手动刷新"));
+                    guard.cooldown_remaining_secs = Some(wait_s);
                 }
                 drop(guard);
                 emit_state(&app, &state);
@@ -212,7 +273,7 @@ fn trigger_refresh(app: AppHandle, state: AppStateHandle, force: bool) {
         }
         guard.refreshing = true;
         guard.last_error = None;
-        guard.cooldown_notice = None;
+        guard.cooldown_remaining_secs = None;
         guard.settings.custom_agy_path.clone()
     };
 
@@ -227,7 +288,7 @@ fn trigger_refresh(app: AppHandle, state: AppStateHandle, force: bool) {
         {
             let mut guard = state.inner.0.lock().unwrap();
             guard.refreshing = false;
-            guard.cooldown_notice = None;
+            guard.cooldown_remaining_secs = None;
             match res {
                 Ok(snapshot) => {
                     storage::save_cached_snapshot(&snapshot);
@@ -430,14 +491,15 @@ fn update_settings(
     storage::save_settings(&clean)?;
 
     let pinned = clean.pinned;
-    let notify_scheduler = {
+    let (notify_scheduler, lang_changed) = {
         let mut guard = state.inner.0.lock().unwrap();
         let interval_changed =
             guard.settings.refresh_interval_minutes != clean.refresh_interval_minutes;
         let path_changed = guard.settings.custom_agy_path != clean.custom_agy_path;
+        let lang_changed = guard.settings.language != clean.language;
 
         guard.settings = clean;
-        guard.cooldown_notice = None;
+        guard.cooldown_remaining_secs = None;
         if path_changed {
             // Allow immediate manual refresh after changing the custom `agy` binary path.
             guard.last_live_fetch = None;
@@ -445,11 +507,19 @@ fn update_settings(
         if interval_changed {
             guard.schedule_epoch = guard.schedule_epoch.wrapping_add(1);
         }
-        interval_changed
+        (interval_changed, lang_changed)
     };
 
     if notify_scheduler {
         state.inner.1.notify_all();
+    }
+
+    if lang_changed {
+        if let Some(tray) = app.tray_by_id(TRAY_ID) {
+            if let Ok(menu) = build_tray_menu(&app, state.effective_lang()) {
+                let _ = tray.set_menu(Some(menu));
+            }
+        }
     }
 
     if let Some(window) = app.get_webview_window("main") {
@@ -458,6 +528,13 @@ fn update_settings(
 
     emit_state(&app, state.inner());
     Ok(state.view())
+}
+
+#[tauri::command]
+async fn scan_token_usage() -> Result<LocalTokenUsageReport, String> {
+    tauri::async_runtime::spawn_blocking(token_usage::scan_local_token_usage)
+        .await
+        .map_err(|e| format!("Local token scan task failed: {e}"))
 }
 
 #[tauri::command]
@@ -487,7 +564,7 @@ pub fn run() {
         settings: initial_settings,
         refreshing: false,
         last_error: None,
-        cooldown_notice: None,
+        cooldown_remaining_secs: None,
         last_live_fetch: None,
         last_live_fetch_utc: initial_utc,
         last_blur_hide: None,
@@ -522,14 +599,8 @@ pub fn run() {
                 });
             }
 
-            // Build native system tray icon + context menu
-            let toggle_i =
-                MenuItem::with_id(app, "toggle", "Show / Hide Panel", true, None::<&str>)?;
-            let refresh_i =
-                MenuItem::with_id(app, "refresh", "Refresh Quota Now", true, None::<&str>)?;
-            let sep = PredefinedMenuItem::separator(app)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Quit AgyQuota", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&toggle_i, &refresh_i, &sep, &quit_i])?;
+            // Build native system tray icon + localized context menu
+            let menu = build_tray_menu(app, shared.effective_lang())?;
 
             // macOS uses monochrome template icon (auto-inverts for light/dark menu bar);
             // Windows & Linux use dark-backed colored icon so it stays visible on light taskbars.
@@ -544,7 +615,7 @@ pub fn run() {
             let state_for_menu = shared.clone();
             let state_for_click = shared.clone();
             let builder = TrayIconBuilder::with_id(TRAY_ID)
-                .tooltip("AgyQuota · Official CLI")
+                .tooltip("AgyUsage · Official CLI")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
@@ -579,12 +650,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state,
             refresh_quota,
+            scan_token_usage,
             update_settings,
             hide_window,
             quit_app
         ])
         .run(tauri::generate_context!())
-        .expect("error while running AgyQuota");
+        .expect("error while running AgyUsage");
 }
 
 #[cfg(test)]
@@ -617,5 +689,15 @@ mod tests {
         let (title, tooltip) = format_tray_summary(&snap);
         assert_eq!(title.as_deref(), Some(" 88%"));
         assert!(tooltip.contains("Gemini 7d:88%"));
+    }
+
+    #[test]
+    fn resolves_language_from_preference_and_system_locale() {
+        assert_eq!(resolve_language("auto", "zh-Hans-CN"), "zh");
+        assert_eq!(resolve_language("auto", "zh_CN"), "zh");
+        assert_eq!(resolve_language("auto", "en-US"), "en");
+        assert_eq!(resolve_language("auto", "ja-JP"), "en");
+        assert_eq!(resolve_language("en", "zh-CN"), "en");
+        assert_eq!(resolve_language("zh", "en-US"), "zh");
     }
 }

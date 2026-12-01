@@ -569,7 +569,7 @@ pub fn fetch_live_quota(
 
     let sandbox_dir = dirs::config_dir()
         .unwrap_or_else(env::temp_dir)
-        .join("agy-quota")
+        .join("agy-usage")
         .join("pty-sandbox");
     let _ = std::fs::create_dir_all(&sandbox_dir);
 

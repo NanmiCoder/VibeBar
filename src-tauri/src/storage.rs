@@ -14,6 +14,8 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AppSettings {
+    /// UI & tray language: "auto" (follow OS locale), "en", or "zh".
+    pub language: String,
     /// Auto-refresh interval in minutes: 0 (manual), 15, 30, or 60.
     pub refresh_interval_minutes: u32,
     /// Optional explicit path to the official `agy` binary.
@@ -29,6 +31,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            language: "auto".to_string(),
             refresh_interval_minutes: 0, // Safe default: manual refresh only
             custom_agy_path: None,
             show_tray_title: true,
@@ -40,6 +43,11 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn sanitize(mut self) -> Self {
+        self.language = match self.language.trim().to_ascii_lowercase().as_str() {
+            "en" => "en".to_string(),
+            "zh" | "zh-cn" | "zh-hans" | "zh-tw" | "zh-hant" => "zh".to_string(),
+            _ => "auto".to_string(),
+        };
         if !ALLOWED_INTERVALS.contains(&self.refresh_interval_minutes) {
             self.refresh_interval_minutes = 0;
         }
@@ -56,6 +64,12 @@ impl AppSettings {
 }
 
 fn app_data_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("agy-usage")
+}
+
+fn legacy_data_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("agy-quota")
@@ -94,8 +108,9 @@ fn write_atomic_json(path: &Path, json: &str) -> Result<(), String> {
 
 pub fn load_settings() -> AppSettings {
     let path = settings_path();
-    fs::read_to_string(path)
-        .ok()
+    let fallback = legacy_data_dir().join("settings.json");
+    let raw = fs::read_to_string(&path).or_else(|_| fs::read_to_string(&fallback));
+    raw.ok()
         .and_then(|raw| serde_json::from_str::<AppSettings>(&raw).ok())
         .map(AppSettings::sanitize)
         .unwrap_or_default()
@@ -109,7 +124,10 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
 
 pub fn load_cached_snapshot() -> Option<QuotaSnapshot> {
     let path = cache_path();
-    let raw = fs::read_to_string(path).ok()?;
+    let fallback = legacy_data_dir().join("last-quota.json");
+    let raw = fs::read_to_string(&path)
+        .or_else(|_| fs::read_to_string(&fallback))
+        .ok()?;
     let mut snap = serde_json::from_str::<QuotaSnapshot>(&raw).ok()?;
     snap.cached = true;
     Some(snap)

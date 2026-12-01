@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "AgyQuota",
+  "productName": "AgyUsage",
   "version": "0.1.0",
-  "identifier": "io.github.agyquota.desktop",
+  "identifier": "io.github.agyusage.desktop",
   "build": {
     "frontendDist": "../ui"
   },
@@ -12,9 +12,9 @@
     "windows": [
       {
         "label": "main",
-        "title": "AgyQuota",
-        "width": 384,
-        "height": 564,
+        "title": "AgyUsage",
+        "width": 392,
+        "height": 604,
         "resizable": false,
         "fullscreen": false,
         "decorations": false,

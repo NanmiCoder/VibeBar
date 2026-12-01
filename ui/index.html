@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AgyQuota</title>
+    <title>AgyUsage</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -23,11 +23,8 @@
               <circle cx="10" cy="10" r="2" fill="currentColor" />
             </svg>
           </span>
-          <span class="brand-name" data-tauri-drag-region>AgyQuota</span>
-          <span
-            class="safety-pill"
-            title="Calls the unmodified official agy CLI /usage only. Zero OAuth reads, zero direct Google API requests."
-          >
+          <span class="brand-name" data-tauri-drag-region>AgyUsage</span>
+          <span class="safety-pill" id="safety-pill">
             <span class="led" id="status-led"></span>
             Official CLI
           </span>
@@ -38,7 +35,6 @@
             class="icon-btn"
             id="btn-pin"
             type="button"
-            title="置顶悬浮"
             aria-label="Pin window"
             aria-pressed="false"
           >
@@ -57,7 +53,6 @@
             class="icon-btn"
             id="btn-settings"
             type="button"
-            title="设置"
             aria-label="Toggle settings"
             aria-expanded="false"
           >
@@ -76,8 +71,7 @@
             class="icon-btn refresh-btn"
             id="btn-refresh"
             type="button"
-            title="立即刷新 (官方 agy /usage)"
-            aria-label="Refresh quota"
+            aria-label="Refresh"
           >
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
               <path
@@ -94,7 +88,6 @@
             class="icon-btn"
             id="btn-hide"
             type="button"
-            title="收起到托盘"
             aria-label="Hide window"
           >
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
@@ -109,10 +102,10 @@
         </div>
       </header>
 
-      <!-- Account telemetry ribbon -->
+      <!-- Account ribbon + primary mode tabs -->
       <section class="account-strip" id="account-strip">
         <div class="account-left">
-          <span class="account-email" id="account-email">等待首次查询</span>
+          <span class="account-email" id="account-email"></span>
           <span class="plan-chip hidden" id="plan-chip"></span>
         </div>
         <div class="account-right">
@@ -121,7 +114,6 @@
             class="micro-btn"
             id="btn-mask"
             type="button"
-            title="隐私遮罩：隐藏或显示邮箱"
             aria-label="Toggle account email privacy"
           >
             <svg viewBox="0 0 16 16" width="12" height="12" fill="none">
@@ -136,30 +128,30 @@
         </div>
       </section>
 
-      <!-- Error / cooldown banners -->
+      <!-- Quota / Local Tokens tab strip -->
+      <nav class="tab-strip" id="tab-strip" role="tablist">
+        <button type="button" class="tab-btn active" id="tab-quota" data-tab="quota" role="tab"></button>
+        <button type="button" class="tab-btn" id="tab-tokens" data-tab="tokens" role="tab"></button>
+      </nav>
+
+      <!-- Error banner -->
       <div class="banner error-banner hidden" id="error-banner" role="alert">
         <span class="banner-dot"></span>
         <span class="banner-text" id="error-text"></span>
       </div>
 
-      <!-- Main content viewport -->
-      <main class="viewport" id="main-view">
-        <!-- Empty state (asymmetric editorial left-aligned composition) -->
+      <!-- Quota viewport -->
+      <main class="viewport" id="quota-view">
         <div class="empty-state" id="empty-state">
           <div class="empty-eyebrow">ZERO-OAUTH · LOCAL PTY</div>
-          <h1 class="empty-title">通过官方 CLI 安全读取额度</h1>
-          <p class="empty-desc">
-            仅启动本机原版 <code>agy</code> 并执行内置 <code>/usage</code>。不读取系统钥匙串，不碰个人 OAuth 凭证，不发送任何第三方网络请求。
-          </p>
+          <h1 class="empty-title" id="empty-title"></h1>
+          <p class="empty-desc" id="empty-desc"></p>
           <div class="empty-cta-row">
-            <button class="primary-btn" id="btn-first-check" type="button">
-              立即查询额度
-            </button>
+            <button class="primary-btn" id="btn-first-check" type="button"></button>
           </div>
           <p class="empty-hint" id="empty-cli-path"></p>
         </div>
 
-        <!-- Skeleton loader shown during first query when no cache exists -->
         <div class="skeleton-state hidden" id="skeleton-state" aria-busy="true">
           <div class="skel-hero">
             <div class="skel-col">
@@ -181,19 +173,49 @@
           </div>
         </div>
 
-        <!-- Live telemetry view (Hero split + hairline-divided sections) -->
         <div class="telemetry-view hidden" id="telemetry-view">
           <section class="hero-split" id="hero-split"></section>
           <div class="groups-list" id="groups-container"></div>
         </div>
       </main>
 
+      <!-- Local Offline Token Consumption viewport -->
+      <section class="viewport hidden" id="tokens-view" aria-label="Local Token Usage">
+        <div class="tokens-toolbar">
+          <div class="segmented segmented-3 compact-seg" id="range-segmented" role="radiogroup">
+            <button type="button" class="seg-btn" data-range="today" id="btn-range-today"></button>
+            <button type="button" class="seg-btn active" data-range="last_7d">7D</button>
+            <button type="button" class="seg-btn" data-range="last_30d">30D</button>
+          </div>
+          <span class="offline-pill" id="offline-pill"></span>
+        </div>
+
+        <div class="tokens-body" id="tokens-body"></div>
+      </section>
+
       <!-- Settings drawer view -->
       <section class="viewport settings-view hidden" id="settings-view" aria-label="Settings">
         <div class="settings-block">
           <div class="settings-label-row">
-            <span class="settings-label">自动刷新策略</span>
-            <span class="settings-badge">防风控建议：手动</span>
+            <span class="settings-label" id="lbl-language"></span>
+            <span class="settings-badge" id="badge-language"></span>
+          </div>
+          <div
+            class="segmented segmented-3"
+            id="language-segmented"
+            role="radiogroup"
+            aria-label="Language"
+          >
+            <button type="button" class="seg-btn" data-lang="auto" id="btn-lang-auto"></button>
+            <button type="button" class="seg-btn" data-lang="en">English</button>
+            <button type="button" class="seg-btn" data-lang="zh">中文</button>
+          </div>
+        </div>
+
+        <div class="settings-block">
+          <div class="settings-label-row">
+            <span class="settings-label" id="lbl-refresh"></span>
+            <span class="settings-badge" id="badge-refresh"></span>
           </div>
           <div
             class="segmented"
@@ -201,58 +223,55 @@
             role="radiogroup"
             aria-label="Auto refresh interval"
           >
-            <button type="button" class="seg-btn" data-interval="0">手动</button>
+            <button type="button" class="seg-btn" data-interval="0" id="btn-int-manual"></button>
             <button type="button" class="seg-btn" data-interval="15">15m</button>
             <button type="button" class="seg-btn" data-interval="30">30m</button>
             <button type="button" class="seg-btn" data-interval="60">60m</button>
           </div>
-          <p class="settings-help">
-            手动模式下后台零唤醒；开启自动刷新后仅按低频间隔通过官方 <code>agy /usage</code> 同步。
-          </p>
+          <p class="settings-help" id="help-refresh"></p>
         </div>
 
         <div class="settings-block">
           <label class="toggle-row">
             <span>
-              <span class="toggle-title">菜单栏显示余量百分比</span>
-              <span class="toggle-sub">仅 macOS 顶部状态栏生效</span>
+              <span class="toggle-title" id="lbl-tray-title"></span>
+              <span class="toggle-sub" id="sub-tray-title"></span>
             </span>
             <input type="checkbox" id="opt-tray-title" />
           </label>
 
           <label class="toggle-row">
             <span>
-              <span class="toggle-title">隐私模式（遮罩邮箱）</span>
-              <span class="toggle-sub">录屏或截图时自动隐藏账号地址</span>
+              <span class="toggle-title" id="lbl-mask-account"></span>
+              <span class="toggle-sub" id="sub-mask-account"></span>
             </span>
             <input type="checkbox" id="opt-mask-account" />
           </label>
         </div>
 
         <div class="settings-block">
-          <label class="settings-label" for="opt-agy-path">自定义 agy 路径</label>
+          <label class="settings-label" for="opt-agy-path" id="lbl-agy-path"></label>
           <div class="input-row">
             <input
               type="text"
               id="opt-agy-path"
-              placeholder="留空自动探测 (~/.local/bin/agy)"
               spellcheck="false"
               autocomplete="off"
             />
-            <button type="button" class="secondary-btn" id="btn-save-path">保存</button>
+            <button type="button" class="secondary-btn" id="btn-save-path"></button>
           </div>
           <p class="settings-help mono-path" id="detected-path-text"></p>
         </div>
 
         <div class="settings-footer-actions">
-          <button type="button" class="secondary-btn" id="btn-back">返回面板</button>
-          <button type="button" class="danger-btn" id="btn-quit">退出程序</button>
+          <button type="button" class="secondary-btn" id="btn-back"></button>
+          <button type="button" class="danger-btn" id="btn-quit"></button>
         </div>
       </section>
 
       <!-- Bottom status bar -->
       <footer class="statusbar">
-        <span class="status-left" id="status-text">手动模式 · 零后台轮询</span>
+        <span class="status-left" id="status-text"></span>
         <span class="status-right" id="updated-time">--</span>
       </footer>
     </div>

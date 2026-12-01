@@ -2,9 +2,9 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-APP_NAME="AgyQuota"
+APP_NAME="AgyUsage"
 APP_BUNDLE="${ROOT_DIR}/dist/${APP_NAME}.app"
-BIN_PATH="${ROOT_DIR}/src-tauri/target/release/agy-quota"
+BIN_PATH="${ROOT_DIR}/src-tauri/target/release/agy-usage"
 
 # Always run cargo build --release so Rust/UI edits are never skipped with a stale binary.
 (cd "${ROOT_DIR}/src-tauri" && cargo build --release)
@@ -12,8 +12,8 @@ BIN_PATH="${ROOT_DIR}/src-tauri/target/release/agy-quota"
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 
-cp "${BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/agy-quota"
-chmod +x "${APP_BUNDLE}/Contents/MacOS/agy-quota"
+cp "${BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/agy-usage"
+chmod +x "${APP_BUNDLE}/Contents/MacOS/agy-usage"
 cp "${ROOT_DIR}/src-tauri/icons/icon.icns" "${APP_BUNDLE}/Contents/Resources/icon.icns"
 
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
@@ -24,17 +24,17 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>AgyQuota</string>
+  <string>AgyUsage</string>
   <key>CFBundleExecutable</key>
-  <string>agy-quota</string>
+  <string>agy-usage</string>
   <key>CFBundleIconFile</key>
   <string>icon.icns</string>
   <key>CFBundleIdentifier</key>
-  <string>io.github.agyquota.desktop</string>
+  <string>io.github.agyusage.desktop</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>AgyQuota</string>
+  <string>AgyUsage</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

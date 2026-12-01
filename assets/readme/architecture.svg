@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="476" viewBox="0 0 1200 476"
+     role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">AgyUsage Technical Architecture and Zero-OAuth Trust Boundary</title>
+  <desc id="arch-desc">Three-stage architecture showing AgyUsage Desktop (Tauri v2 UI, Condvar scheduler, offline SQLite/JSON token scanner) driving a local portable-pty and VT100 55x180 terminal emulator, separated by a strict Zero-OAuth Trust Boundary from the unmodified official agy CLI binary.</desc>
+
+  <defs>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#10b981"/>
+    </marker>
+    <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#71717a"/>
+    </marker>
+  </defs>
+
+  <!-- Outer canvas -->
+  <rect x="0" y="0" width="1200" height="476" rx="18" fill="#111214"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="474.5" rx="17.25" fill="none" stroke="#272a30" stroke-width="1.5"/>
+
+  <!-- Header strip -->
+  <g id="header">
+    <circle cx="48" cy="40" r="4.5" fill="#10b981"/>
+    <text x="64" y="44" fill="#f4f4f5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="600" letter-spacing="0.02em">TECHNICAL ARCHITECTURE</text>
+    <text x="272" y="44" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">ZERO-OAUTH TRUST BOUNDARY · LOCAL PTY + VT100</text>
+    <rect x="976" y="26" width="176" height="26" rx="13" fill="#17191d" stroke="#2a2e36" stroke-width="1"/>
+    <text x="1064" y="43" text-anchor="middle" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600">0 HTTP Crates in Cargo.toml</text>
+    <line x1="40" y1="66" x2="1160" y2="66" stroke="#22252b" stroke-width="1"/>
+  </g>
+
+  <!-- Zone 1: AgyUsage Desktop -->
+  <g id="zone-desktop">
+    <text x="48" y="96" fill="#a1a1aa" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="0.08em">01 · AGYUSAGE DESKTOP (TAURI V2)</text>
+
+    <!-- UI box -->
+    <rect x="48" y="110" width="320" height="104" rx="10" fill="#17191d" stroke="#2a2e36" stroke-width="1"/>
+    <text x="66" y="136" fill="#f4f4f5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5" font-weight="600">Tray Popover Frontend</text>
+    <text x="350" y="136" text-anchor="end" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">ui/ · EN/ZH</text>
+    <text x="66" y="160" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Quota 240° Radial Gauge + Local Tokens Tab</text>
+    <text x="66" y="180" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Auto System Locale · Privacy Email Mask</text>
+    <text x="66" y="200" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Zero-bundler HTML/CSS/JS · Tauri v2 IPC</text>
+
+    <!-- Vertical IPC connector -->
+    <line x1="208" y1="216" x2="208" y2="248" stroke="#71717a" stroke-width="1.4"/>
+    <polygon points="208,214 204,221 212,221" fill="#71717a"/>
+    <polygon points="208,252 204,245 212,245" fill="#71717a"/>
+    <text x="220" y="236" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">Tauri v2 IPC</text>
+
+    <!-- Core box -->
+    <rect x="48" y="252" width="320" height="134" rx="10" fill="#17191d" stroke="#2a2e36" stroke-width="1"/>
+    <text x="66" y="278" fill="#f4f4f5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5" font-weight="600">Rust Core &amp; Offline Scanner</text>
+    <text x="350" y="278" text-anchor="end" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">lib.rs · token_usage.rs</text>
+    <text x="66" y="302" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Native Tray · Multi-Monitor DPI · sys-locale</text>
+    <text x="66" y="322" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Condvar Scheduler (Manual = 0 wakeups)</text>
+    <text x="66" y="342" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Read-Only SQLite/JSON Local Token Scanner</text>
+    <text x="66" y="366" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Atomic Cache (~/.config/agy-usage/)</text>
+  </g>
+
+  <!-- Connector Zone 1 -> Zone 2 -->
+  <line x1="368" y1="318" x2="418" y2="318" stroke="#10b981" stroke-width="1.6"/>
+  <polygon points="424,318 416,313.5 416,322.5" fill="#10b981"/>
+
+  <!-- Zone 2: Local PTY & VT100 Engine -->
+  <g id="zone-pty">
+    <text x="426" y="96" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="0.08em">02 · LOCAL PTY + VT100 ENGINE</text>
+
+    <!-- PTY box -->
+    <rect x="426" y="110" width="330" height="122" rx="10" fill="#17191d" stroke="#10b981" stroke-opacity="0.45" stroke-width="1.2"/>
+    <text x="444" y="136" fill="#f4f4f5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5" font-weight="600">Cross-Platform PTY Driver</text>
+    <text x="738" y="136" text-anchor="end" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">pty_quota.rs</text>
+    <text x="444" y="160" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">macOS / Linux POSIX PTY · Windows ConPTY</text>
+    <text x="444" y="180" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Runs in empty pty-sandbox · Handles DSR \x1b[6n</text>
+    <text x="444" y="200" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">RAII ChildGuard + Process-Group Clean Exit</text>
+    <text x="444" y="220" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">stdin: &quot;/usage\r&quot; → exit immediately</text>
+
+    <!-- Connector PTY -> VT100 -->
+    <line x1="591" y1="232" x2="591" y2="253" stroke="#10b981" stroke-width="1.4"/>
+    <polygon points="591,259 586.5,251 595.5,251" fill="#10b981"/>
+
+    <!-- VT100 box -->
+    <rect x="426" y="260" width="330" height="126" rx="10" fill="#17191d" stroke="#2a2e36" stroke-width="1"/>
+    <text x="444" y="286" fill="#f4f4f5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5" font-weight="600">VT100 Screen Grid &amp; Parser</text>
+    <text x="738" y="286" text-anchor="end" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">vt100 55×180</text>
+    <text x="444" y="310" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Emulates cursor positioning (\x1b[r;cH) &amp; SGR</text>
+    <text x="444" y="330" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Bounded 5-Hour &amp; Weekly section parsing</text>
+    <text x="444" y="350" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Rejects partial frames &amp; empty snapshots</text>
+    <text x="444" y="372" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">stdout → QuotaSnapshot JSON</text>
+  </g>
+
+  <!-- Vertical Zero-OAuth Trust Boundary -->
+  <g id="trust-boundary">
+    <line x1="792" y1="86" x2="792" y2="394" stroke="#10b981" stroke-width="1.5" stroke-dasharray="5 5"/>
+    <rect x="765" y="218" width="54" height="44" rx="6" fill="#111214" stroke="#10b981" stroke-width="1"/>
+    <text x="792" y="237" text-anchor="middle" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" font-weight="700">TRUST</text>
+    <text x="792" y="252" text-anchor="middle" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" font-weight="700">WALL</text>
+  </g>
+
+  <!-- Connector Zone 2 <-> Zone 3 -->
+  <line x1="764" y1="170" x2="824" y2="170" stroke="#10b981" stroke-width="1.6"/>
+  <polygon points="758,170 766,165.5 766,174.5" fill="#10b981"/>
+  <polygon points="830,170 822,165.5 822,174.5" fill="#10b981"/>
+
+  <!-- Zone 3: Official Boundary -->
+  <g id="zone-official">
+    <text x="832" y="96" fill="#a1a1aa" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="0.08em">03 · OFFICIAL RUNTIME (UNMODIFIED)</text>
+
+    <!-- Official agy CLI box -->
+    <rect x="832" y="110" width="320" height="134" rx="10" fill="#141a18" stroke="#10b981" stroke-opacity="0.35" stroke-width="1"/>
+    <text x="850" y="136" fill="#f4f4f5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5" font-weight="600">Official agy CLI Binary</text>
+    <text x="1134" y="136" text-anchor="end" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">unmodified</text>
+    <text x="850" y="160" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Owns 100% of OS Keychain &amp; OAuth lifecycle</text>
+    <text x="850" y="180" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Genuine official TLS fingerprint &amp; User-Agent</text>
+    <text x="850" y="200" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Renders standard TUI &quot;Models &amp; Quota&quot; screen</text>
+    <text x="850" y="226" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">~/.local/bin/agy  (or custom path)</text>
+
+    <!-- Connector agy -> Google -->
+    <line x1="992" y1="250" x2="992" y2="278" stroke="#71717a" stroke-width="1.4"/>
+    <polygon points="992,245 988,252 996,252" fill="#71717a"/>
+    <polygon points="992,283 988,276 996,276" fill="#71717a"/>
+    <text x="1004" y="268" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10">Official RPC</text>
+
+    <!-- Google Backend box -->
+    <rect x="832" y="284" width="320" height="102" rx="10" fill="#17191d" stroke="#2a2e36" stroke-width="1"/>
+    <text x="850" y="312" fill="#f4f4f5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13.5" font-weight="600">Google Antigravity Service</text>
+    <text x="850" y="336" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Sees only normal official agy /usage queries</text>
+    <text x="850" y="358" fill="#71717a" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">Gemini 5h / 7d · Claude &amp; GPT 5h / 7d</text>
+  </g>
+
+  <!-- Bottom invariant footer bar -->
+  <g id="invariants">
+    <line x1="40" y1="412" x2="1160" y2="412" stroke="#22252b" stroke-width="1"/>
+    <text x="48" y="444" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600">INVARIANT 1</text>
+    <text x="142" y="444" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Zero Keychain or ~/.gemini credential reads</text>
+
+    <text x="436" y="444" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600">INVARIANT 2</text>
+    <text x="530" y="444" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Zero direct HTTP calls to Google endpoints</text>
+
+    <text x="824" y="444" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600">INVARIANT 3</text>
+    <text x="918" y="444" fill="#a1a1aa" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5">Manual-first · Zero background polling</text>
+  </g>
+</svg>
