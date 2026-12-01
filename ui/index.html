@@ -7,269 +7,194 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <div class="grain-layer" aria-hidden="true"></div>
     <div class="shell" id="app">
-      <!-- Top draggable utility bar -->
+      <!-- Top Floating Navigation Bar -->
       <header class="topbar" data-tauri-drag-region>
         <div class="brand" data-tauri-drag-region>
           <span class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 20 20" width="15" height="15" fill="none">
-              <path
-                d="M4.3 14.7A7.2 7.2 0 1 1 15.7 14.7"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-              />
-              <circle cx="10" cy="10" r="2" fill="currentColor" />
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
+              <circle cx="9.5" cy="9.5" r="3.4" fill="#FF4522" />
+              <circle cx="15.8" cy="14.5" r="2.7" fill="#141518" />
+              <circle cx="15.2" cy="7.8" r="1.7" fill="#141518" opacity="0.32" />
             </svg>
           </span>
           <span class="brand-name" data-tauri-drag-region>AgyUsage</span>
-          <span class="safety-pill" id="safety-pill">
-            <span class="led" id="status-led"></span>
-            Official CLI
-          </span>
         </div>
 
-        <div class="actions">
-          <button
-            class="icon-btn"
-            id="btn-pin"
-            type="button"
-            aria-label="Pin window"
-            aria-pressed="false"
-          >
+        <nav class="pill-nav" id="pill-nav" role="tablist">
+          <button type="button" class="nav-pill active" id="nav-overview" data-view="overview" role="tab">
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-              <path
-                d="M5.5 2.5h5l-.8 4.2 1.8 1.8v1H4.5v-1l1.8-1.8-.8-4.2ZM8 9.5v4"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
+              <rect x="2" y="2" width="5" height="5" rx="1.4" stroke="currentColor" stroke-width="1.5" />
+              <rect x="9" y="2" width="5" height="5" rx="1.4" stroke="currentColor" stroke-width="1.5" />
+              <rect x="2" y="9" width="5" height="5" rx="1.4" stroke="currentColor" stroke-width="1.5" />
+              <rect x="9" y="9" width="5" height="5" rx="1.4" stroke="currentColor" stroke-width="1.5" />
             </svg>
+            <span id="nav-overview-label"></span>
           </button>
-
-          <button
-            class="icon-btn"
-            id="btn-settings"
-            type="button"
-            aria-label="Toggle settings"
-            aria-expanded="false"
-          >
+          <button type="button" class="nav-pill" id="nav-models" data-view="models" role="tab">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+              <path d="M2.5 12V7.5M6.2 12V4.5M9.8 12V6M13.5 12V3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            </svg>
+            <span id="nav-models-label"></span>
+          </button>
+          <button type="button" class="nav-pill" id="nav-settings" data-view="settings" role="tab">
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
               <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.5" />
-              <path
-                d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-              />
+              <path d="M8 1.9v1.3M8 12.8v1.3M1.9 8h1.3M12.8 8h1.3M3.7 3.7l.95.95M11.35 11.35l.95.95M12.3 3.7l-.95.95M4.65 11.35l-.95.95" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
+            </svg>
+            <span id="nav-settings-label"></span>
+          </button>
+        </nav>
+
+        <div class="top-actions">
+          <button class="circle-btn" id="btn-pin" type="button" aria-label="Pin window" aria-pressed="false">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+              <path d="M5.5 2.5h5l-.8 4.2 1.8 1.8v1H4.5v-1l1.8-1.8-.8-4.2ZM8 9.5v4" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
           </button>
-
-          <button
-            class="icon-btn refresh-btn"
-            id="btn-refresh"
-            type="button"
-            aria-label="Refresh"
-          >
+          <button class="circle-btn" id="btn-mask" type="button" aria-label="Toggle privacy mask">
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-              <path
-                d="M13.3 8A5.3 5.3 0 1 1 11.8 4.3M13.3 2.5v2.4h-2.4"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
+              <path d="M1.6 8s2.4-4 6.4-4 6.4 4 6.4 4-2.4 4-6.4 4-6.4-4-6.4-4Z" stroke="currentColor" stroke-width="1.45" />
+              <circle cx="8" cy="8" r="1.7" stroke="currentColor" stroke-width="1.45" />
             </svg>
           </button>
-
-          <button
-            class="icon-btn"
-            id="btn-hide"
-            type="button"
-            aria-label="Hide window"
-          >
+          <button class="circle-btn refresh-btn" id="btn-refresh" type="button" aria-label="Refresh">
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-              <path
-                d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-              />
+              <path d="M13.2 8A5.2 5.2 0 1 1 11.7 4.3M13.2 2.5v2.4h-2.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <button class="circle-btn" id="btn-hide" type="button" aria-label="Hide window">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+              <path d="M4.3 4.3l7.4 7.4M11.7 4.3l-7.4 7.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
             </svg>
           </button>
         </div>
       </header>
 
-      <!-- Account ribbon + primary mode tabs -->
-      <section class="account-strip" id="account-strip">
-        <div class="account-left">
-          <span class="account-email" id="account-email"></span>
-          <span class="plan-chip hidden" id="plan-chip"></span>
-        </div>
-        <div class="account-right">
-          <span class="cli-ver" id="cli-ver"></span>
-          <button
-            class="micro-btn"
-            id="btn-mask"
-            type="button"
-            aria-label="Toggle account email privacy"
-          >
-            <svg viewBox="0 0 16 16" width="12" height="12" fill="none">
-              <path
-                d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4Z"
-                stroke="currentColor"
-                stroke-width="1.5"
-              />
-              <circle cx="8" cy="8" r="1.7" stroke="currentColor" stroke-width="1.5" />
-            </svg>
-          </button>
-        </div>
-      </section>
-
-      <!-- Quota / Local Tokens tab strip -->
-      <nav class="tab-strip" id="tab-strip" role="tablist">
-        <button type="button" class="tab-btn active" id="tab-quota" data-tab="quota" role="tab"></button>
-        <button type="button" class="tab-btn" id="tab-tokens" data-tab="tokens" role="tab"></button>
-      </nav>
-
-      <!-- Error banner -->
-      <div class="banner error-banner hidden" id="error-banner" role="alert">
-        <span class="banner-dot"></span>
-        <span class="banner-text" id="error-text"></span>
+      <!-- Error Banner -->
+      <div class="error-banner hidden" id="error-banner" role="alert">
+        <span class="error-dot"></span>
+        <span class="error-text" id="error-text"></span>
       </div>
 
-      <!-- Quota viewport -->
-      <main class="viewport" id="quota-view">
-        <div class="empty-state" id="empty-state">
-          <div class="empty-eyebrow">ZERO-OAUTH · LOCAL PTY</div>
-          <h1 class="empty-title" id="empty-title"></h1>
-          <p class="empty-desc" id="empty-desc"></p>
-          <div class="empty-cta-row">
-            <button class="primary-btn" id="btn-first-check" type="button"></button>
-          </div>
-          <p class="empty-hint" id="empty-cli-path"></p>
-        </div>
-
-        <div class="skeleton-state hidden" id="skeleton-state" aria-busy="true">
-          <div class="skel-hero">
-            <div class="skel-col">
-              <div class="skel-line w-36"></div>
-              <div class="skel-big"></div>
-              <div class="skel-line w-48"></div>
+      <!-- VIEW 1: OVERVIEW BENTO DASHBOARD -->
+      <main class="view-pane" id="view-overview">
+        <!-- Editorial Header + Inline KPI Strip -->
+        <section class="hero-ribbon">
+          <div class="hero-title-col">
+            <h1 class="page-title" id="hero-page-title"></h1>
+            <div class="hero-tags">
+              <span class="tag-pill tag-light" id="tag-account">--</span>
+              <span class="tag-pill tag-dark" id="tag-engine">Official CLI</span>
             </div>
-            <div class="skel-ring"></div>
           </div>
-          <div class="skel-section">
-            <div class="skel-line w-40"></div>
-            <div class="skel-bar"></div>
-            <div class="skel-bar"></div>
-          </div>
-          <div class="skel-section">
-            <div class="skel-line w-48"></div>
-            <div class="skel-bar"></div>
-            <div class="skel-bar"></div>
-          </div>
-        </div>
 
-        <div class="telemetry-view hidden" id="telemetry-view">
-          <section class="hero-split" id="hero-split"></section>
-          <div class="groups-list" id="groups-container"></div>
-        </div>
+          <div class="inline-kpis" id="inline-kpis"></div>
+        </section>
+
+        <!-- Asymmetric 2-Column Bento Grid -->
+        <section class="bento-grid">
+          <!-- Left Column: Segmented Arc Gauge + Obsidian Status Card -->
+          <div class="bento-col-left">
+            <article class="bento-card gauge-card" id="gauge-card"></article>
+            <article class="bento-card obsidian-card" id="obsidian-card"></article>
+          </div>
+
+          <!-- Right Column: Hatched Capsule Analytics Card + Mini Metric Pills -->
+          <article class="bento-card analytics-card" id="analytics-card"></article>
+        </section>
       </main>
 
-      <!-- Local Offline Token Consumption viewport -->
-      <section class="viewport hidden" id="tokens-view" aria-label="Local Token Usage">
-        <div class="tokens-toolbar">
-          <div class="segmented segmented-3 compact-seg" id="range-segmented" role="radiogroup">
-            <button type="button" class="seg-btn" data-range="today" id="btn-range-today"></button>
-            <button type="button" class="seg-btn active" data-range="last_7d">7D</button>
-            <button type="button" class="seg-btn" data-range="last_30d">30D</button>
-          </div>
-          <span class="offline-pill" id="offline-pill"></span>
-        </div>
-
-        <div class="tokens-body" id="tokens-body"></div>
-      </section>
-
-      <!-- Settings drawer view -->
-      <section class="viewport settings-view hidden" id="settings-view" aria-label="Settings">
-        <div class="settings-block">
-          <div class="settings-label-row">
-            <span class="settings-label" id="lbl-language"></span>
-            <span class="settings-badge" id="badge-language"></span>
-          </div>
-          <div
-            class="segmented segmented-3"
-            id="language-segmented"
-            role="radiogroup"
-            aria-label="Language"
-          >
-            <button type="button" class="seg-btn" data-lang="auto" id="btn-lang-auto"></button>
-            <button type="button" class="seg-btn" data-lang="en">English</button>
-            <button type="button" class="seg-btn" data-lang="zh">中文</button>
-          </div>
-        </div>
-
-        <div class="settings-block">
-          <div class="settings-label-row">
-            <span class="settings-label" id="lbl-refresh"></span>
-            <span class="settings-badge" id="badge-refresh"></span>
-          </div>
-          <div
-            class="segmented"
-            id="interval-segmented"
-            role="radiogroup"
-            aria-label="Auto refresh interval"
-          >
-            <button type="button" class="seg-btn" data-interval="0" id="btn-int-manual"></button>
-            <button type="button" class="seg-btn" data-interval="15">15m</button>
-            <button type="button" class="seg-btn" data-interval="30">30m</button>
-            <button type="button" class="seg-btn" data-interval="60">60m</button>
-          </div>
-          <p class="settings-help" id="help-refresh"></p>
-        </div>
-
-        <div class="settings-block">
-          <label class="toggle-row">
-            <span>
-              <span class="toggle-title" id="lbl-tray-title"></span>
-              <span class="toggle-sub" id="sub-tray-title"></span>
-            </span>
-            <input type="checkbox" id="opt-tray-title" />
-          </label>
-
-          <label class="toggle-row">
-            <span>
-              <span class="toggle-title" id="lbl-mask-account"></span>
-              <span class="toggle-sub" id="sub-mask-account"></span>
-            </span>
-            <input type="checkbox" id="opt-mask-account" />
-          </label>
-        </div>
-
-        <div class="settings-block">
-          <label class="settings-label" for="opt-agy-path" id="lbl-agy-path"></label>
-          <div class="input-row">
-            <input
-              type="text"
-              id="opt-agy-path"
-              spellcheck="false"
-              autocomplete="off"
-            />
-            <button type="button" class="secondary-btn" id="btn-save-path"></button>
-          </div>
-          <p class="settings-help mono-path" id="detected-path-text"></p>
-        </div>
-
-        <div class="settings-footer-actions">
-          <button type="button" class="secondary-btn" id="btn-back"></button>
-          <button type="button" class="danger-btn" id="btn-quit"></button>
+      <!-- VIEW 2: MODELS & POOLS DETAIL -->
+      <section class="view-pane hidden" id="view-models" aria-label="Models & Pools">
+        <div class="models-grid">
+          <article class="bento-card pools-card" id="pools-card"></article>
+          <article class="bento-card leaderboard-card" id="leaderboard-card"></article>
         </div>
       </section>
 
-      <!-- Bottom status bar -->
+      <!-- VIEW 3: SETTINGS BENTO -->
+      <section class="view-pane hidden" id="view-settings" aria-label="Settings">
+        <div class="settings-grid">
+          <article class="bento-card settings-card">
+            <div class="card-head">
+              <h2 class="card-title" id="lbl-language"></h2>
+              <span class="chip-muted" id="badge-language"></span>
+            </div>
+            <div class="seg-group seg-3" id="language-segmented" role="radiogroup">
+              <button type="button" class="seg-item" data-lang="auto" id="btn-lang-auto"></button>
+              <button type="button" class="seg-item" data-lang="en">English</button>
+              <button type="button" class="seg-item" data-lang="zh">中文</button>
+            </div>
+
+            <div class="settings-divider"></div>
+
+            <div class="card-head">
+              <h2 class="card-title" id="lbl-refresh"></h2>
+              <span class="chip-accent" id="badge-refresh"></span>
+            </div>
+            <div class="seg-group seg-4" id="interval-segmented" role="radiogroup">
+              <button type="button" class="seg-item" data-interval="0" id="btn-int-manual"></button>
+              <button type="button" class="seg-item" data-interval="15">15m</button>
+              <button type="button" class="seg-item" data-interval="30">30m</button>
+              <button type="button" class="seg-item" data-interval="60">60m</button>
+            </div>
+            <p class="settings-note" id="help-refresh"></p>
+
+            <div class="trust-callout" id="trust-callout">
+              <span class="trust-icon" aria-hidden="true">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                  <path d="M8 1.8L2.8 4v3.8c0 3.2 2.2 5.4 5.2 6.4 3-1 5.2-3.2 5.2-6.4V4L8 1.8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                  <path d="M5.7 8.1l1.5 1.5 3.1-3.2" stroke="#FF4522" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+              <div class="trust-copy">
+                <span class="trust-title" id="trust-title"></span>
+                <span class="trust-desc" id="trust-desc"></span>
+              </div>
+            </div>
+          </article>
+
+          <article class="bento-card settings-card">
+            <div class="card-head">
+              <h2 class="card-title" id="lbl-display-section"></h2>
+              <span class="chip-muted">Zero-OAuth</span>
+            </div>
+
+            <label class="switch-row">
+              <span class="switch-copy">
+                <span class="switch-title" id="lbl-tray-title"></span>
+                <span class="switch-sub" id="sub-tray-title"></span>
+              </span>
+              <input type="checkbox" id="opt-tray-title" />
+            </label>
+
+            <label class="switch-row">
+              <span class="switch-copy">
+                <span class="switch-title" id="lbl-mask-account"></span>
+                <span class="switch-sub" id="sub-mask-account"></span>
+              </span>
+              <input type="checkbox" id="opt-mask-account" />
+            </label>
+
+            <div class="settings-divider"></div>
+
+            <label class="field-label" for="opt-agy-path" id="lbl-agy-path"></label>
+            <div class="input-row">
+              <input type="text" id="opt-agy-path" spellcheck="false" autocomplete="off" />
+              <button type="button" class="pill-btn-dark" id="btn-save-path"></button>
+            </div>
+            <p class="settings-note mono-note" id="detected-path-text"></p>
+
+            <div class="settings-actions">
+              <button type="button" class="pill-btn-light" id="btn-back"></button>
+              <button type="button" class="pill-btn-danger" id="btn-quit"></button>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- Subtle Footer Status Strip -->
       <footer class="statusbar">
         <span class="status-left" id="status-text"></span>
         <span class="status-right" id="updated-time">--</span>

@@ -13,8 +13,8 @@
       {
         "label": "main",
         "title": "AgyUsage",
-        "width": 392,
-        "height": 604,
+        "width": 780,
+        "height": 556,
         "resizable": false,
         "fullscreen": false,
         "decorations": false,
