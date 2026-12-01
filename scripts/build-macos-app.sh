@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+APP_NAME="AgyQuota"
+APP_BUNDLE="${ROOT_DIR}/dist/${APP_NAME}.app"
+BIN_PATH="${ROOT_DIR}/src-tauri/target/release/agy-quota"
+
+if [ ! -x "${BIN_PATH}" ]; then
+  (cd "${ROOT_DIR}/src-tauri" && cargo build --release)
+fi
+
+rm -rf "${APP_BUNDLE}"
+mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
+
+cp "${BIN_PATH}" "${APP_BUNDLE}/Contents/MacOS/agy-quota"
+chmod +x "${APP_BUNDLE}/Contents/MacOS/agy-quota"
+cp "${ROOT_DIR}/src-tauri/icons/icon.icns" "${APP_BUNDLE}/Contents/Resources/icon.icns"
+
+cat > "${APP_BUNDLE}/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>AgyQuota</string>
+  <key>CFBundleExecutable</key>
+  <string>agy-quota</string>
+  <key>CFBundleIconFile</key>
+  <string>icon.icns</string>
+  <key>CFBundleIdentifier</key>
+  <string>io.github.agyquota.desktop</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>AgyQuota</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0</string>
+  <key>CFBundleVersion</key>
+  <string>0.1.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+PLIST
+
+codesign --force --deep --sign - "${APP_BUNDLE}" 2>/dev/null || true
+echo "Built: ${APP_BUNDLE}"
+du -sh "${APP_BUNDLE}"

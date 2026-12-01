@@ -1,0 +1,13 @@
+# Rust / Cargo
+/src-tauri/target/
+/src-tauri/gen/schemas/
+/dist/
+**/*.rs.bk
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.log
