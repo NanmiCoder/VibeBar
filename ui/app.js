@@ -210,11 +210,14 @@
     tokenRange: "last_7d", // "today" | "last_7d" | "last_30d"
     tokenSource: "all", // "all" | "antigravity" | "gemini"
     selectedBarIdx: null,
+    currentSeries: [],
     tokenReport: null,
     tokenScanning: false,
+    showTokenLoading: false,
     tokenError: null,
     pinned: false,
     lang: "en",
+    lastQuotaKey: "",
     saveQueue: Promise.resolve(),
   };
 
@@ -767,7 +770,7 @@
     let yAxisSvg = `<line x1="${padL}" y1="${(padT + plotH).toFixed(1)}" x2="${W - padR}" y2="${(padT + plotH).toFixed(1)}" stroke="#141518" stroke-opacity="0.06" stroke-width="1" />`;
     yTicks.forEach((v, idx) => {
       const y = (padT + plotH - (v / maxVal) * plotH).toFixed(1);
-      yAxisSvg += `<text x="${padL - 8}" y="${Number(y) + 3.5}" text-anchor="end" font-size="9.5" font-family="SF Mono, ui-monospace, Menlo, monospace" fill="#9CA3AF">${escapeHtml(
+      yAxisSvg += `<text x="${padL - 8}" y="${Number(y) + 3.5}" text-anchor="end" font-size="9.5" font-family="SF Mono, ui-monospace, Consolas, Menlo, monospace" fill="#9CA3AF">${escapeHtml(
         idx === 0 ? "0" : formatAxisTokens(v)
       )}</text>`;
     });
@@ -801,7 +804,7 @@
         <g class="bar-hit ${isSelected ? "selected" : ""}" data-bar-idx="${i}">
           <rect x="${(cx - slotW / 2).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH + padB}" fill="transparent" />
           <rect class="bar-shape" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="${rx}" ry="${rx}" fill="${fill}" />
-          <text x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="${fontSize}" font-weight="${labelWeight}" fill="${labelColor}">${escapeHtml(item.label)}</text>
+          <text class="bar-label" x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="${fontSize}" font-weight="${labelWeight}" fill="${labelColor}">${escapeHtml(item.label)}</text>
         </g>
       `;
     });
@@ -819,16 +822,16 @@
       avgOverlaySvg = `
         <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${tagX - 5}" y2="${avgY.toFixed(1)}" stroke="#8B919D" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="2.5 3.5" />
         <rect x="${tagX.toFixed(1)}" y="${(avgY - 9.5).toFixed(1)}" width="${tagW.toFixed(1)}" height="19" rx="9.5" fill="#141518" />
-        <text x="${(tagX + tagW / 2).toFixed(1)}" y="${(avgY + 3.4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" font-family="SF Mono, ui-monospace, Menlo, monospace" fill="#FFFFFF">${escapeHtml(tagText)}</text>
+        <text x="${(tagX + tagW / 2).toFixed(1)}" y="${(avgY + 3.4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" font-family="SF Mono, ui-monospace, Consolas, Menlo, monospace" fill="#FFFFFF">${escapeHtml(tagText)}</text>
       `;
     }
 
     return `
       <svg class="capsule-chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
         <defs>
-          <pattern id="hatch-capsule" width="6.2" height="6.2" patternTransform="rotate(-45)" patternUnits="userSpaceOnUse">
-            <rect width="6.2" height="6.2" fill="#E7E9EF" />
-            <line x1="0" y1="0" x2="0" y2="6.2" stroke="#C9CED8" stroke-width="2" />
+          <pattern id="hatch-capsule" width="6" height="6" patternTransform="rotate(-45)" patternUnits="userSpaceOnUse">
+            <rect width="6" height="6" fill="#E7E9EF" />
+            <line x1="0" y1="0" x2="0" y2="6" stroke="#C9CED8" stroke-width="2" />
           </pattern>
         </defs>
         ${yAxisSvg}
@@ -865,10 +868,11 @@
       card.innerHTML = `
         ${headerHtml}
         <div class="inline-state-box">
-          <div class="pulse-bar"></div>
+          ${state.showTokenLoading ? '<div class="pulse-bar"></div>' : ""}
           <span>${escapeHtml(dict.tokensScanning)}</span>
         </div>
       `;
+      state.currentSeries = [];
       wireAnalyticsControls(card);
       return;
     }
@@ -880,11 +884,13 @@
           <span>${escapeHtml(dict.tokensEmpty)}</span>
         </div>
       `;
+      state.currentSeries = [];
       wireAnalyticsControls(card);
       return;
     }
 
     const series = buildChartSeries(rangeData, totals);
+    state.currentSeries = series;
     let peakIdx = 0;
     series.forEach((s, idx) => {
       if (s.value >= series[peakIdx].value) peakIdx = idx;
@@ -997,8 +1003,32 @@
 
     card.querySelectorAll(".bar-hit").forEach((el) => {
       el.addEventListener("click", () => {
-        state.selectedBarIdx = Number(el.dataset.barIdx);
-        renderAnalyticsCard();
+        const nextIdx = Number(el.dataset.barIdx);
+        state.selectedBarIdx = nextIdx;
+        // Update bar selection in-place without tearing down the SVG DOM/pattern cache
+        card.querySelectorAll(".bar-hit").forEach((node) => {
+          const idx = Number(node.dataset.barIdx);
+          const item = state.currentSeries[idx];
+          const isSel = idx === nextIdx;
+          node.classList.toggle("selected", isSel);
+          const shape = node.querySelector(".bar-shape");
+          if (shape && item) {
+            shape.setAttribute(
+              "fill",
+              item.value === 0 ? "#ECEEF2" : isSel ? "#FF4522" : "url(#hatch-capsule)"
+            );
+          }
+          const lbl = node.querySelector(".bar-label");
+          if (lbl) {
+            lbl.setAttribute("fill", isSel ? "#141518" : "#8B919D");
+            lbl.setAttribute("font-weight", isSel ? "700" : "500");
+          }
+        });
+        const readout = card.querySelector(".chart-selected-readout");
+        const chosen = state.currentSeries[nextIdx];
+        if (readout && chosen) {
+          readout.textContent = `${chosen.detail} · ${formatTokens(chosen.value)}`;
+        }
       });
     });
   }
@@ -1171,12 +1201,7 @@
       : dict.notChecked;
   }
 
-  function renderAll(view) {
-    state.view = view;
-    state.lang = resolveLanguage(view);
-    state.pinned = !!view?.settings?.pinned;
-    applyStaticStrings();
-
+  function syncChromeStatus(view) {
     const err = view?.last_error || state.tokenError;
     if (err) {
       $("error-text").textContent = err;
@@ -1184,16 +1209,56 @@
     } else {
       $("error-banner").classList.add("hidden");
     }
+    $("btn-refresh").classList.toggle(
+      "spinning",
+      !!(view?.refreshing || state.showTokenLoading)
+    );
+  }
 
-    $("btn-refresh").classList.toggle("spinning", !!(view?.refreshing || state.tokenScanning));
+  function renderTokenSections() {
+    if (!state.view) return;
+    syncChromeStatus(state.view);
+    renderHeroRibbon(state.view);
+    renderAnalyticsCard();
+    renderModelsView(state.view);
+    renderStatusbar(state.view);
+  }
+
+  function computeQuotaRenderKey(view) {
+    return JSON.stringify([
+      state.lang,
+      state.gaugeWindow,
+      !!view?.refreshing,
+      view?.agy_detected_path || "",
+      view?.snapshot?.fetched_at || "",
+      view?.snapshot?.groups || null,
+    ]);
+  }
+
+  function renderAll(view) {
+    state.view = view;
+    const prevLang = state.lang;
+    state.lang = resolveLanguage(view);
+    state.pinned = !!view?.settings?.pinned;
+    applyStaticStrings();
+
+    syncChromeStatus(view);
     $("btn-pin").classList.toggle("active", state.pinned);
     $("btn-pin").setAttribute("aria-pressed", String(state.pinned));
     $("btn-mask").classList.toggle("active", !!view?.settings?.mask_account);
 
     renderHeroRibbon(view);
-    renderGaugeCard(view);
-    renderObsidianCard(view);
-    renderAnalyticsCard();
+
+    const quotaKey = computeQuotaRenderKey(view);
+    if (quotaKey !== state.lastQuotaKey) {
+      state.lastQuotaKey = quotaKey;
+      renderGaugeCard(view);
+      renderObsidianCard(view);
+    }
+
+    if (prevLang !== state.lang || !$("analytics-card").childElementCount) {
+      renderAnalyticsCard();
+    }
     renderModelsView(view);
     renderSettings(view);
     renderStatusbar(view);
@@ -1222,8 +1287,8 @@
       .catch(() => {})
       .then(async () => {
         try {
-          const updated = await invoke("update_settings", { settings: nextSettings });
-          renderAll(updated);
+          // Backend emits `quota-state-updated`, avoiding double full re-renders.
+          await invoke("update_settings", { settings: nextSettings });
         } catch (err) {
           state.view = { ...state.view, settings: prevSettings };
           renderAll(state.view);
@@ -1234,28 +1299,41 @@
     return state.saveQueue;
   }
 
-  async function scanLocalTokens() {
-    if (state.tokenScanning) return;
+  function scanLocalTokens() {
+    if (state.tokenScanning) return Promise.resolve();
     state.tokenScanning = true;
+    state.showTokenLoading = false;
     state.tokenError = null;
-    if (state.view) renderAll(state.view);
-    try {
-      const report = await invoke("scan_token_usage");
-      state.tokenReport = report;
-      state.selectedBarIdx = null;
-    } catch (err) {
-      state.tokenError = String(err);
-    } finally {
-      state.tokenScanning = false;
-      if (state.view) renderAll(state.view);
-    }
+
+    // Delay shimmer/spinner by 180ms so fast local scans never flash loading states.
+    const loadingTimer = setTimeout(() => {
+      if (state.tokenScanning) {
+        state.showTokenLoading = true;
+        renderTokenSections();
+      }
+    }, 180);
+
+    return invoke("scan_token_usage")
+      .then((report) => {
+        state.tokenReport = report;
+        state.selectedBarIdx = null;
+      })
+      .catch((err) => {
+        state.tokenError = String(err);
+      })
+      .finally(() => {
+        clearTimeout(loadingTimer);
+        state.tokenScanning = false;
+        state.showTokenLoading = false;
+        renderTokenSections();
+      });
   }
 
   async function handleManualRefresh() {
     scanLocalTokens();
     try {
-      const updated = await invoke("refresh_quota");
-      renderAll(updated);
+      // Backend emits `quota-state-updated` immediately on start and finish.
+      await invoke("refresh_quota");
     } catch (err) {
       $("error-text").textContent = t().refreshFailed(err);
       $("error-banner").classList.remove("hidden");
@@ -1334,7 +1412,16 @@
     });
   }
 
+  function waitTwoFrames() {
+    return new Promise((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve))
+    );
+  }
+
   async function init() {
+    // Hydrate static labels synchronously before first paint to avoid empty-header jump
+    state.lang = resolveLanguage(null);
+    applyStaticStrings();
     wireEvents();
 
     await listen("quota-state-updated", (event) => {
@@ -1343,10 +1430,18 @@
       }
     });
 
+    // Run initial state fetch & local token scan in parallel; wait up to 220ms for fast scans
+    // so the very first visible frame already contains the complete chart with zero shimmer flash.
+    const scanPromise = scanLocalTokens();
     const initial = await invoke("get_state");
+    await Promise.race([
+      scanPromise,
+      new Promise((resolve) => setTimeout(resolve, 220)),
+    ]);
+
     renderAll(initial);
-    // Automatically scan local offline token logs in background so the chart is alive immediately
-    scanLocalTokens();
+    await waitTwoFrames();
+    await invoke("show_main_window");
 
     setInterval(() => {
       if (state.view) renderStatusbar(state.view);
@@ -1356,5 +1451,6 @@
   init().catch((err) => {
     $("error-text").textContent = String(err);
     $("error-banner").classList.remove("hidden");
+    invoke("show_main_window").catch(() => {});
   });
 })();

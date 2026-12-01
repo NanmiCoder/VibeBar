@@ -22,7 +22,8 @@ const GITHUB_REPO_URL: &str = "https://github.com/NanmiCoder/agy-usage";
 const MANUAL_DEBOUNCE_SECS: u64 = 10;
 const AUTO_COOLDOWN_SECS: u64 = 60;
 const QUERY_TIMEOUT_SECS: u64 = 22;
-const BLUR_TOGGLE_SUPPRESS_MS: u64 = 320;
+const BLUR_TOGGLE_SUPPRESS_MS: u64 = 450;
+const SHOW_BLUR_GRACE_MS: u64 = 280;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppStateSnapshot {
@@ -43,7 +44,9 @@ struct SharedState {
     cooldown_remaining_secs: Option<u64>,
     last_live_fetch: Option<Instant>,
     last_live_fetch_utc: Option<DateTime<Utc>>,
+    last_attempt_utc: Option<DateTime<Utc>>,
     last_blur_hide: Option<Instant>,
+    last_show_at: Option<Instant>,
     /// Incremented ONLY when `refresh_interval_minutes` changes.
     schedule_epoch: u64,
 }
@@ -275,6 +278,7 @@ fn trigger_refresh(app: AppHandle, state: AppStateHandle, force: bool) {
         guard.refreshing = true;
         guard.last_error = None;
         guard.cooldown_remaining_secs = None;
+        guard.last_attempt_utc = Some(Utc::now());
         guard.settings.custom_agy_path.clone()
     };
 
@@ -379,7 +383,20 @@ fn position_popover_near_tray(window: &WebviewWindow, tray_rect: &tauri::Rect) {
         }
     }
 
-    let _ = window.set_position(PhysicalPosition::new(x, y));
+    let target = PhysicalPosition::new(x, y);
+    if window.outer_position().ok() != Some(target) {
+        let _ = window.set_position(target);
+    }
+}
+
+fn reveal_window(window: &WebviewWindow, state: &AppStateHandle) {
+    {
+        let mut guard = state.inner.0.lock().unwrap();
+        guard.last_show_at = Some(Instant::now());
+        guard.last_blur_hide = None;
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 fn toggle_popover(app: &AppHandle, state: &AppStateHandle, tray_rect: Option<tauri::Rect>) {
@@ -406,8 +423,7 @@ fn toggle_popover(app: &AppHandle, state: &AppStateHandle, tray_rect: Option<tau
     if let Some(rect) = tray_rect {
         position_popover_near_tray(&window, &rect);
     }
-    let _ = window.show();
-    let _ = window.set_focus();
+    reveal_window(&window, state);
 }
 
 /// Condvar-driven low-frequency scheduler:
@@ -428,7 +444,8 @@ fn start_low_freq_scheduler(app: AppHandle, state: AppStateHandle) {
 
             let target_secs = i64::from(interval_mins) * 60;
             let last_utc = guard
-                .last_live_fetch_utc
+                .last_attempt_utc
+                .or(guard.last_live_fetch_utc)
                 .or_else(|| {
                     guard
                         .snapshot
@@ -492,12 +509,13 @@ fn update_settings(
     storage::save_settings(&clean)?;
 
     let pinned = clean.pinned;
-    let (notify_scheduler, lang_changed) = {
+    let (notify_scheduler, lang_changed, pinned_changed) = {
         let mut guard = state.inner.0.lock().unwrap();
         let interval_changed =
             guard.settings.refresh_interval_minutes != clean.refresh_interval_minutes;
         let path_changed = guard.settings.custom_agy_path != clean.custom_agy_path;
         let lang_changed = guard.settings.language != clean.language;
+        let pinned_changed = guard.settings.pinned != clean.pinned;
 
         guard.settings = clean;
         guard.cooldown_remaining_secs = None;
@@ -508,7 +526,7 @@ fn update_settings(
         if interval_changed {
             guard.schedule_epoch = guard.schedule_epoch.wrapping_add(1);
         }
-        (interval_changed, lang_changed)
+        (interval_changed, lang_changed, pinned_changed)
     };
 
     if notify_scheduler {
@@ -523,8 +541,10 @@ fn update_settings(
         }
     }
 
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_always_on_top(pinned);
+    if pinned_changed {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.set_always_on_top(pinned);
+        }
     }
 
     emit_state(&app, state.inner());
@@ -570,6 +590,15 @@ fn open_github_repo() -> Result<(), String> {
 }
 
 #[tauri::command]
+fn show_main_window(app: AppHandle, state: State<'_, AppStateHandle>) {
+    if let Some(window) = app.get_webview_window("main") {
+        if !window.is_visible().unwrap_or(false) {
+            reveal_window(&window, state.inner());
+        }
+    }
+}
+
+#[tauri::command]
 fn hide_window(app: AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
@@ -599,7 +628,9 @@ pub fn run() {
         cooldown_remaining_secs: None,
         last_live_fetch: None,
         last_live_fetch_utc: initial_utc,
+        last_attempt_utc: None,
         last_blur_hide: None,
+        last_show_at: None,
         schedule_epoch: 0,
     });
 
@@ -620,11 +651,59 @@ pub fn run() {
                         let _ = win_clone.hide();
                     }
                     WindowEvent::Focused(false) => {
-                        let mut guard = state_for_blur.inner.0.lock().unwrap();
-                        if !guard.settings.pinned {
-                            guard.last_blur_hide = Some(Instant::now());
-                            drop(guard);
-                            let _ = win_clone.hide();
+                        if !win_clone.is_visible().unwrap_or(false) {
+                            return;
+                        }
+                        let should_hide = {
+                            let guard = state_for_blur.inner.0.lock().unwrap();
+                            if guard.settings.pinned {
+                                false
+                            } else if let Some(shown) = guard.last_show_at {
+                                shown.elapsed() >= Duration::from_millis(SHOW_BLUR_GRACE_MS)
+                            } else {
+                                true
+                            }
+                        };
+                        if !should_hide {
+                            return;
+                        }
+
+                        #[cfg(target_os = "windows")]
+                        {
+                            // Windows WebView2 COM LostFocus can fire transiently during taskbar /
+                            // overflow handoff; verify focus stays lost before auto-hiding.
+                            let win_deferred = win_clone.clone();
+                            let state_deferred = state_for_blur.clone();
+                            thread::spawn(move || {
+                                thread::sleep(Duration::from_millis(90));
+                                if !win_deferred.is_visible().unwrap_or(false)
+                                    || win_deferred.is_focused().unwrap_or(false)
+                                {
+                                    return;
+                                }
+                                let mut guard = state_deferred.inner.0.lock().unwrap();
+                                if guard.settings.pinned {
+                                    return;
+                                }
+                                if let Some(shown) = guard.last_show_at {
+                                    if shown.elapsed() < Duration::from_millis(SHOW_BLUR_GRACE_MS) {
+                                        return;
+                                    }
+                                }
+                                guard.last_blur_hide = Some(Instant::now());
+                                drop(guard);
+                                let _ = win_deferred.hide();
+                            });
+                        }
+
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            let mut guard = state_for_blur.inner.0.lock().unwrap();
+                            if !guard.settings.pinned {
+                                guard.last_blur_hide = Some(Instant::now());
+                                drop(guard);
+                                let _ = win_clone.hide();
+                            }
                         }
                     }
                     _ => {}
@@ -657,14 +736,21 @@ pub fn run() {
                     _ => {}
                 })
                 .on_tray_icon_event(move |tray, event| {
+                    #[cfg(target_os = "windows")]
+                    let expected_state = MouseButtonState::Down;
+                    #[cfg(not(target_os = "windows"))]
+                    let expected_state = MouseButtonState::Up;
+
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
+                        button_state,
                         rect,
                         ..
                     } = event
                     {
-                        toggle_popover(tray.app_handle(), &state_for_click, Some(rect));
+                        if button_state == expected_state {
+                            toggle_popover(tray.app_handle(), &state_for_click, Some(rect));
+                        }
                     }
                 });
 
@@ -685,6 +771,7 @@ pub fn run() {
             scan_token_usage,
             update_settings,
             open_github_repo,
+            show_main_window,
             hide_window,
             quit_app
         ])
