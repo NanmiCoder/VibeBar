@@ -18,6 +18,7 @@ use tauri::{
 };
 
 const TRAY_ID: &str = "main-tray";
+const GITHUB_REPO_URL: &str = "https://github.com/NanmiCoder/agy-usage";
 const MANUAL_DEBOUNCE_SECS: u64 = 10;
 const AUTO_COOLDOWN_SECS: u64 = 60;
 const QUERY_TIMEOUT_SECS: u64 = 22;
@@ -538,6 +539,37 @@ async fn scan_token_usage() -> Result<LocalTokenUsageReport, String> {
 }
 
 #[tauri::command]
+fn open_github_repo() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(GITHUB_REPO_URL)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", GITHUB_REPO_URL])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(GITHUB_REPO_URL)
+            .spawn()
+            .map_err(|e| format!("Failed to open browser: {e}"))?;
+        return Ok(());
+    }
+}
+
+#[tauri::command]
 fn hide_window(app: AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
@@ -652,6 +684,7 @@ pub fn run() {
             refresh_quota,
             scan_token_usage,
             update_settings,
+            open_github_repo,
             hide_window,
             quit_app
         ])

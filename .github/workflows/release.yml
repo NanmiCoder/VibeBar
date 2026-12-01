@@ -16,28 +16,33 @@ permissions:
 
 jobs:
   build:
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: macos-latest
             target: aarch64-apple-darwin
-            bundles: dmg
+            bundles: app
+            arch: aarch64
             label: macOS Apple Silicon (ARM64)
             artifact: dist-macos-arm64
           - platform: macos-latest
             target: x86_64-apple-darwin
-            bundles: dmg
+            bundles: app
+            arch: x64
             label: macOS Intel (x86_64)
             artifact: dist-macos-x64
           - platform: windows-latest
             target: x86_64-pc-windows-msvc
             bundles: msi,nsis
+            arch: x64
             label: Windows Intel/AMD (x64)
             artifact: dist-windows-x64
           - platform: windows-11-arm
             target: aarch64-pc-windows-msvc
             bundles: nsis
+            arch: arm64
             label: Windows ARM64
             artifact: dist-windows-arm64
 
@@ -67,12 +72,20 @@ jobs:
           CI: "true"
         run: cargo tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
 
-      - name: Collect macOS release bundles
+      - name: Package macOS DMG (deterministic hdiutil)
         if: runner.os == 'macOS'
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p release-assets
-          cp src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg release-assets/
+          VERSION=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
+          APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/AgyUsage.app"
+          DMG_PATH="release-assets/AgyUsage_${VERSION}_${{ matrix.arch }}.dmg"
+          STAGE=$(mktemp -d)
+          cp -R "$APP_PATH" "$STAGE/AgyUsage.app"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "AgyUsage" -srcfolder "$STAGE" -ov -format UDZO "$DMG_PATH"
+          rm -rf "$STAGE"
           ls -lh release-assets/
 
       - name: Collect Windows release bundles
@@ -116,14 +129,14 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create / Update Draft GitHub Release
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
           name: "AgyUsage ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}"
-          draft: true
+          draft: false
           prerelease: false
           files: release-assets/*
           body: |
@@ -132,8 +145,8 @@ jobs:
             Zero-OAuth Google Antigravity quota monitor & offline local token usage tracker (Rust + Tauri v2).
 
             ### Included Builds
-            - **macOS Apple Silicon (M1/M2/M3/M4)**: `aarch64` `.dmg`
-            - **macOS Intel**: `x64` `.dmg`
+            - **macOS Apple Silicon (M1/M2/M3/M4)**: `AgyUsage_*_aarch64.dmg`
+            - **macOS Intel**: `AgyUsage_*_x64.dmg`
             - **Windows Intel/AMD (x64)**: `.msi` / `-setup.exe`
             - **Windows ARM64**: `arm64-setup.exe`
             - **Checksums**: `SHA256SUMS.txt`

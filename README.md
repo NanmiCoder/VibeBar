@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme/hero.png" width="100%" alt="AgyUsage — Zero-OAuth Google Antigravity quota and offline local token monitor built with Rust and Tauri v2">
+  <img src="./assets/readme/preview.png" width="100%" alt="AgyUsage — Swiss Alabaster Bento desktop dashboard showing 180-degree segmented quota arc, hatched capsule token chart, official quota pools, and model leaderboard">
 </p>
 
 <p align="center">
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="#live-preview">Preview</a> ·
+  <a href="#highlights">Highlights</a> ·
   <a href="#why-zero-oauth">Why Zero-OAuth</a> ·
   <a href="#technical-architecture">Architecture</a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -20,17 +20,13 @@
 
 ---
 
-## Live Preview
+## Highlights
 
-<p align="center">
-  <img src="./assets/readme/preview.png" width="100%" alt="AgyUsage macOS menu bar capture showing both Quota 240-degree telemetry gauge and offline local Token Consumption breakdown">
-</p>
-
-- **Native Rust + Tauri v2** (zero `node_modules`, zero frontend bundler, instant startup, tiny footprint).
-- **Dual-Tab Telemetry**:
-  - **Quota**: Asymmetric 240° radial gauge for active Gemini 5-hour remaining quota plus 10-tick ruler meters for **5-Hour** and **Weekly** windows across Gemini, Claude, and GPT groups.
-  - **Local Tokens**: Pure offline read-only scanner for **Today / 7D / 30D** token usage across **Antigravity** (`conversations/*.db` + `transcript.jsonl`) and **Gemini CLI** (`tmp/*/chats/session-*.json`) with Input / Cache / Output / Thinking splits and top-model bars.
-- **Native Tray UX & i18n**: Auto-detects OS language (**English / 简体中文** via `sys-locale`, instant switcher in Settings), one-click email privacy mask, multi-monitor DPI-aware popover, and optional macOS menu bar percentage title.
+- **Native Rust + Tauri v2** (zero `node_modules`, zero frontend bundler, instant startup, ~8.8 MB app bundle).
+- **Swiss Alabaster Bento Dashboard**:
+  - **Live Quota Health**: 180° segmented vermilion arc gauge with instant **5-Hour / Weekly** switching, reset countdowns, and a high-contrast obsidian pool summary card.
+  - **Offline Token Analytics**: Pure read-only scanner for **Today / 7D / 30D** usage across **Antigravity** (`conversations/*.db` + `transcript.jsonl`) and **Gemini CLI** (`tmp/*/chats/session-*.json`) with an interactive **diagonal-hatched capsule bar chart**, average reference line, Input / Output / Thinking / Cache breakdown, and Top Models leaderboard.
+- **Native Tray UX & Smart i18n**: Auto-detects OS language (**English** with `B/M/K` units · **简体中文** with native `亿/万` units via `sys-locale`), one-click email privacy mask, multi-monitor DPI-aware popover, and optional macOS menu bar percentage title.
 
 ---
 

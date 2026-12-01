@@ -9,6 +9,7 @@
       navModels: "Models",
       navSettings: "Settings",
       pageTitle: "Your Usage",
+      githubTitle: "GitHub · NanmiCoder/agy-usage",
       pinTitle: "Pin on top",
       maskTitle: "Privacy mask: hide or show account email",
       refreshTitle: "Refresh quota (official agy /usage) & rescan local logs",
@@ -107,6 +108,7 @@
       navModels: "模型详情",
       navSettings: "设置",
       pageTitle: "用量与额度",
+      githubTitle: "打开 GitHub 仓库 (NanmiCoder/agy-usage)",
       pinTitle: "置顶悬浮",
       maskTitle: "隐私遮罩：隐藏或显示账号邮箱",
       refreshTitle: "刷新官方额度并重新扫描本地日志",
@@ -364,6 +366,7 @@
     $("nav-settings-label").textContent = dict.navSettings;
     $("hero-page-title").textContent = dict.pageTitle;
 
+    $("btn-github").title = dict.githubTitle;
     $("btn-pin").title = dict.pinTitle;
     $("btn-mask").title = dict.maskTitle;
     $("btn-refresh").title = dict.refreshTitle;
@@ -1262,6 +1265,15 @@
   function wireEvents() {
     document.querySelectorAll("#pill-nav .nav-pill").forEach((btn) => {
       btn.addEventListener("click", () => switchView(btn.dataset.view));
+    });
+
+    $("btn-github").addEventListener("click", async () => {
+      try {
+        await invoke("open_github_repo");
+      } catch (err) {
+        $("error-text").textContent = String(err);
+        $("error-banner").classList.remove("hidden");
+      }
     });
 
     $("btn-refresh").addEventListener("click", () => handleManualRefresh());

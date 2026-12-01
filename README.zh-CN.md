@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme/hero.png" width="100%" alt="AgyUsage — 基于 Rust 与 Tauri v2 的零 OAuth Google Antigravity 额度与离线 Token 监控桌面工具">
+  <img src="./assets/readme/preview.png" width="100%" alt="AgyUsage 浅色 Bento 桌面端界面：180° 分段额度表盘、斜纹胶囊 Token 消耗柱状图、官方模型额度池与模型消耗排行">
 </p>
 
 <p align="center">
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="#真机界面预览">界面预览</a> ·
+  <a href="#核心特性">核心特性</a> ·
   <a href="#为什么零-oauth-更安全">安全对比</a> ·
   <a href="#技术原理架构">技术架构</a> ·
   <a href="#快速开始">快速开始</a> ·
@@ -20,17 +20,13 @@
 
 ---
 
-## 真机界面预览
+## 核心特性
 
-<p align="center">
-  <img src="./assets/readme/preview.png" width="100%" alt="AgyUsage.app macOS 菜单栏浮窗真实截图，展示 240 度剩余额度仪表盘与本地离线 Token 消耗面板">
-</p>
-
-- **原生 Rust + Tauri v2**（零 `node_modules`、零前端打包器、秒级启动、极小体积）。
-- **双视图遥测面板**：
-  - **剩余额度（Quota）**：顶部非对称 240° 弧形仪表盘直出 Gemini 5 小时剩余额度，下方分段刻度条展示 Gemini、Claude 与 GPT 的 **5 小时滚动额度**与**每周总额度**。
-  - **本地消耗（Local Tokens）**：纯离线只读扫描本机 **Antigravity**（`conversations/*.db` + `transcript.jsonl`）与 **Gemini CLI**（`tmp/*/chats/session-*.json`），支持 **今日 / 7 天 / 30 天** 总量、输入/缓存/输出/思考拆分、趋势柱图与分模型消耗排行。
-- **开箱即用的桌面体验**：中英双语自动跟随操作系统语言（`sys-locale`，设置内支持 `自动 / English / 中文` 即时切换）、一键隐私遮罩隐藏邮箱、多屏 DPI 自适应定位、支持置顶悬浮与 macOS 顶栏余量显示。
+- **原生 Rust + Tauri v2**（零 `node_modules`、零前端打包器、秒级启动、约 8.8 MB 轻量体积）。
+- **浅色极简 Bento 仪表盘**：
+  - **核心额度表盘**：180° 朱红分段刻度圆弧表盘，支持一键切换 **5 小时 / 每周额度**，附带重置倒计时与黑曜石模型额度池对比卡片。
+  - **纯离线 Token 消耗分析**：只读扫描本机 **Antigravity**（`conversations/*.db` + `transcript.jsonl`）与 **Gemini CLI**（`tmp/*/chats/session-*.json`），提供可交互 **45° 斜纹胶囊柱状图**、均值虚线参考线、**今日 / 7D / 30D** 切换、输入/输出/思考/缓存拆解与模型消耗排行。
+- **开箱即用的本地化体验**：通过 `sys-locale` 自动跟随系统语言（中文采用 **亿 / 万** 原生计数单位，英文采用 `B / M / K`，设置页随时切换）、一键隐私遮罩隐藏邮箱、多屏 DPI 自适应浮窗定位、支持置顶悬浮与 macOS 顶栏余量显示。
 
 ---
 

@@ -86,7 +86,7 @@ input {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 126px;
+  min-width: 174px;
 }
 
 .brand-mark {
@@ -148,7 +148,7 @@ input {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-width: 126px;
+  min-width: 174px;
   justify-content: flex-end;
 }
 
