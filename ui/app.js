@@ -240,21 +240,60 @@
     return `${n.toFixed(1)}%`;
   }
 
+  function trimTrailingZero(str) {
+    return str.replace(/\.0+$/, "").replace(/(\.\d*[1-9])0+$/, "$1");
+  }
+
   function formatTokens(n) {
     const num = Number(n) || 0;
+    if (state.lang === "zh") {
+      if (num >= 1e8) {
+        const yi = num / 1e8;
+        if (yi >= 100) return `${trimTrailingZero(yi.toFixed(1))}亿`;
+        if (yi >= 10) return `${yi.toFixed(1)}亿`;
+        return `${yi.toFixed(2)}亿`;
+      }
+      if (num >= 1e4) {
+        const wan = num / 1e4;
+        if (wan >= 100) return `${Math.round(wan)}万`;
+        return `${trimTrailingZero(wan.toFixed(1))}万`;
+      }
+      return String(Math.round(num));
+    }
+
     if (num >= 1e9) return `${(num / 1e9).toFixed(2)}B`;
     if (num >= 1e6) return `${(num / 1e6).toFixed(num >= 1e8 ? 1 : 2)}M`;
     if (num >= 1e3) return `${(num / 1e3).toFixed(num >= 1e5 ? 0 : 1)}K`;
-    return String(num);
+    return String(Math.round(num));
   }
 
   function formatAxisTokens(n) {
     const num = Number(n) || 0;
     if (num === 0) return "0";
+    if (state.lang === "zh") {
+      if (num >= 1e8) {
+        const yi = num / 1e8;
+        return `${trimTrailingZero(yi >= 10 ? yi.toFixed(0) : yi.toFixed(1))}亿`;
+      }
+      if (num >= 1e4) {
+        const wan = num / 1e4;
+        return `${trimTrailingZero(wan >= 10 ? wan.toFixed(0) : wan.toFixed(1))}万`;
+      }
+      return String(Math.round(num));
+    }
+
     if (num >= 1e9) return `${(num / 1e9).toFixed(num % 1e9 === 0 ? 0 : 1)}B`;
     if (num >= 1e6) return `${(num / 1e6).toFixed(num >= 1e7 ? 0 : 1)}M`;
     if (num >= 1e3) return `${Math.round(num / 1e3)}K`;
     return String(Math.round(num));
+  }
+
+  function measurePillTextWidth(text) {
+    let w = 0;
+    for (const ch of String(text)) {
+      w += ch.charCodeAt(0) > 255 ? 10.2 : 6.2;
+    }
+    return w;
   }
 
   function maskEmail(email) {
@@ -772,7 +811,7 @@
         Math.min(padT + plotH - 12, padT + plotH - (avgVal / maxVal) * plotH)
       );
       const tagText = dict.avgPrefix(formatAxisTokens(avgVal));
-      const tagW = Math.max(50, tagText.length * 6.5 + 14);
+      const tagW = Math.max(52, measurePillTextWidth(tagText) + 16);
       const tagX = W - padR - tagW + 2;
       avgOverlaySvg = `
         <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${tagX - 5}" y2="${avgY.toFixed(1)}" stroke="#8B919D" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="2.5 3.5" />
