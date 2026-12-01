@@ -2,15 +2,21 @@ use chrono::Utc;
 use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::env;
+use std::ffi::OsStr;
+use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const PTY_ROWS: u16 = 55;
 const PTY_COLS: u16 = 180;
+const STATUSLINE_CAPTURE_FLAG: &str = "--capture-statusline";
+static CAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct QuotaWindow {
@@ -58,7 +64,7 @@ fn parser_regexes() -> &'static ParserRegexes {
         ver: Regex::new(r"Antigravity CLI\s+([0-9]+\.[0-9]+\.[0-9A-Za-z.\-]*)").unwrap(),
         // Word-bounded tier names so strings like "(Project)" or "(Profile)" never match.
         plan: Regex::new(
-            r"\(\s*(Google AI [^)\n]+|(?:Free|Pro|Ultra)(?:\s+[^)\n]*)?)\s*\)",
+            r"\(\s*((?:Google AI|Gemini Enterprise)[^)\n]*|(?:Free|Plus|Pro|Ultra(?:\s+(?:Light|Lite|5x|20x))?)(?:\s+[^)\n]*)?)\s*\)",
         )
         .unwrap(),
         ws: Regex::new(r"\s+").unwrap(),
@@ -221,7 +227,135 @@ fn augmented_path_env(agy_path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn build_agy_command(agy_path: &Path, sandbox_dir: &Path) -> CommandBuilder {
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct StatuslineMeta {
+    plan_tier: Option<String>,
+    email: Option<String>,
+    version: Option<String>,
+}
+
+fn non_empty_trimmed(val: Option<&str>) -> Option<String> {
+    val.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn parse_statusline_stream(raw: &str) -> StatuslineMeta {
+    let mut merged = StatuslineMeta::default();
+    let stream = serde_json::Deserializer::from_str(raw).into_iter::<Value>();
+    for item in stream.flatten() {
+        if let Some(plan) = non_empty_trimmed(item.get("plan_tier").and_then(Value::as_str)) {
+            merged.plan_tier = Some(plan);
+        }
+        if let Some(email) = non_empty_trimmed(item.get("email").and_then(Value::as_str)) {
+            merged.email = Some(email);
+        }
+        if let Some(ver) = non_empty_trimmed(item.get("version").and_then(Value::as_str)) {
+            merged.version = Some(ver);
+        }
+    }
+    merged
+}
+
+/// Fast headless helper invoked by official `agy --settings` `statusLine.command`
+/// to capture the official JSON `plan_tier` field without mutating user settings.
+pub fn run_statusline_capture_if_requested() -> bool {
+    let mut args = env::args_os().skip(1);
+    if args.next().as_deref() != Some(OsStr::new(STATUSLINE_CAPTURE_FLAG)) {
+        return false;
+    }
+    let Some(out_path) = args.next().map(PathBuf::from) else {
+        return true;
+    };
+
+    let mut stdin_buf = Vec::new();
+    let _ = std::io::stdin()
+        .take(256 * 1024)
+        .read_to_end(&mut stdin_buf);
+    let incoming = parse_statusline_stream(&String::from_utf8_lossy(&stdin_buf));
+
+    // Preserve any previously captured non-empty `plan_tier` if a subsequent state tick omits it.
+    let mut merged = fs::read_to_string(&out_path)
+        .ok()
+        .map(|existing| parse_statusline_stream(&existing))
+        .unwrap_or_default();
+
+    if incoming.plan_tier.is_some() {
+        merged.plan_tier = incoming.plan_tier;
+    }
+    if incoming.email.is_some() {
+        merged.email = incoming.email;
+    }
+    if incoming.version.is_some() {
+        merged.version = incoming.version;
+    }
+
+    if let Ok(json) = serde_json::to_string(&merged) {
+        let tmp = out_path.with_extension(format!("tmp.{}", std::process::id()));
+        if fs::write(&tmp, &json).is_ok() {
+            if fs::rename(&tmp, &out_path).is_err() {
+                let _ = fs::write(&out_path, &json);
+                let _ = fs::remove_file(&tmp);
+            }
+        }
+    }
+    true
+}
+
+#[cfg(not(windows))]
+fn shell_quote_posix(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn build_statusline_settings_json(capture_path: &Path) -> Option<String> {
+    let capture_str = capture_path.to_str()?;
+    let exe_is_app = env::current_exe().ok().and_then(|p| {
+        let stem = p.file_stem()?.to_str()?.to_ascii_lowercase();
+        if stem == "agy-usage" {
+            p.to_str().map(ToOwned::to_owned)
+        } else {
+            None
+        }
+    });
+
+    #[cfg(windows)]
+    let command = if let Some(exe) = exe_is_app {
+        // Extra outer quotes satisfy `cmd /c` quote-stripping rules when paths contain spaces.
+        format!("\"\"{exe}\" {STATUSLINE_CAPTURE_FLAG} \"{capture_str}\"\"")
+    } else {
+        format!("more >> \"{capture_str}\"")
+    };
+
+    #[cfg(not(windows))]
+    let command = {
+        let _ = exe_is_app;
+        // `/bin/cat` is always present on macOS/Linux and avoids spawning the full GUI binary per tick.
+        format!("cat >> {}; echo ''", shell_quote_posix(capture_str))
+    };
+
+    serde_json::to_string(&serde_json::json!({
+        "statusLine": {
+            "type": "command",
+            "command": command,
+            "enabled": true
+        }
+    }))
+    .ok()
+}
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn build_agy_command(
+    agy_path: &Path,
+    sandbox_dir: &Path,
+    settings_json: Option<&str>,
+) -> CommandBuilder {
     #[cfg(windows)]
     let mut cmd = {
         let is_batch = matches!(
@@ -245,6 +379,11 @@ fn build_agy_command(agy_path: &Path, sandbox_dir: &Path) -> CommandBuilder {
 
     #[cfg(not(windows))]
     let mut cmd = CommandBuilder::new(agy_path);
+
+    if let Some(settings) = settings_json {
+        cmd.arg("--settings");
+        cmd.arg(settings);
+    }
 
     cmd.cwd(sandbox_dir);
     cmd.env("TERM", "xterm-256color");
@@ -549,14 +688,36 @@ impl Drop for ChildGuard {
 }
 
 /// Launch the unmodified official `agy` binary inside a cross-platform PTY,
-/// invoke its interactive `/usage` view, parse the rendered VT100 screen, and exit cleanly.
+/// invoke its interactive `/usage` view, parse the rendered VT100 screen (plus
+/// session-only official `statusLine` JSON for `plan_tier`), and exit cleanly.
 pub fn fetch_live_quota(
     custom_agy_path: Option<&str>,
     timeout: Duration,
 ) -> Result<QuotaSnapshot, String> {
     let agy_path = find_agy_binary(custom_agy_path)?;
     let agy_display = agy_path.to_string_lossy().into_owned();
+    let sandbox_dir = dirs::config_dir()
+        .unwrap_or_else(env::temp_dir)
+        .join("agy-usage")
+        .join("pty-sandbox");
+    let _ = fs::create_dir_all(&sandbox_dir);
 
+    match fetch_live_quota_once(&agy_path, &agy_display, &sandbox_dir, timeout, true) {
+        Ok(snap) => Ok(snap),
+        Err(err) if err.contains("SETTINGS_FLAG_UNSUPPORTED") => {
+            fetch_live_quota_once(&agy_path, &agy_display, &sandbox_dir, timeout, false)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn fetch_live_quota_once(
+    agy_path: &Path,
+    agy_display: &str,
+    sandbox_dir: &Path,
+    timeout: Duration,
+    with_statusline_capture: bool,
+) -> Result<QuotaSnapshot, String> {
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {
@@ -567,13 +728,16 @@ pub fn fetch_live_quota(
         })
         .map_err(|e| format!("Failed to open PTY: {e}"))?;
 
-    let sandbox_dir = dirs::config_dir()
-        .unwrap_or_else(env::temp_dir)
-        .join("agy-usage")
-        .join("pty-sandbox");
-    let _ = std::fs::create_dir_all(&sandbox_dir);
+    let seq = CAPTURE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let capture_path = sandbox_dir.join(format!("sl-{}-{}.json", std::process::id(), seq));
+    let _capture_guard = TempFileGuard(capture_path.clone());
+    let settings_json = if with_statusline_capture {
+        build_statusline_settings_json(&capture_path)
+    } else {
+        None
+    };
 
-    let cmd = build_agy_command(&agy_path, &sandbox_dir);
+    let cmd = build_agy_command(agy_path, sandbox_dir, settings_json.as_deref());
     let child = pair
         .slave
         .spawn_command(cmd)
@@ -614,6 +778,17 @@ pub fn fetch_live_quota(
     let is_signed_out_screen = |screen: &str| {
         screen.contains("You are currently not signed in") && !screen.contains("Signing in")
     };
+    let is_prompt_ready = |screen: &str| {
+        screen.contains("? for shortcuts")
+            || (screen.contains("Antigravity CLI")
+                && screen.contains("────────")
+                && !screen.contains("Signing in")
+                && !screen.contains("not signed in"))
+    };
+    let is_settings_flag_error = |screen: &str| {
+        screen.contains("flag provided but not defined: -settings")
+            || screen.contains("unknown flag: --settings")
+    };
 
     let result = (|| -> Result<QuotaSnapshot, String> {
         let startup_deadline = (Instant::now() + Duration::from_secs(12)).min(overall_deadline);
@@ -624,11 +799,17 @@ pub fn fetch_live_quota(
             &mut dsr_tail,
             startup_deadline,
             |screen| {
-                screen.contains("? for shortcuts")
+                is_prompt_ready(screen)
                     || screen.contains("Do you trust the contents")
                     || is_signed_out_screen(screen)
+                    || is_settings_flag_error(screen)
             },
         );
+
+        let initial_contents = vt.screen().contents();
+        if with_statusline_capture && is_settings_flag_error(&initial_contents) {
+            return Err("SETTINGS_FLAG_UNSUPPORTED".to_string());
+        }
 
         if !first_screen {
             return Err(
@@ -638,7 +819,7 @@ pub fn fetch_live_quota(
         }
 
         // Auto-confirm first-run trust prompt for our empty pty-sandbox directory
-        if vt.screen().contents().contains("Do you trust the contents") {
+        if initial_contents.contains("Do you trust the contents") {
             thread::sleep(Duration::from_millis(120));
             let _ = writer.write_all(b"\r");
             let _ = writer.flush();
@@ -650,7 +831,7 @@ pub fn fetch_live_quota(
                 &mut vt,
                 &mut dsr_tail,
                 trust_deadline,
-                |screen| screen.contains("? for shortcuts") || is_signed_out_screen(screen),
+                |screen| is_prompt_ready(screen) || is_signed_out_screen(screen),
             );
             if !ready_after_trust {
                 return Err(
@@ -661,7 +842,7 @@ pub fn fetch_live_quota(
         }
 
         let banner_screen = vt.screen().contents();
-        if !banner_screen.contains("? for shortcuts")
+        if !is_prompt_ready(&banner_screen)
             && banner_screen.to_lowercase().contains("not signed in")
         {
             return Err(
@@ -700,20 +881,53 @@ pub fn fetch_live_quota(
         }
 
         // Capture a known-good snapshot before the short tail drain so a mid-frame redraw cannot break parsing.
+        // Also wait briefly (up to 2200ms, exiting immediately once `plan_tier` lands — typically ~350ms)
+        // for official statusLine metadata.
         let ready_screen = vt.screen().contents();
-        let tail_deadline = Instant::now() + Duration::from_millis(180);
+        let meta_deadline = Instant::now()
+            + Duration::from_millis(if settings_json.is_some() { 2200 } else { 180 });
+        let min_drain_until = Instant::now() + Duration::from_millis(180);
         pump_vt_until(
             &rx,
             writer.as_mut(),
             &mut vt,
             &mut dsr_tail,
-            tail_deadline,
-            |_| false,
+            meta_deadline,
+            |_| {
+                if Instant::now() < min_drain_until {
+                    return false;
+                }
+                if settings_json.is_some() {
+                    fs::read_to_string(&capture_path)
+                        .ok()
+                        .map(|raw| parse_statusline_stream(&raw).plan_tier.is_some())
+                        .unwrap_or(false)
+                } else {
+                    true
+                }
+            },
         );
         let final_screen = vt.screen().contents();
 
-        parse_usage_screen(&final_screen, Some(&banner_screen), &agy_display)
-            .or_else(|_| parse_usage_screen(&ready_screen, Some(&banner_screen), &agy_display))
+        let mut snap = parse_usage_screen(&final_screen, Some(&banner_screen), agy_display)
+            .or_else(|_| parse_usage_screen(&ready_screen, Some(&banner_screen), agy_display))?;
+
+        if settings_json.is_some() {
+            if let Ok(raw) = fs::read_to_string(&capture_path) {
+                let meta = parse_statusline_stream(&raw);
+                if meta.plan_tier.is_some() {
+                    snap.plan = meta.plan_tier;
+                }
+                if snap.account.is_none() && meta.email.is_some() {
+                    snap.account = meta.email;
+                }
+                if snap.cli_version.is_none() && meta.version.is_some() {
+                    snap.cli_version = meta.version;
+                }
+            }
+        }
+
+        Ok(snap)
     })();
 
     child_guard.shutdown(writer.as_mut());
@@ -858,6 +1072,36 @@ Within each group,
         assert!(out.is_empty());
         check_dsr_and_reply(b"6nworld", &mut tail, &mut out);
         assert_eq!(out, b"\x1b[1;1R");
+    }
+
+    #[test]
+    fn parses_statusline_stream_and_preserves_plan_tier() {
+        let raw = r#"
+{"agent_state":"authenticating","version":"1.5.21","email":"dev@example.com"}
+{"agent_state":"idle","plan_tier":"Google AI Ultra 5x","version":"1.5.21"}
+{"agent_state":"idle","version":"1.5.21"}
+"#;
+        let meta = parse_statusline_stream(raw);
+        assert_eq!(meta.plan_tier.as_deref(), Some("Google AI Ultra 5x"));
+        assert_eq!(meta.email.as_deref(), Some("dev@example.com"));
+        assert_eq!(meta.version.as_deref(), Some("1.5.21"));
+    }
+
+    #[test]
+    fn plan_regex_recognizes_pro_ultra_light_and_ultra() {
+        for (banner, expected) in [
+            ("auto · (Google AI Pro)", "Google AI Pro"),
+            ("auto · (Google AI Ultra Light)", "Google AI Ultra Light"),
+            ("auto · (Google AI Ultra 5x)", "Google AI Ultra 5x"),
+            ("auto · (Google AI Ultra)", "Google AI Ultra"),
+            ("auto · (Ultra Light)", "Ultra Light"),
+        ] {
+            let screen = format!(
+                "{banner}\nModels & Quota\nGEMINI MODELS\nWeekly Limit Remaining\n[████] 90%\nWithin each group,\n"
+            );
+            let snap = parse_usage_screen(&screen, None, "/bin/agy").unwrap();
+            assert_eq!(snap.plan.as_deref(), Some(expected));
+        }
     }
 
     #[test]

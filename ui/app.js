@@ -15,6 +15,7 @@
       refreshTitle: "Refresh quota (official agy /usage) & rescan local logs",
       hideTitle: "Hide to tray",
       accountUnchecked: "Not checked",
+      planTooltip: (raw) => `Subscription tier (official agy CLI): ${raw}`,
       engineOfficial: "Official CLI",
       kpiFiveHour: "Gemini 5-Hour",
       kpiWeekly: "Weekly Pool",
@@ -114,6 +115,7 @@
       refreshTitle: "刷新官方额度并重新扫描本地日志",
       hideTitle: "收起到托盘",
       accountUnchecked: "未查询账号",
+      planTooltip: (raw) => `当前订阅套餐（官方 agy CLI）：${raw}`,
       engineOfficial: "Official CLI",
       kpiFiveHour: "5小时额度",
       kpiWeekly: "每周总额度",
@@ -395,6 +397,63 @@
     $("btn-quit").textContent = dict.quitBtn;
   }
 
+  function formatPlanTier(rawPlan) {
+    const raw = String(rawPlan || "").trim();
+    if (!raw) return null;
+    const lower = raw.toLowerCase();
+
+    // Compact display label while preserving exact tier distinction (Pro / Ultra Light / Ultra 5x / Ultra 20x / Ultra / Plus / Free)
+    let label = raw
+      .replace(/^google\s+ai\s+/i, "AI ")
+      .replace(/^gemini\s+enterprise\b/i, "Enterprise")
+      .trim();
+
+    if (/ultra\s*(light|lite|5x)/i.test(lower)) {
+      label = /5x/i.test(lower) ? "Ultra 5x" : "Ultra Light";
+      return {
+        label,
+        raw,
+        tierClass: "tier-ultra-light",
+        icon: `<svg viewBox="0 0 14 14" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M7 1.2l1.45 3.65L12.1 6.3 8.45 7.75 7 11.4 5.55 7.75 1.9 6.3l3.65-1.45L7 1.2Z"/></svg>`,
+      };
+    }
+
+    if (/ultra/i.test(lower)) {
+      label = /20x/i.test(lower) ? "Ultra 20x" : "AI Ultra";
+      return {
+        label,
+        raw,
+        tierClass: "tier-ultra",
+        icon: `<svg viewBox="0 0 14 14" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M7 1l1.6 3.9 3.9 1.6-3.9 1.6L7 12l-1.6-3.9L1.5 6.5l3.9-1.6L7 1Z"/></svg>`,
+      };
+    }
+
+    if (/\bpro\b/i.test(lower)) {
+      return {
+        label: "AI Pro",
+        raw,
+        tierClass: "tier-pro",
+        icon: `<svg viewBox="0 0 14 14" width="10" height="10" fill="currentColor" aria-hidden="true"><path d="M7 1.6L11.8 7 7 12.4 2.2 7 7 1.6Z"/></svg>`,
+      };
+    }
+
+    if (/enterprise|team|business/i.test(lower)) {
+      return {
+        label,
+        raw,
+        tierClass: "tier-enterprise",
+        icon: "",
+      };
+    }
+
+    return {
+      label,
+      raw,
+      tierClass: "tier-basic",
+      icon: "",
+    };
+  }
+
   function renderHeroRibbon(view) {
     const dict = t();
     const snap = view?.snapshot;
@@ -408,6 +467,18 @@
         : rawEmail
       : dict.accountUnchecked;
     $("tag-account").textContent = shownEmail;
+
+    const planEl = $("tag-plan");
+    const planInfo = formatPlanTier(snap?.plan);
+    if (planInfo) {
+      planEl.className = `tag-pill tag-plan ${planInfo.tierClass}`;
+      planEl.innerHTML = `${planInfo.icon}${escapeHtml(planInfo.label)}`;
+      planEl.title = dict.planTooltip(planInfo.raw);
+    } else {
+      planEl.className = "tag-pill tag-plan hidden";
+      planEl.textContent = "";
+      planEl.title = "";
+    }
 
     const cliLabel = snap?.cli_version
       ? `agy v${snap.cli_version}`
@@ -1094,10 +1165,20 @@
         })
         .join("");
 
+      const planInfo = formatPlanTier(snap?.plan);
+      const planChipHtml = planInfo
+        ? `<span class="tag-pill tag-plan ${planInfo.tierClass}" title="${escapeHtml(
+            dict.planTooltip(planInfo.raw)
+          )}">${planInfo.icon}${escapeHtml(planInfo.label)}</span>`
+        : "";
+
       poolsCard.innerHTML = `
         <div class="card-head">
           <h2 class="card-title">${escapeHtml(dict.poolsCardTitle)}</h2>
-          <span class="chip-muted">${escapeHtml(dict.poolsCardBadge)}</span>
+          <div class="card-head-chips">
+            ${planChipHtml}
+            <span class="chip-muted">${escapeHtml(dict.poolsCardBadge)}</span>
+          </div>
         </div>
         <div class="scroll-stack">${boxes}</div>
       `;
@@ -1412,10 +1493,15 @@
     });
   }
 
-  function waitTwoFrames() {
-    return new Promise((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(resolve))
-    );
+  function waitForPaintOrTimeout(ms = 60) {
+    // Hidden WKWebView / occluded WebView2 windows may throttle requestAnimationFrame;
+    // cap wait so show_main_window is guaranteed to run promptly after DOM hydration.
+    return Promise.race([
+      new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve))
+      ),
+      new Promise((resolve) => setTimeout(resolve, ms)),
+    ]);
   }
 
   async function init() {
@@ -1440,7 +1526,7 @@
     ]);
 
     renderAll(initial);
-    await waitTwoFrames();
+    await waitForPaintOrTimeout(60);
     await invoke("show_main_window");
 
     setInterval(() => {

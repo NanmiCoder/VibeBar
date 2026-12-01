@@ -610,6 +610,10 @@ fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+pub fn run_statusline_capture_if_requested() -> bool {
+    pty_quota::run_statusline_capture_if_requested()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let initial_settings = storage::load_settings();

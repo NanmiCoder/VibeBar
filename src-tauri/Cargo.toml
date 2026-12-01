@@ -1,6 +1,6 @@
 [package]
 name = "agy-usage"
-version = "0.1.1"
+version = "0.1.2"
 description = "Lightweight cross-platform tray monitor for Google Antigravity quota and offline local token usage"
 edition = "2021"
 license = "MIT"
