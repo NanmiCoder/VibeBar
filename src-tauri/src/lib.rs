@@ -1,9 +1,10 @@
 mod pty_quota;
 mod storage;
 
+use chrono::{DateTime, Utc};
 use pty_quota::QuotaSnapshot;
 use serde::Serialize;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use storage::AppSettings;
@@ -18,6 +19,7 @@ const TRAY_ID: &str = "main-tray";
 const MANUAL_DEBOUNCE_SECS: u64 = 10;
 const AUTO_COOLDOWN_SECS: u64 = 60;
 const QUERY_TIMEOUT_SECS: u64 = 22;
+const BLUR_TOGGLE_SUPPRESS_MS: u64 = 320;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppStateSnapshot {
@@ -25,6 +27,7 @@ pub struct AppStateSnapshot {
     pub settings: AppSettings,
     pub refreshing: bool,
     pub last_error: Option<String>,
+    pub cooldown_notice: Option<String>,
     pub agy_detected_path: Option<String>,
 }
 
@@ -33,25 +36,49 @@ struct SharedState {
     settings: AppSettings,
     refreshing: bool,
     last_error: Option<String>,
+    cooldown_notice: Option<String>,
     last_live_fetch: Option<Instant>,
-    /// Incremented whenever settings change so background scheduler resets its sleep.
+    last_live_fetch_utc: Option<DateTime<Utc>>,
+    last_blur_hide: Option<Instant>,
+    /// Incremented ONLY when `refresh_interval_minutes` changes.
     schedule_epoch: u64,
 }
 
 #[derive(Clone)]
-struct AppStateHandle(Arc<Mutex<SharedState>>);
+struct AppStateHandle {
+    inner: Arc<(Mutex<SharedState>, Condvar)>,
+    settings_io_lock: Arc<Mutex<()>>,
+}
 
 impl AppStateHandle {
+    fn new(initial: SharedState) -> Self {
+        Self {
+            inner: Arc::new((Mutex::new(initial), Condvar::new())),
+            settings_io_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
     fn view(&self) -> AppStateSnapshot {
-        let guard = self.0.lock().unwrap();
-        let detected = pty_quota::find_agy_binary(guard.settings.custom_agy_path.as_deref())
+        // Clone state and drop mutex BEFORE scanning PATH on disk.
+        let (snapshot, settings, refreshing, last_error, cooldown_notice) = {
+            let guard = self.inner.0.lock().unwrap();
+            (
+                guard.snapshot.clone(),
+                guard.settings.clone(),
+                guard.refreshing,
+                guard.last_error.clone(),
+                guard.cooldown_notice.clone(),
+            )
+        };
+        let detected = pty_quota::find_agy_binary(settings.custom_agy_path.as_deref())
             .ok()
             .map(|p| p.to_string_lossy().into_owned());
         AppStateSnapshot {
-            snapshot: guard.snapshot.clone(),
-            settings: guard.settings.clone(),
-            refreshing: guard.refreshing,
-            last_error: guard.last_error.clone(),
+            snapshot,
+            settings,
+            refreshing,
+            last_error,
+            cooldown_notice,
             agy_detected_path: detected,
         }
     }
@@ -69,18 +96,21 @@ fn format_tray_summary(snapshot: &QuotaSnapshot) -> (Option<String>, String) {
         } else {
             g.name.as_str()
         };
-        if let Some(ref w5) = g.five_hour {
-            if short_title.is_none() && g.name.contains("GEMINI") {
-                short_title = Some(format!(" {}%", w5.remaining_percent.round() as i64));
+
+        if short_title.is_none() && g.name.contains("GEMINI") {
+            if let Some(w) = g.five_hour.as_ref().or(g.weekly.as_ref()) {
+                short_title = Some(format!(" {}%", w.remaining_percent.round() as i64));
             }
-            if let Some(ref w7) = g.weekly {
-                parts.push(format!(
-                    "{tag} 5h:{:.0}% 7d:{:.0}%",
-                    w5.remaining_percent, w7.remaining_percent
-                ));
-            } else {
-                parts.push(format!("{tag} 5h:{:.0}%", w5.remaining_percent));
-            }
+        }
+
+        match (g.five_hour.as_ref(), g.weekly.as_ref()) {
+            (Some(w5), Some(w7)) => parts.push(format!(
+                "{tag} 5h:{:.0}% 7d:{:.0}%",
+                w5.remaining_percent, w7.remaining_percent
+            )),
+            (Some(w5), None) => parts.push(format!("{tag} 5h:{:.0}%", w5.remaining_percent)),
+            (None, Some(w7)) => parts.push(format!("{tag} 7d:{:.0}%", w7.remaining_percent)),
+            (None, None) => {}
         }
     }
 
@@ -107,11 +137,14 @@ fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    let guard = state.0.lock().unwrap();
-    let show_title = guard.settings.show_tray_title;
-    let refreshing = guard.refreshing;
-    let snap = guard.snapshot.clone();
-    drop(guard);
+    let (show_title, refreshing, snap) = {
+        let guard = state.inner.0.lock().unwrap();
+        (
+            guard.settings.show_tray_title,
+            guard.refreshing,
+            guard.snapshot.clone(),
+        )
+    };
 
     if refreshing {
         let _ = tray.set_tooltip(Some("AgyQuota · Querying official agy /usage…"));
@@ -155,7 +188,7 @@ fn emit_state(app: &AppHandle, state: &AppStateHandle) {
 /// Core single-flight refresh runner with anti-spam cooldown protection.
 fn trigger_refresh(app: AppHandle, state: AppStateHandle, force: bool) {
     let custom_path = {
-        let mut guard = state.0.lock().unwrap();
+        let mut guard = state.inner.0.lock().unwrap();
         if guard.refreshing {
             return;
         }
@@ -165,8 +198,13 @@ fn trigger_refresh(app: AppHandle, state: AppStateHandle, force: bool) {
             AUTO_COOLDOWN_SECS
         });
         if let Some(last) = guard.last_live_fetch {
-            if last.elapsed() < min_gap && guard.snapshot.is_some() {
-                // Within safety cooldown window: serve existing snapshot cleanly
+            let elapsed = last.elapsed();
+            if elapsed < min_gap && guard.snapshot.is_some() {
+                if force {
+                    let wait_s = (min_gap - elapsed).as_secs().max(1);
+                    guard.cooldown_notice =
+                        Some(format!("冷却保护中，请 {wait_s} 秒后再手动刷新"));
+                }
                 drop(guard);
                 emit_state(&app, &state);
                 return;
@@ -174,6 +212,7 @@ fn trigger_refresh(app: AppHandle, state: AppStateHandle, force: bool) {
         }
         guard.refreshing = true;
         guard.last_error = None;
+        guard.cooldown_notice = None;
         guard.settings.custom_agy_path.clone()
     };
 
@@ -186,14 +225,16 @@ fn trigger_refresh(app: AppHandle, state: AppStateHandle, force: bool) {
         );
 
         {
-            let mut guard = state.0.lock().unwrap();
+            let mut guard = state.inner.0.lock().unwrap();
             guard.refreshing = false;
+            guard.cooldown_notice = None;
             match res {
                 Ok(snapshot) => {
                     storage::save_cached_snapshot(&snapshot);
                     guard.snapshot = Some(snapshot);
                     guard.last_error = None;
                     guard.last_live_fetch = Some(Instant::now());
+                    guard.last_live_fetch_utc = Some(Utc::now());
                 }
                 Err(err) => {
                     guard.last_error = Some(err);
@@ -205,84 +246,159 @@ fn trigger_refresh(app: AppHandle, state: AppStateHandle, force: bool) {
     });
 }
 
+fn find_monitor_for_tray(
+    window: &WebviewWindow,
+    tray_rect: &tauri::Rect,
+) -> Option<tauri::Monitor> {
+    if let Ok(monitors) = window.available_monitors() {
+        for m in monitors {
+            let scale = m.scale_factor();
+            let pos = tray_rect.position.to_physical::<i32>(scale);
+            let m_pos = m.position();
+            let m_size = m.size();
+            let in_x = pos.x >= m_pos.x && pos.x < m_pos.x + m_size.width as i32;
+            let in_y = pos.y >= m_pos.y && pos.y < m_pos.y + m_size.height as i32;
+            if in_x && in_y {
+                return Some(m);
+            }
+        }
+    }
+    window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+}
+
 fn position_popover_near_tray(window: &WebviewWindow, tray_rect: &tauri::Rect) {
-    let Ok(win_size) = window.outer_size() else {
-        return;
-    };
-    let scale = window.scale_factor().unwrap_or(1.0);
+    let monitor = find_monitor_for_tray(window, tray_rect);
+    let scale = monitor
+        .as_ref()
+        .map(|m| m.scale_factor())
+        .or_else(|| window.scale_factor().ok())
+        .unwrap_or(1.0);
+
     let tray_pos = tray_rect.position.to_physical::<i32>(scale);
     let tray_size = tray_rect.size.to_physical::<u32>(scale);
 
-    let win_w = win_size.width as i32;
-    let win_h = win_size.height as i32;
+    // Some Linux tray backends (ksni) report an empty (0,0,0,0) rect; keep current/centered position.
+    if tray_pos.x == 0 && tray_pos.y == 0 && tray_size.width == 0 && tray_size.height == 0 {
+        return;
+    }
+
+    let Ok(win_size) = window.outer_size() else {
+        return;
+    };
+    let current_scale = window.scale_factor().unwrap_or(scale);
+    let ratio = if current_scale > 0.0 {
+        scale / current_scale
+    } else {
+        1.0
+    };
+    let win_w = (win_size.width as f64 * ratio).round() as i32;
+    let win_h = (win_size.height as f64 * ratio).round() as i32;
+    let gap = (8.0 * scale).round() as i32;
 
     let mut x = tray_pos.x + (tray_size.width as i32 / 2) - (win_w / 2);
-    let mut y = tray_pos.y + tray_size.height as i32 + (8.0 * scale) as i32;
+    let mut y = tray_pos.y + tray_size.height as i32 + gap;
 
-    if let Ok(Some(monitor)) = window.current_monitor() {
-        let m_pos = monitor.position();
-        let m_size = monitor.size();
-        let min_x = m_pos.x + (8.0 * scale) as i32;
-        let max_x = m_pos.x + m_size.width as i32 - win_w - (8.0 * scale) as i32;
+    if let Some(m) = monitor {
+        let m_pos = m.position();
+        let m_size = m.size();
+        let min_x = m_pos.x + gap;
+        let max_x = m_pos.x + m_size.width as i32 - win_w - gap;
         if max_x >= min_x {
             x = x.clamp(min_x, max_x);
         }
-        // If tray is at the bottom (e.g. Windows taskbar), open upward above the tray icon
-        let max_y = m_pos.y + m_size.height as i32 - win_h - (8.0 * scale) as i32;
+        // If tray sits at the bottom (Windows taskbar / bottom Linux panel), open upward.
+        let max_y = m_pos.y + m_size.height as i32 - win_h - gap;
         if y > max_y {
-            y = (tray_pos.y - win_h - (8.0 * scale) as i32).max(m_pos.y + (8.0 * scale) as i32);
+            y = (tray_pos.y - win_h - gap).max(m_pos.y + gap);
         }
     }
 
     let _ = window.set_position(PhysicalPosition::new(x, y));
 }
 
-fn toggle_popover(app: &AppHandle, tray_rect: Option<tauri::Rect>) {
+fn toggle_popover(app: &AppHandle, state: &AppStateHandle, tray_rect: Option<tauri::Rect>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
     let visible = window.is_visible().unwrap_or(false);
     if visible {
         let _ = window.hide();
-    } else {
-        if let Some(rect) = tray_rect {
-            position_popover_near_tray(&window, &rect);
-        }
-        let _ = window.show();
-        let _ = window.set_focus();
+        return;
     }
+
+    // Prevent blur→click race: if clicking the tray icon just blurred & hid the unpinned
+    // popover milliseconds ago, treat this click as "close" instead of immediately re-opening.
+    {
+        let mut guard = state.inner.0.lock().unwrap();
+        if let Some(ts) = guard.last_blur_hide.take() {
+            if ts.elapsed() < Duration::from_millis(BLUR_TOGGLE_SUPPRESS_MS) {
+                return;
+            }
+        }
+    }
+
+    if let Some(rect) = tray_rect {
+        position_popover_near_tray(&window, &rect);
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
+/// Condvar-driven low-frequency scheduler:
+/// - Zero wakeups (0% CPU) in default manual mode (`interval == 0`).
+/// - Uses wall-clock `Utc::now()` so waking from laptop sleep catches overdue intervals.
 fn start_low_freq_scheduler(app: AppHandle, state: AppStateHandle) {
     thread::spawn(move || {
+        let (lock, cvar) = &*state.inner;
+        let mut guard = lock.lock().unwrap();
         loop {
-            let (interval_mins, epoch) = {
-                let guard = state.0.lock().unwrap();
-                (guard.settings.refresh_interval_minutes, guard.schedule_epoch)
-            };
+            let interval_mins = guard.settings.refresh_interval_minutes;
+            let epoch = guard.schedule_epoch;
 
             if interval_mins == 0 {
-                // Manual mode: sleep lightly and re-check if settings changed
-                thread::sleep(Duration::from_secs(2));
+                guard = cvar.wait(guard).unwrap();
                 continue;
             }
 
-            let target = Duration::from_secs(u64::from(interval_mins) * 60);
-            let started = Instant::now();
-            let mut interrupted = false;
+            let target_secs = i64::from(interval_mins) * 60;
+            let last_utc = guard
+                .last_live_fetch_utc
+                .or_else(|| {
+                    guard
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| DateTime::parse_from_rfc3339(&s.fetched_at).ok())
+                        .map(|dt| dt.with_timezone(&Utc))
+                })
+                .unwrap_or_else(Utc::now);
 
-            while started.elapsed() < target {
-                thread::sleep(Duration::from_secs(2));
-                let cur_epoch = state.0.lock().unwrap().schedule_epoch;
-                if cur_epoch != epoch {
-                    interrupted = true;
-                    break;
+            let elapsed_secs = (Utc::now() - last_utc).num_seconds().max(0);
+            let wait_secs = (target_secs - elapsed_secs).max(0) as u64;
+
+            if wait_secs > 0 {
+                // Cap wait slice at 60s so wall-clock sleep/wake drift is detected promptly.
+                let slice = Duration::from_secs(wait_secs.min(60));
+                let (next_guard, _) = cvar.wait_timeout(guard, slice).unwrap();
+                guard = next_guard;
+                if guard.schedule_epoch != epoch {
+                    continue;
+                }
+                // Re-evaluate wall-clock deadline on wakeup
+                let now_elapsed = (Utc::now() - last_utc).num_seconds().max(0);
+                if now_elapsed < target_secs {
+                    continue;
                 }
             }
 
-            if !interrupted {
-                trigger_refresh(app.clone(), state.clone(), false);
-            }
+            drop(guard);
+            trigger_refresh(app.clone(), state.clone(), false);
+            // Brief settle before re-acquiring lock so last_live_fetch_utc updates
+            thread::sleep(Duration::from_secs(2));
+            guard = lock.lock().unwrap();
         }
     });
 }
@@ -293,7 +409,11 @@ fn get_state(state: State<'_, AppStateHandle>) -> AppStateSnapshot {
 }
 
 #[tauri::command]
-fn refresh_quota(app: AppHandle, state: State<'_, AppStateHandle>, force: Option<bool>) -> AppStateSnapshot {
+fn refresh_quota(
+    app: AppHandle,
+    state: State<'_, AppStateHandle>,
+    force: Option<bool>,
+) -> AppStateSnapshot {
     trigger_refresh(app, state.inner().clone(), force.unwrap_or(true));
     state.view()
 }
@@ -304,14 +424,32 @@ fn update_settings(
     state: State<'_, AppStateHandle>,
     settings: AppSettings,
 ) -> Result<AppStateSnapshot, String> {
+    // Serialize file persistence and in-memory mutation so rapid toggles cannot race.
+    let _io_guard = state.settings_io_lock.lock().unwrap();
     let clean = settings.sanitize();
     storage::save_settings(&clean)?;
 
     let pinned = clean.pinned;
-    {
-        let mut guard = state.0.lock().unwrap();
+    let notify_scheduler = {
+        let mut guard = state.inner.0.lock().unwrap();
+        let interval_changed =
+            guard.settings.refresh_interval_minutes != clean.refresh_interval_minutes;
+        let path_changed = guard.settings.custom_agy_path != clean.custom_agy_path;
+
         guard.settings = clean;
-        guard.schedule_epoch = guard.schedule_epoch.wrapping_add(1);
+        guard.cooldown_notice = None;
+        if path_changed {
+            // Allow immediate manual refresh after changing the custom `agy` binary path.
+            guard.last_live_fetch = None;
+        }
+        if interval_changed {
+            guard.schedule_epoch = guard.schedule_epoch.wrapping_add(1);
+        }
+        interval_changed
+    };
+
+    if notify_scheduler {
+        state.inner.1.notify_all();
     }
 
     if let Some(window) = app.get_webview_window("main") {
@@ -339,15 +477,22 @@ pub fn run() {
     let initial_settings = storage::load_settings();
     let initial_snapshot = storage::load_cached_snapshot();
     let initial_pinned = initial_settings.pinned;
+    let initial_utc = initial_snapshot
+        .as_ref()
+        .and_then(|s| DateTime::parse_from_rfc3339(&s.fetched_at).ok())
+        .map(|dt| dt.with_timezone(&Utc));
 
-    let shared = AppStateHandle(Arc::new(Mutex::new(SharedState {
+    let shared = AppStateHandle::new(SharedState {
         snapshot: initial_snapshot,
         settings: initial_settings,
         refreshing: false,
         last_error: None,
+        cooldown_notice: None,
         last_live_fetch: None,
+        last_live_fetch_utc: initial_utc,
+        last_blur_hide: None,
         schedule_epoch: 0,
-    })));
+    });
 
     tauri::Builder::default()
         .manage(shared.clone())
@@ -366,8 +511,10 @@ pub fn run() {
                         let _ = win_clone.hide();
                     }
                     WindowEvent::Focused(false) => {
-                        let pinned = state_for_blur.0.lock().unwrap().settings.pinned;
-                        if !pinned {
+                        let mut guard = state_for_blur.inner.0.lock().unwrap();
+                        if !guard.settings.pinned {
+                            guard.last_blur_hide = Some(Instant::now());
+                            drop(guard);
                             let _ = win_clone.hide();
                         }
                     }
@@ -376,28 +523,37 @@ pub fn run() {
             }
 
             // Build native system tray icon + context menu
-            let toggle_i = MenuItem::with_id(app, "toggle", "Show / Hide Panel", true, None::<&str>)?;
-            let refresh_i = MenuItem::with_id(app, "refresh", "Refresh Quota Now", true, None::<&str>)?;
+            let toggle_i =
+                MenuItem::with_id(app, "toggle", "Show / Hide Panel", true, None::<&str>)?;
+            let refresh_i =
+                MenuItem::with_id(app, "refresh", "Refresh Quota Now", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit AgyQuota", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&toggle_i, &refresh_i, &sep, &quit_i])?;
 
-            let tray_bytes = include_bytes!("../icons/tray-icon.png");
+            // macOS uses monochrome template icon (auto-inverts for light/dark menu bar);
+            // Windows & Linux use dark-backed colored icon so it stays visible on light taskbars.
+            #[cfg(target_os = "macos")]
+            let tray_bytes: &[u8] = include_bytes!("../icons/tray-icon.png");
+            #[cfg(not(target_os = "macos"))]
+            let tray_bytes: &[u8] = include_bytes!("../icons/32x32.png");
+
             let tray_image = Image::from_bytes(tray_bytes)
                 .unwrap_or_else(|_| app.default_window_icon().unwrap().clone());
 
             let state_for_menu = shared.clone();
+            let state_for_click = shared.clone();
             let builder = TrayIconBuilder::with_id(TRAY_ID)
                 .tooltip("AgyQuota · Official CLI")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
-                    "toggle" => toggle_popover(app, None),
+                    "toggle" => toggle_popover(app, &state_for_menu, None),
                     "refresh" => trigger_refresh(app.clone(), state_for_menu.clone(), true),
                     "quit" => app.exit(0),
                     _ => {}
                 })
-                .on_tray_icon_event(|tray, event| {
+                .on_tray_icon_event(move |tray, event| {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
@@ -405,7 +561,7 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        toggle_popover(tray.app_handle(), Some(rect));
+                        toggle_popover(tray.app_handle(), &state_for_click, Some(rect));
                     }
                 });
 
@@ -429,4 +585,37 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running AgyQuota");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pty_quota::{QuotaGroup, QuotaWindow};
+
+    #[test]
+    fn tray_summary_includes_weekly_only_groups() {
+        let snap = QuotaSnapshot {
+            source: "official_agy_cli_usage".to_string(),
+            agy_binary: "/bin/agy".to_string(),
+            cli_version: Some("1.5.21".to_string()),
+            account: None,
+            plan: None,
+            fetched_at: Utc::now().to_rfc3339(),
+            cached: false,
+            groups: vec![QuotaGroup {
+                name: "GEMINI MODELS".to_string(),
+                models: vec![],
+                weekly: Some(QuotaWindow {
+                    remaining_percent: 88.0,
+                    used_percent: 12.0,
+                    status_text: "Refreshes in 2d".to_string(),
+                    resets_in: Some("2d".to_string()),
+                }),
+                five_hour: None,
+            }],
+        };
+        let (title, tooltip) = format_tray_summary(&snap);
+        assert_eq!(title.as_deref(), Some(" 88%"));
+        assert!(tooltip.contains("Gemini 7d:88%"));
+    }
 }

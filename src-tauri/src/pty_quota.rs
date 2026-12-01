@@ -1,5 +1,5 @@
 use chrono::Utc;
-use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+const PTY_ROWS: u16 = 55;
+const PTY_COLS: u16 = 180;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct QuotaWindow {
@@ -37,28 +40,53 @@ pub struct QuotaSnapshot {
     pub groups: Vec<QuotaGroup>,
 }
 
-struct StripRegexes {
-    osc: Regex,
-    csi: Regex,
-    esc: Regex,
+struct ParserRegexes {
+    ver: Regex,
+    plan: Regex,
+    ws: Regex,
+    account: Regex,
+    header: Regex,
+    models: Regex,
+    pct_and_status: Regex,
+    pct_only: Regex,
+    refreshes: Regex,
 }
 
-fn strip_regexes() -> &'static StripRegexes {
-    static RE: OnceLock<StripRegexes> = OnceLock::new();
-    RE.get_or_init(|| StripRegexes {
-        osc: Regex::new(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)").unwrap(),
-        csi: Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").unwrap(),
-        esc: Regex::new(r"\x1b[@-Z\\-_]").unwrap(),
+fn parser_regexes() -> &'static ParserRegexes {
+    static RE: OnceLock<ParserRegexes> = OnceLock::new();
+    RE.get_or_init(|| ParserRegexes {
+        ver: Regex::new(r"Antigravity CLI\s+([0-9]+\.[0-9]+\.[0-9A-Za-z.\-]*)").unwrap(),
+        // Word-bounded tier names so strings like "(Project)" or "(Profile)" never match.
+        plan: Regex::new(
+            r"\(\s*(Google AI [^)\n]+|(?:Free|Pro|Ultra)(?:\s+[^)\n]*)?)\s*\)",
+        )
+        .unwrap(),
+        ws: Regex::new(r"\s+").unwrap(),
+        account: Regex::new(r"Account:\s*([^\s\n]+)").unwrap(),
+        header: Regex::new(r"(?m)^\s*([A-Z][A-Z0-9 &/\-]{2,}\s+MODELS)\s*$").unwrap(),
+        models: Regex::new(r"Models within this group:\s*([^\n]+)").unwrap(),
+        pct_and_status: Regex::new(r"(\d+(?:\.\d+)?)%(?:[^\n]*\n\s*([^\n]+))?").unwrap(),
+        pct_only: Regex::new(r"\d+(?:\.\d+)?%").unwrap(),
+        refreshes: Regex::new(r"(?i)Refreshes in\s+(.+)$").unwrap(),
     })
 }
 
-pub fn strip_ansi(raw: &[u8]) -> String {
-    let text = String::from_utf8_lossy(raw);
-    let re = strip_regexes();
-    let step1 = re.osc.replace_all(&text, "");
-    let step2 = re.csi.replace_all(&step1, " ");
-    let step3 = re.esc.replace_all(&step2, "");
-    step3.replace("\r\n", "\n").replace('\r', "\n")
+fn new_vt_parser() -> vt100::Parser {
+    vt100::Parser::new(
+        std::num::NonZeroU16::new(PTY_ROWS).unwrap(),
+        std::num::NonZeroU16::new(PTY_COLS).unwrap(),
+        0,
+    )
+}
+
+/// Render raw terminal byte stream through a real VT100 emulator so ConPTY cursor positioning
+/// (`\x1b[row;colH`), inline SGR color codes (`\x1b[32m93.82\x1b[0m%`), and TUI redraws
+/// resolve into a clean 2D grid of logical lines.
+#[cfg(test)]
+pub fn render_vt_screen(raw: &[u8]) -> String {
+    let mut parser = new_vt_parser();
+    parser.process(raw);
+    parser.screen().contents()
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -74,7 +102,13 @@ fn is_executable_file(path: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        true
+        matches!(
+            path.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref(),
+            Some("exe" | "cmd" | "bat" | "com")
+        )
     }
 }
 
@@ -111,7 +145,7 @@ pub fn find_agy_binary(custom_path: Option<&str>) -> Result<PathBuf, String> {
     }
 
     #[cfg(windows)]
-    let names = &["agy.exe", "agy.cmd", "agy"];
+    let names = &["agy.exe", "agy.cmd", "agy.bat"];
     #[cfg(not(windows))]
     let names = &["agy"];
 
@@ -124,6 +158,7 @@ pub fn find_agy_binary(custom_path: Option<&str>) -> Result<PathBuf, String> {
         #[cfg(windows)]
         {
             fallbacks.push(home.join(".local").join("bin").join("agy.exe"));
+            fallbacks.push(home.join(".local").join("bin").join("agy.cmd"));
             fallbacks.push(home.join(".antigravity").join("bin").join("agy.exe"));
             if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
                 fallbacks.push(
@@ -186,73 +221,141 @@ fn augmented_path_env(agy_path: &Path) -> String {
         .unwrap_or_default()
 }
 
-pub fn parse_usage_screen(clean_text: &str, agy_binary: &str) -> Result<QuotaSnapshot, String> {
-    let ver_re = Regex::new(r"Antigravity CLI\s+([0-9]+\.[0-9]+\.[0-9A-Za-z.\-]*)").unwrap();
-    let cli_version = ver_re
-        .captures(clean_text)
+fn build_agy_command(agy_path: &Path, sandbox_dir: &Path) -> CommandBuilder {
+    #[cfg(windows)]
+    let mut cmd = {
+        let is_batch = matches!(
+            agy_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref(),
+            Some("cmd" | "bat")
+        );
+        if is_batch {
+            let comspec = env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+            let mut c = CommandBuilder::new(comspec);
+            c.arg("/C");
+            c.arg(agy_path);
+            c
+        } else {
+            CommandBuilder::new(agy_path)
+        }
+    };
+
+    #[cfg(not(windows))]
+    let mut cmd = CommandBuilder::new(agy_path);
+
+    cmd.cwd(sandbox_dir);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLUMNS", PTY_COLS.to_string());
+    cmd.env("LINES", PTY_ROWS.to_string());
+    let path_env = augmented_path_env(agy_path);
+    if !path_env.is_empty() {
+        cmd.env("PATH", path_env);
+    }
+    cmd
+}
+
+/// Extract a single window block without allowing regexes to bleed across sibling headings.
+fn extract_bounded_window(section: &str, heading: &str, stop_heading: &str) -> Option<QuotaWindow> {
+    let re = parser_regexes();
+    let start = section.find(heading)? + heading.len();
+    let after = &section[start..];
+    let bounded = match after.find(stop_heading) {
+        Some(stop_idx) => &after[..stop_idx],
+        None => after,
+    };
+
+    let caps = re.pct_and_status.captures(bounded)?;
+    let remaining_raw: f64 = caps.get(1)?.as_str().parse().ok()?;
+    let remaining_percent = (remaining_raw * 100.0).round() / 100.0;
+    let used_percent = (((100.0 - remaining_percent).clamp(0.0, 100.0)) * 100.0).round() / 100.0;
+
+    let raw_status = caps
+        .get(2)
+        .map(|m| re.ws.replace_all(m.as_str(), " ").trim().to_string())
+        .unwrap_or_default();
+    // Ignore status text if the next line was actually another section label or box border
+    let status_text = if raw_status.is_empty()
+        || raw_status.starts_with('│')
+        || raw_status.contains("Limit Remaining")
+    {
+        String::new()
+    } else {
+        raw_status
+    };
+
+    let resets_in = re
+        .refreshes
+        .captures(&status_text)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().trim().to_string());
 
-    let plan_re = Regex::new(r"\(\s*(Google AI [^)\n]+|Free[^)\n]*|Pro[^)\n]*|Ultra[^)\n]*)\s*\)")
-        .unwrap();
-    let ws_re = Regex::new(r"\s+").unwrap();
-    let plan = plan_re
-        .captures(clean_text)
-        .and_then(|c| c.get(1))
-        .map(|m| ws_re.replace_all(m.as_str(), " ").trim().to_string());
+    Some(QuotaWindow {
+        remaining_percent,
+        used_percent,
+        status_text,
+        resets_in,
+    })
+}
 
-    let idx = clean_text.rfind("Models & Quota").ok_or_else(|| {
+pub fn parse_usage_screen(
+    screen_text: &str,
+    banner_text: Option<&str>,
+    agy_binary: &str,
+) -> Result<QuotaSnapshot, String> {
+    let re = parser_regexes();
+    let combined_meta = match banner_text {
+        Some(banner) if !banner.is_empty() => format!("{banner}\n{screen_text}"),
+        _ => screen_text.to_string(),
+    };
+
+    let cli_version = re
+        .ver
+        .captures(&combined_meta)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim().to_string());
+
+    let plan = re
+        .plan
+        .captures(&combined_meta)
+        .and_then(|c| c.get(1))
+        .map(|m| re.ws.replace_all(m.as_str(), " ").trim().to_string());
+
+    // Prefer the last complete "Models & Quota" block if multiple appear
+    let mut block: Option<&str> = None;
+    for (idx, _) in screen_text.rmatch_indices("Models & Quota") {
+        let candidate = &screen_text[idx..];
+        let trimmed = match candidate.find("Within each group,") {
+            Some(footer_idx) => &candidate[..footer_idx],
+            None => candidate,
+        };
+        if re.header.is_match(trimmed) && re.pct_only.is_match(trimmed) {
+            block = Some(trimmed);
+            break;
+        }
+    }
+
+    let block = block.ok_or_else(|| {
         "Could not capture 'Models & Quota' view from `agy` output. Please verify `agy` is signed in."
             .to_string()
     })?;
-    let mut block = &clean_text[idx..];
-    if let Some(footer_idx) = block.find("Within each group,") {
-        block = &block[..footer_idx];
-    }
 
-    let account_re = Regex::new(r"Account:\s*([^\s\n]+)").unwrap();
-    let account = account_re
+    let account = re
+        .account
         .captures(block)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().trim().to_string());
 
-    let header_re = Regex::new(r"(?m)^\s*([A-Z][A-Z0-9 &/\-]{2,}\s+MODELS)\s*$").unwrap();
-    let headers: Vec<_> = header_re.find_iter(block).collect();
+    let headers: Vec<_> = re.header.find_iter(block).collect();
     if headers.is_empty() {
         return Err("Opened 'Models & Quota', but no model quota groups were found.".to_string());
     }
 
-    let models_re = Regex::new(r"Models within this group:\s*([^\n]+)").unwrap();
-    let weekly_re =
-        Regex::new(r"(?s)Weekly Limit Remaining.*?(\d+(?:\.\d+)?)%\s*\n\s*([^\n]+)").unwrap();
-    let five_hour_re =
-        Regex::new(r"(?s)Five Hour Limit Remaining.*?(\d+(?:\.\d+)?)%\s*\n\s*([^\n]+)").unwrap();
-    let refreshes_re = Regex::new(r"(?i)Refreshes in\s+(.+)$").unwrap();
-
-    let extract_window = |re: &Regex, section: &str| -> Option<QuotaWindow> {
-        let caps = re.captures(section)?;
-        let remaining_raw: f64 = caps.get(1)?.as_str().parse().ok()?;
-        let remaining_percent = (remaining_raw * 100.0).round() / 100.0;
-        let used_percent = (((100.0 - remaining_percent).clamp(0.0, 100.0)) * 100.0).round() / 100.0;
-        let status_text = ws_re
-            .replace_all(caps.get(2)?.as_str(), " ")
-            .trim()
-            .to_string();
-        let resets_in = refreshes_re
-            .captures(&status_text)
-            .and_then(|c| c.get(1))
-            .map(|m| m.as_str().trim().to_string());
-        Some(QuotaWindow {
-            remaining_percent,
-            used_percent,
-            status_text,
-            resets_in,
-        })
-    };
-
     let mut groups = Vec::with_capacity(headers.len());
     for (i, h) in headers.iter().enumerate() {
-        let name = ws_re.replace_all(h.as_str(), " ").trim().to_string();
+        let name = re.ws.replace_all(h.as_str(), " ").trim().to_string();
         let start = h.end();
         let end = headers
             .get(i + 1)
@@ -260,24 +363,45 @@ pub fn parse_usage_screen(clean_text: &str, agy_binary: &str) -> Result<QuotaSna
             .unwrap_or(block.len());
         let section = &block[start..end];
 
-        let models = models_re
+        let models = re
+            .models
             .captures(section)
             .and_then(|c| c.get(1))
             .map(|m| {
                 m.as_str()
                     .split(',')
-                    .map(|s| ws_re.replace_all(s, " ").trim().to_string())
+                    .map(|s| re.ws.replace_all(s, " ").trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
 
+        let weekly = extract_bounded_window(
+            section,
+            "Weekly Limit Remaining",
+            "Five Hour Limit Remaining",
+        );
+        let five_hour = extract_bounded_window(
+            section,
+            "Five Hour Limit Remaining",
+            "Weekly Limit Remaining",
+        );
+
         groups.push(QuotaGroup {
             name,
             models,
-            weekly: extract_window(&weekly_re, section),
-            five_hour: extract_window(&five_hour_re, section),
+            weekly,
+            five_hour,
         });
+    }
+
+    let has_any_window = groups
+        .iter()
+        .any(|g| g.weekly.is_some() || g.five_hour.is_some());
+    if !has_any_window {
+        return Err(
+            "Opened 'Models & Quota', but no valid percentage windows could be parsed.".to_string(),
+        );
     }
 
     Ok(QuotaSnapshot {
@@ -292,59 +416,140 @@ pub fn parse_usage_screen(clean_text: &str, agy_binary: &str) -> Result<QuotaSna
     })
 }
 
-fn quota_output_ready(clean_text: &str) -> bool {
-    let Some(idx) = clean_text.rfind("Models & Quota") else {
+fn quota_output_ready(screen_text: &str) -> bool {
+    let re = parser_regexes();
+    let Some(idx) = screen_text.rfind("Models & Quota") else {
         return false;
     };
-    let tail = &clean_text[idx..];
+    let tail = &screen_text[idx..];
     if !tail.contains("Weekly Limit Remaining")
         || !tail.contains("Five Hour Limit Remaining")
         || !tail.contains("Within each group,")
     {
         return false;
     }
-    let pct_re = Regex::new(r"\d+(?:\.\d+)?%").unwrap();
-    pct_re.find_iter(tail).count() >= 2
+    re.pct_only.find_iter(tail).count() >= 2
 }
 
-fn pump_until<F>(
+fn check_dsr_and_reply(chunk: &[u8], dsr_tail: &mut Vec<u8>, writer: &mut dyn Write) {
+    // Combine up to 3 trailing bytes from the previous chunk so split `\x1b[6n` sequences match.
+    let mut scan = Vec::with_capacity(dsr_tail.len() + chunk.len());
+    scan.extend_from_slice(dsr_tail);
+    scan.extend_from_slice(chunk);
+
+    if scan.windows(4).any(|w| w == b"\x1b[6n") {
+        let _ = writer.write_all(b"\x1b[1;1R");
+        let _ = writer.flush();
+    }
+
+    dsr_tail.clear();
+    let keep = scan.len().min(3);
+    dsr_tail.extend_from_slice(&scan[scan.len() - keep..]);
+}
+
+fn pump_vt_until<F>(
     rx: &mpsc::Receiver<Vec<u8>>,
     writer: &mut dyn Write,
-    buf: &mut Vec<u8>,
-    overall_deadline: Instant,
-    step_limit: Duration,
+    vt: &mut vt100::Parser,
+    dsr_tail: &mut Vec<u8>,
+    deadline: Instant,
     predicate: F,
 ) -> bool
 where
     F: Fn(&str) -> bool,
 {
-    let step_deadline = (Instant::now() + step_limit).min(overall_deadline);
-    while Instant::now() < step_deadline {
-        let wait = step_deadline
+    while Instant::now() < deadline {
+        let wait = deadline
             .saturating_duration_since(Instant::now())
             .min(Duration::from_millis(60));
         match rx.recv_timeout(wait) {
             Ok(bytes) => {
-                // Reply to ANSI Device Status Report (\x1b[6n) so TUI frameworks never stall
-                if bytes.windows(4).any(|w| w == b"\x1b[6n") {
-                    let _ = writer.write_all(b"\x1b[1;1R");
-                    let _ = writer.flush();
-                }
-                buf.extend_from_slice(&bytes);
+                check_dsr_and_reply(&bytes, dsr_tail, writer);
+                vt.process(&bytes);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        let clean = strip_ansi(buf);
-        if predicate(&clean) {
+        let screen = vt.screen().contents();
+        if predicate(&screen) {
             return true;
         }
     }
-    predicate(&strip_ansi(buf))
+    predicate(&vt.screen().contents())
+}
+
+/// RAII child guard guarantees cleanup even on early `?` returns or panics.
+struct ChildGuard {
+    child: Box<dyn Child + Send + Sync>,
+    pid: Option<u32>,
+}
+
+impl ChildGuard {
+    fn new(child: Box<dyn Child + Send + Sync>) -> Self {
+        let pid = child.process_id();
+        Self { child, pid }
+    }
+
+    fn shutdown(mut self, writer: &mut dyn Write) {
+        // Attempt graceful TUI exit first
+        let _ = writer.write_all(b"\x1b");
+        let _ = writer.flush();
+        thread::sleep(Duration::from_millis(50));
+
+        #[cfg(windows)]
+        {
+            let _ = writer.write_all(b"/exit\r");
+            let _ = writer.flush();
+            thread::sleep(Duration::from_millis(120));
+            let _ = writer.write_all(b"\x03");
+            let _ = writer.flush();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = writer.write_all(b"\x04");
+            let _ = writer.flush();
+            thread::sleep(Duration::from_millis(120));
+            let _ = writer.write_all(b"\x04");
+            let _ = writer.flush();
+        }
+
+        let exit_deadline = Instant::now() + Duration::from_millis(450);
+        while Instant::now() < exit_deadline {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+
+        self.force_kill();
+    }
+
+    fn force_kill(&mut self) {
+        let _ = self.child.kill();
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            // portable-pty runs child in its own session (`setsid`), so killing `-pid`
+            // ensures child subprocesses cannot hold the slave PTY FD open forever.
+            if pid > 1 {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+            }
+        }
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            self.force_kill();
+        }
+    }
 }
 
 /// Launch the unmodified official `agy` binary inside a cross-platform PTY,
-/// invoke its interactive `/usage` view, parse the rendered screen, and exit cleanly.
+/// invoke its interactive `/usage` view, parse the rendered VT100 screen, and exit cleanly.
 pub fn fetch_live_quota(
     custom_agy_path: Option<&str>,
     timeout: Duration,
@@ -355,8 +560,8 @@ pub fn fetch_live_quota(
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {
-            rows: 55,
-            cols: 180,
+            rows: PTY_ROWS,
+            cols: PTY_COLS,
             pixel_width: 0,
             pixel_height: 0,
         })
@@ -368,20 +573,12 @@ pub fn fetch_live_quota(
         .join("pty-sandbox");
     let _ = std::fs::create_dir_all(&sandbox_dir);
 
-    let mut cmd = CommandBuilder::new(&agy_path);
-    cmd.cwd(&sandbox_dir);
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("COLUMNS", "180");
-    cmd.env("LINES", "55");
-    let path_env = augmented_path_env(&agy_path);
-    if !path_env.is_empty() {
-        cmd.env("PATH", path_env);
-    }
-
-    let mut child = pair
+    let cmd = build_agy_command(&agy_path, &sandbox_dir);
+    let child = pair
         .slave
         .spawn_command(cmd)
         .map_err(|e| format!("Failed to launch official `agy` CLI: {e}"))?;
+    let child_guard = ChildGuard::new(child);
     // Close slave side in parent so EOF propagates cleanly on exit
     drop(pair.slave);
 
@@ -411,21 +608,25 @@ pub fn fetch_live_quota(
     });
 
     let overall_deadline = Instant::now() + timeout;
-    let mut buf: Vec<u8> = Vec::with_capacity(16 * 1024);
+    let mut vt = new_vt_parser();
+    let mut dsr_tail: Vec<u8> = Vec::with_capacity(4);
+
+    let is_signed_out_screen = |screen: &str| {
+        screen.contains("You are currently not signed in") && !screen.contains("Signing in")
+    };
 
     let result = (|| -> Result<QuotaSnapshot, String> {
-        // Wait for either the interactive prompt, an auth error, or the first-run folder trust dialog
-        let first_screen = pump_until(
+        let startup_deadline = (Instant::now() + Duration::from_secs(12)).min(overall_deadline);
+        let first_screen = pump_vt_until(
             &rx,
             writer.as_mut(),
-            &mut buf,
-            overall_deadline,
-            Duration::from_secs(12),
-            |txt| {
-                txt.contains("? for shortcuts")
-                    || txt.contains("Do you trust the contents")
-                    || (txt.contains("You are currently not signed in")
-                        && !txt.contains("Signing in"))
+            &mut vt,
+            &mut dsr_tail,
+            startup_deadline,
+            |screen| {
+                screen.contains("? for shortcuts")
+                    || screen.contains("Do you trust the contents")
+                    || is_signed_out_screen(screen)
             },
         );
 
@@ -437,22 +638,19 @@ pub fn fetch_live_quota(
         }
 
         // Auto-confirm first-run trust prompt for our empty pty-sandbox directory
-        if strip_ansi(&buf).contains("Do you trust the contents") {
+        if vt.screen().contents().contains("Do you trust the contents") {
             thread::sleep(Duration::from_millis(120));
             let _ = writer.write_all(b"\r");
             let _ = writer.flush();
 
-            let ready_after_trust = pump_until(
+            let trust_deadline = (Instant::now() + Duration::from_secs(10)).min(overall_deadline);
+            let ready_after_trust = pump_vt_until(
                 &rx,
                 writer.as_mut(),
-                &mut buf,
-                overall_deadline,
-                Duration::from_secs(10),
-                |txt| {
-                    txt.contains("? for shortcuts")
-                        || (txt.contains("You are currently not signed in")
-                            && !txt.contains("Signing in"))
-                },
+                &mut vt,
+                &mut dsr_tail,
+                trust_deadline,
+                |screen| screen.contains("? for shortcuts") || is_signed_out_screen(screen),
             );
             if !ready_after_trust {
                 return Err(
@@ -462,8 +660,10 @@ pub fn fetch_live_quota(
             }
         }
 
-        let pre = strip_ansi(&buf);
-        if !pre.contains("? for shortcuts") && pre.to_lowercase().contains("not signed in") {
+        let banner_screen = vt.screen().contents();
+        if !banner_screen.contains("? for shortcuts")
+            && banner_screen.to_lowercase().contains("not signed in")
+        {
             return Err(
                 "`agy` is not signed in. Open Terminal and run `agy` to complete official sign-in."
                     .to_string(),
@@ -471,24 +671,25 @@ pub fn fetch_live_quota(
         }
 
         // Wait briefly for startup banner to settle, then invoke `/usage`
-        thread::sleep(Duration::from_millis(250));
+        thread::sleep(Duration::from_millis(220));
         writer
             .write_all(b"/usage")
             .map_err(|e| format!("Failed to write `/usage`: {e}"))?;
         let _ = writer.flush();
-        thread::sleep(Duration::from_millis(250));
+        thread::sleep(Duration::from_millis(220));
         writer
             .write_all(b"\r")
             .map_err(|e| format!("Failed to submit `/usage`: {e}"))?;
         let _ = writer.flush();
 
-        let remaining = overall_deadline.saturating_duration_since(Instant::now());
-        let loaded = pump_until(
+        // Guarantee at least 8s for `/usage` even if first-run trust dialog ate into overall budget.
+        let usage_deadline = overall_deadline.max(Instant::now() + Duration::from_secs(8));
+        let loaded = pump_vt_until(
             &rx,
             writer.as_mut(),
-            &mut buf,
-            overall_deadline,
-            remaining.max(Duration::from_secs(3)),
+            &mut vt,
+            &mut dsr_tail,
+            usage_deadline,
             quota_output_ready,
         );
         if !loaded {
@@ -498,42 +699,24 @@ pub fn fetch_live_quota(
             );
         }
 
-        // Drain a short tail so plan label / footer finish flushing
-        pump_until(
+        // Capture a known-good snapshot before the short tail drain so a mid-frame redraw cannot break parsing.
+        let ready_screen = vt.screen().contents();
+        let tail_deadline = Instant::now() + Duration::from_millis(180);
+        pump_vt_until(
             &rx,
             writer.as_mut(),
-            &mut buf,
-            overall_deadline,
-            Duration::from_millis(180),
+            &mut vt,
+            &mut dsr_tail,
+            tail_deadline,
             |_| false,
         );
-        let final_clean = strip_ansi(&buf);
-        parse_usage_screen(&final_clean, &agy_display)
+        let final_screen = vt.screen().contents();
+
+        parse_usage_screen(&final_screen, Some(&banner_screen), &agy_display)
+            .or_else(|_| parse_usage_screen(&ready_screen, Some(&banner_screen), &agy_display))
     })();
 
-    // Cleanly close `agy` and ensure no orphan process remains
-    let _ = writer.write_all(b"\x1b");
-    let _ = writer.flush();
-    thread::sleep(Duration::from_millis(50));
-    let _ = writer.write_all(b"\x04");
-    let _ = writer.flush();
-    thread::sleep(Duration::from_millis(120));
-    let _ = writer.write_all(b"\x04");
-    let _ = writer.flush();
-
-    let exit_deadline = Instant::now() + Duration::from_millis(500);
-    let mut exited = false;
-    while Instant::now() < exit_deadline {
-        if let Ok(Some(_)) = child.try_wait() {
-            exited = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(40));
-    }
-    if !exited {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    child_guard.shutdown(writer.as_mut());
     drop(writer);
     drop(pair.master);
 
@@ -545,43 +728,36 @@ mod tests {
     use super::*;
 
     const SAMPLE_RAW: &str = "\
-\x1b[32mAntigravity CLI 1.5.21\x1b[0m
-Gemini 4 Neon · medium (Google AI Ultra)
-Models & Quota
-
-  Account: developer@example.com
-
- GEMINI MODELS
-   Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen
-
-   Weekly Limit Remaining
- [ ███████████████████████████████████████████████░░░ ] 93.82%
-  Refreshes in 6d 20h 9m
-
-   Five Hour Limit Remaining
- [ ███████████████████████████████████████░░░░░░░░░░░ ] 78.29%
-  Refreshes in 1h 9m
-
- CLAUDE AND GPT MODELS
-   Models within this group: Claude Opus 5.5, Claude Sonnet 5.5
-
-   Weekly Limit Remaining
- [ ██████████████████████████████████████████████████ ] 100.00%
-  Quota available
-
-   Five Hour Limit Remaining
- [ ██████████████████████████████████████████████████ ] 100.00%
-  Quota available
-
-   │ Within each group, models share a weekly limit and a 5-hour limit.
+\x1b[32mAntigravity CLI 1.5.21\x1b[0m\r\n\
+Gemini 4 Neon · medium (Google AI Ultra)\r\n\
+Models & Quota\r\n\r\n\
+  Account: developer@example.com\r\n\r\n\
+ GEMINI MODELS\r\n\
+   Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen\r\n\r\n\
+   Weekly Limit Remaining\r\n\
+ [ ███████████████████████████████████████████████░░░ ] \x1b[32m93.82\x1b[0m%\r\n\
+  Refreshes in 6d 20h 9m\r\n\r\n\
+   Five Hour Limit Remaining\r\n\
+ [ ███████████████████████████████████████░░░░░░░░░░░ ] \x1b[32m78.29\x1b[0m%\r\n\
+  Refreshes in 1h 9m\r\n\r\n\
+ CLAUDE AND GPT MODELS\r\n\
+   Models within this group: Claude Opus 5.5, Claude Sonnet 5.5\r\n\r\n\
+   Weekly Limit Remaining\r\n\
+ [ ██████████████████████████████████████████████████ ] 100.00%\r\n\
+  Quota available\r\n\r\n\
+   Five Hour Limit Remaining\r\n\
+ [ ██████████████████████████████████████████████████ ] 100.00%\r\n\
+  Quota available\r\n\r\n\
+   │ Within each group, models share a weekly limit and a 5-hour limit.\r\n\
 ";
 
     #[test]
-    fn parses_two_groups_cleanly() {
-        let clean = strip_ansi(SAMPLE_RAW.as_bytes());
-        assert!(quota_output_ready(&clean));
+    fn parses_inline_sgr_and_two_groups_via_vt100() {
+        let screen = render_vt_screen(SAMPLE_RAW.as_bytes());
+        assert!(quota_output_ready(&screen));
 
-        let snap = parse_usage_screen(&clean, "/usr/local/bin/agy").expect("parse should succeed");
+        let snap =
+            parse_usage_screen(&screen, None, "/usr/local/bin/agy").expect("parse should succeed");
         assert_eq!(snap.cli_version.as_deref(), Some("1.5.21"));
         assert_eq!(snap.account.as_deref(), Some("developer@example.com"));
         assert_eq!(snap.plan.as_deref(), Some("Google AI Ultra"));
@@ -608,10 +784,80 @@ Models & Quota
     }
 
     #[test]
-    fn rejects_missing_quota_panel() {
-        let err = parse_usage_screen("Welcome to Antigravity CLI", "/usr/local/bin/agy")
+    fn parses_conpty_cursor_positioned_rows() {
+        // Simulates Windows ConPTY positioning rows via CSI H without literal \r\n.
+        let conpty_stream = concat!(
+            "\x1b[1;1HModels & Quota",
+            "\x1b[2;1HAccount: winuser@example.com",
+            "\x1b[4;1HGEMINI MODELS",
+            "\x1b[5;1HModels within this group: Gemini 4 Neon",
+            "\x1b[6;1HWeekly Limit Remaining",
+            "\x1b[7;1H[██████████] 81.50%",
+            "\x1b[8;1HRefreshes in 3d 2h",
+            "\x1b[10;1HFive Hour Limit Remaining",
+            "\x1b[11;1H[█████░░░░░] 52.00%",
+            "\x1b[12;1HRefreshes in 40m",
+            "\x1b[14;1HWithin each group, models share limits."
+        );
+        let screen = render_vt_screen(conpty_stream.as_bytes());
+        assert!(quota_output_ready(&screen));
+        let snap = parse_usage_screen(&screen, None, "C:\\agy.exe").expect("ConPTY parse failed");
+        assert_eq!(snap.groups[0].weekly.as_ref().unwrap().remaining_percent, 81.5);
+        assert_eq!(snap.groups[0].five_hour.as_ref().unwrap().remaining_percent, 52.0);
+    }
+
+    #[test]
+    fn weekly_missing_percent_does_not_bleed_into_five_hour() {
+        let text = "\
+Models & Quota
+Account: dev@example.com
+GEMINI MODELS
+Weekly Limit Remaining
+Unavailable
+Five Hour Limit Remaining
+[████] 44.00%
+Refreshes in 20m
+Within each group,
+";
+        let snap = parse_usage_screen(text, None, "/bin/agy").expect("should parse 5h only");
+        assert!(snap.groups[0].weekly.is_none());
+        assert_eq!(snap.groups[0].five_hour.as_ref().unwrap().remaining_percent, 44.0);
+    }
+
+    #[test]
+    fn plan_regex_ignores_project_or_profile_parentheticals() {
+        let text = "\
+Starting workspace (Project) with (Profile)
+Models & Quota
+Account: dev@example.com
+GEMINI MODELS
+Weekly Limit Remaining
+[████] 90.00%
+Quota available
+Within each group,
+";
+        let snap = parse_usage_screen(text, None, "/bin/agy").unwrap();
+        assert_eq!(snap.plan, None);
+    }
+
+    #[test]
+    fn rejects_empty_window_groups_and_missing_panel() {
+        let err = parse_usage_screen("Welcome to Antigravity CLI", None, "/usr/local/bin/agy")
             .expect_err("should fail when panel missing");
         assert!(err.contains("Models & Quota"));
+
+        let empty_windows = "Models & Quota\nGEMINI MODELS\nWeekly Limit Remaining\nWithin each group,\n";
+        assert!(parse_usage_screen(empty_windows, None, "/bin/agy").is_err());
+    }
+
+    #[test]
+    fn split_dsr_reply_triggers_across_chunks() {
+        let mut out: Vec<u8> = Vec::new();
+        let mut tail: Vec<u8> = Vec::new();
+        check_dsr_and_reply(b"hello\x1b[", &mut tail, &mut out);
+        assert!(out.is_empty());
+        check_dsr_and_reply(b"6nworld", &mut tail, &mut out);
+        assert_eq!(out, b"\x1b[1;1R");
     }
 
     #[test]

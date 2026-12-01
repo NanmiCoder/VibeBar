@@ -7,23 +7,27 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
+    <div class="grain-layer" aria-hidden="true"></div>
     <div class="shell" id="app">
       <!-- Top draggable utility bar -->
       <header class="topbar" data-tauri-drag-region>
         <div class="brand" data-tauri-drag-region>
           <span class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 20 20" width="16" height="16" fill="none">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none">
               <path
                 d="M4.3 14.7A7.2 7.2 0 1 1 15.7 14.7"
                 stroke="currentColor"
-                stroke-width="2.2"
+                stroke-width="1.8"
                 stroke-linecap="round"
               />
-              <circle cx="10" cy="10" r="2.2" fill="currentColor" />
+              <circle cx="10" cy="10" r="2" fill="currentColor" />
             </svg>
           </span>
           <span class="brand-name" data-tauri-drag-region>AgyQuota</span>
-          <span class="safety-pill" title="Runs unmodified official agy CLI /usage. Zero OAuth token access, zero direct Google API calls.">
+          <span
+            class="safety-pill"
+            title="Calls the unmodified official agy CLI /usage only. Zero OAuth reads, zero direct Google API requests."
+          >
             <span class="led" id="status-led"></span>
             Official CLI
           </span>
@@ -34,7 +38,7 @@
             class="icon-btn"
             id="btn-pin"
             type="button"
-            title="置顶悬浮 / Pin on top"
+            title="置顶悬浮"
             aria-label="Pin window"
             aria-pressed="false"
           >
@@ -42,7 +46,7 @@
               <path
                 d="M5.5 2.5h5l-.8 4.2 1.8 1.8v1H4.5v-1l1.8-1.8-.8-4.2ZM8 9.5v4"
                 stroke="currentColor"
-                stroke-width="1.4"
+                stroke-width="1.5"
                 stroke-linecap="round"
                 stroke-linejoin="round"
               />
@@ -53,16 +57,16 @@
             class="icon-btn"
             id="btn-settings"
             type="button"
-            title="设置 / Settings"
+            title="设置"
             aria-label="Toggle settings"
             aria-expanded="false"
           >
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-              <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.4" />
+              <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.5" />
               <path
                 d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"
                 stroke="currentColor"
-                stroke-width="1.4"
+                stroke-width="1.5"
                 stroke-linecap="round"
               />
             </svg>
@@ -72,7 +76,7 @@
             class="icon-btn refresh-btn"
             id="btn-refresh"
             type="button"
-            title="立即刷新 (通过官方 agy /usage)"
+            title="立即刷新 (官方 agy /usage)"
             aria-label="Refresh quota"
           >
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
@@ -90,7 +94,7 @@
             class="icon-btn"
             id="btn-hide"
             type="button"
-            title="隐藏到托盘 / Hide to tray"
+            title="收起到托盘"
             aria-label="Hide window"
           >
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
@@ -108,7 +112,7 @@
       <!-- Account telemetry ribbon -->
       <section class="account-strip" id="account-strip">
         <div class="account-left">
-          <span class="account-email" id="account-email">未查询</span>
+          <span class="account-email" id="account-email">等待首次查询</span>
           <span class="plan-chip hidden" id="plan-chip"></span>
         </div>
         <div class="account-right">
@@ -117,22 +121,22 @@
             class="micro-btn"
             id="btn-mask"
             type="button"
-            title="隐私遮罩：隐藏/显示账号邮箱"
+            title="隐私遮罩：隐藏或显示邮箱"
             aria-label="Toggle account email privacy"
           >
             <svg viewBox="0 0 16 16" width="12" height="12" fill="none">
               <path
                 d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4Z"
                 stroke="currentColor"
-                stroke-width="1.35"
+                stroke-width="1.5"
               />
-              <circle cx="8" cy="8" r="1.7" stroke="currentColor" stroke-width="1.35" />
+              <circle cx="8" cy="8" r="1.7" stroke="currentColor" stroke-width="1.5" />
             </svg>
           </button>
         </div>
       </section>
 
-      <!-- Error banner (if any) -->
+      <!-- Error / cooldown banners -->
       <div class="banner error-banner hidden" id="error-banner" role="alert">
         <span class="banner-dot"></span>
         <span class="banner-text" id="error-text"></span>
@@ -140,52 +144,74 @@
 
       <!-- Main content viewport -->
       <main class="viewport" id="main-view">
-        <!-- Empty state -->
+        <!-- Empty state (asymmetric editorial left-aligned composition) -->
         <div class="empty-state" id="empty-state">
-          <div class="empty-icon" aria-hidden="true">
-            <svg viewBox="0 0 36 36" width="36" height="36" fill="none">
-              <path
-                d="M8.5 26.5A12.8 12.8 0 1 1 27.5 26.5"
-                stroke="currentColor"
-                stroke-width="2.6"
-                stroke-linecap="round"
-              />
-              <circle cx="18" cy="18" r="3.2" fill="currentColor" />
-            </svg>
-          </div>
-          <h1 class="empty-title">官方 CLI 零风控查额度</h1>
+          <div class="empty-eyebrow">ZERO-OAUTH · LOCAL PTY</div>
+          <h1 class="empty-title">通过官方 CLI 安全读取额度</h1>
           <p class="empty-desc">
-            仅调用本机原版 <code>agy</code> 的 <code>/usage</code> 命令，不读钥匙串、不碰 OAuth、不发任何第三方网络请求。
+            仅启动本机原版 <code>agy</code> 并执行内置 <code>/usage</code>。不读取系统钥匙串，不碰个人 OAuth 凭证，不发送任何第三方网络请求。
           </p>
-          <button class="primary-btn" id="btn-first-check" type="button">
-            立即查询额度
-          </button>
+          <div class="empty-cta-row">
+            <button class="primary-btn" id="btn-first-check" type="button">
+              立即查询额度
+            </button>
+          </div>
           <p class="empty-hint" id="empty-cli-path"></p>
         </div>
 
-        <!-- Quota groups list -->
-        <div class="groups hidden" id="groups-container"></div>
+        <!-- Skeleton loader shown during first query when no cache exists -->
+        <div class="skeleton-state hidden" id="skeleton-state" aria-busy="true">
+          <div class="skel-hero">
+            <div class="skel-col">
+              <div class="skel-line w-36"></div>
+              <div class="skel-big"></div>
+              <div class="skel-line w-48"></div>
+            </div>
+            <div class="skel-ring"></div>
+          </div>
+          <div class="skel-section">
+            <div class="skel-line w-40"></div>
+            <div class="skel-bar"></div>
+            <div class="skel-bar"></div>
+          </div>
+          <div class="skel-section">
+            <div class="skel-line w-48"></div>
+            <div class="skel-bar"></div>
+            <div class="skel-bar"></div>
+          </div>
+        </div>
+
+        <!-- Live telemetry view (Hero split + hairline-divided sections) -->
+        <div class="telemetry-view hidden" id="telemetry-view">
+          <section class="hero-split" id="hero-split"></section>
+          <div class="groups-list" id="groups-container"></div>
+        </div>
       </main>
 
-      <!-- Settings drawer view (replaces main viewport when active) -->
+      <!-- Settings drawer view -->
       <section class="viewport settings-view hidden" id="settings-view" aria-label="Settings">
-        <div class="settings-section">
+        <div class="settings-block">
           <div class="settings-label-row">
             <span class="settings-label">自动刷新策略</span>
             <span class="settings-badge">防风控建议：手动</span>
           </div>
-          <div class="segmented" id="interval-segmented" role="radiogroup" aria-label="Auto refresh interval">
+          <div
+            class="segmented"
+            id="interval-segmented"
+            role="radiogroup"
+            aria-label="Auto refresh interval"
+          >
             <button type="button" class="seg-btn" data-interval="0">手动</button>
             <button type="button" class="seg-btn" data-interval="15">15m</button>
             <button type="button" class="seg-btn" data-interval="30">30m</button>
             <button type="button" class="seg-btn" data-interval="60">60m</button>
           </div>
           <p class="settings-help">
-            默认仅在你点击刷新时运行一次官方 <code>agy /usage</code>，不进行高频后台轮询。
+            手动模式下后台零唤醒；开启自动刷新后仅按低频间隔通过官方 <code>agy /usage</code> 同步。
           </p>
         </div>
 
-        <div class="settings-section">
+        <div class="settings-block">
           <label class="toggle-row">
             <span>
               <span class="toggle-title">菜单栏显示余量百分比</span>
@@ -197,19 +223,19 @@
           <label class="toggle-row">
             <span>
               <span class="toggle-title">隐私模式（遮罩邮箱）</span>
-              <span class="toggle-sub">录屏或截图时隐藏账号地址</span>
+              <span class="toggle-sub">录屏或截图时自动隐藏账号地址</span>
             </span>
             <input type="checkbox" id="opt-mask-account" />
           </label>
         </div>
 
-        <div class="settings-section">
-          <label class="settings-label" for="opt-agy-path">自定义 agy 路径（留空自动探测）</label>
+        <div class="settings-block">
+          <label class="settings-label" for="opt-agy-path">自定义 agy 路径</label>
           <div class="input-row">
             <input
               type="text"
               id="opt-agy-path"
-              placeholder="自动探测 (~/.local/bin/agy)"
+              placeholder="留空自动探测 (~/.local/bin/agy)"
               spellcheck="false"
               autocomplete="off"
             />
@@ -226,7 +252,7 @@
 
       <!-- Bottom status bar -->
       <footer class="statusbar">
-        <span class="status-left" id="status-text">就绪 · 手动刷新模式</span>
+        <span class="status-left" id="status-text">手动模式 · 零后台轮询</span>
         <span class="status-right" id="updated-time">--</span>
       </footer>
     </div>

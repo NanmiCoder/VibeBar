@@ -6,9 +6,8 @@ APP_NAME="AgyQuota"
 APP_BUNDLE="${ROOT_DIR}/dist/${APP_NAME}.app"
 BIN_PATH="${ROOT_DIR}/src-tauri/target/release/agy-quota"
 
-if [ ! -x "${BIN_PATH}" ]; then
-  (cd "${ROOT_DIR}/src-tauri" && cargo build --release)
-fi
+# Always run cargo build --release so Rust/UI edits are never skipped with a stale binary.
+(cd "${ROOT_DIR}/src-tauri" && cargo build --release)
 
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"

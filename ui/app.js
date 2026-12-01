@@ -22,6 +22,9 @@
     settingsView: document.getElementById("settings-view"),
     emptyState: document.getElementById("empty-state"),
     emptyCliPath: document.getElementById("empty-cli-path"),
+    skeletonState: document.getElementById("skeleton-state"),
+    telemetryView: document.getElementById("telemetry-view"),
+    heroSplit: document.getElementById("hero-split"),
     groupsContainer: document.getElementById("groups-container"),
     intervalSegmented: document.getElementById("interval-segmented"),
     optTrayTitle: document.getElementById("opt-tray-title"),
@@ -34,6 +37,9 @@
 
   let appState = null;
   let showingSettings = false;
+  let transientUiError = null;
+  // Serialize rapid setting clicks so concurrent updates never clobber each other.
+  let settingsQueue = Promise.resolve();
 
   function levelClass(remaining) {
     if (remaining >= 50) return "ok";
@@ -42,7 +48,7 @@
   }
 
   function maskEmail(email) {
-    if (!email) return "未查询";
+    if (!email) return "等待首次查询";
     const at = email.indexOf("@");
     if (at <= 2) return "***" + (at >= 0 ? email.slice(at) : "");
     return email.slice(0, 2) + "***" + email.slice(at);
@@ -70,12 +76,84 @@
       .replace(/"/g, "&quot;");
   }
 
+  function pickHeroMetric(snapshot) {
+    const groups = Array.isArray(snapshot?.groups) ? snapshot.groups : [];
+    const gemini = groups.find((g) => String(g.name || "").includes("GEMINI")) || groups[0];
+    if (!gemini) return null;
+    const isFiveHour = Boolean(gemini.five_hour);
+    const win = gemini.five_hour || gemini.weekly;
+    if (!win) return null;
+    const shortName = String(gemini.name || "").replace(/\s+MODELS$/i, "");
+    return {
+      eyebrow: `${shortName} · ${isFiveHour ? "5-HOUR REMAINING" : "WEEKLY REMAINING"}`,
+      badge: isFiveHour ? "5H" : "7D",
+      window: win,
+    };
+  }
+
+  function renderHero(snapshot) {
+    const hero = pickHeroMetric(snapshot);
+    if (!hero) {
+      els.heroSplit.innerHTML = "";
+      return;
+    }
+
+    const rem = Math.max(0, Math.min(100, Number(hero.window.remaining_percent ?? 0)));
+    const cls = levelClass(rem);
+    const meta = hero.window.resets_in
+      ? `重置倒计时 ${hero.window.resets_in}`
+      : hero.window.status_text || "Quota available";
+
+    // 240-degree open precision arc (r = 26, circumference = 163.36, arcLen = 108.91)
+    const arcLen = 108.91;
+    const dashOffset = arcLen * (1 - rem / 100);
+
+    els.heroSplit.innerHTML = `
+      <div>
+        <div class="hero-eyebrow">${escapeHtml(hero.eyebrow)}</div>
+        <div class="hero-value-row">
+          <span class="hero-value ${cls}">${rem.toFixed(2)}%</span>
+          <span class="hero-unit">剩余</span>
+        </div>
+        <div class="hero-meta">${escapeHtml(meta)}</div>
+      </div>
+      <div class="hero-dial" aria-hidden="true">
+        <svg viewBox="0 0 68 68" width="68" height="68">
+          <circle
+            class="dial-track"
+            cx="34"
+            cy="34"
+            r="26"
+            fill="none"
+            stroke-width="4.5"
+            stroke-linecap="round"
+            stroke-dasharray="${arcLen} 200"
+            transform="rotate(150 34 34)"
+          />
+          <circle
+            class="dial-fill ${cls}"
+            cx="34"
+            cy="34"
+            r="26"
+            fill="none"
+            stroke-width="4.5"
+            stroke-linecap="round"
+            stroke-dasharray="${arcLen} 200"
+            stroke-dashoffset="${dashOffset.toFixed(2)}"
+            transform="rotate(150 34 34)"
+          />
+        </svg>
+        <span class="dial-center">${escapeHtml(hero.badge)}</span>
+      </div>
+    `;
+  }
+
   function renderMetric(label, win) {
     if (!win) return "";
-    const rem = Number(win.remaining_percent ?? 0);
-    const used = Number(win.used_percent ?? Math.max(0, 100 - rem));
+    const rem = Math.max(0, Math.min(100, Number(win.remaining_percent ?? 0)));
+    const used = Math.max(0, Math.min(100, Number(win.used_percent ?? 100 - rem)));
     const cls = levelClass(rem);
-    const clamped = Math.max(0, Math.min(100, rem));
+    const scale = (rem / 100).toFixed(4);
     const resetText = win.resets_in
       ? `重置倒计时 ${win.resets_in}`
       : win.status_text || "";
@@ -87,7 +165,7 @@
           <span class="metric-value ${cls}">${rem.toFixed(2)}%</span>
         </div>
         <div class="meter-track">
-          <div class="meter-fill ${cls}" style="width: ${clamped}%"></div>
+          <div class="meter-fill ${cls}" style="transform: scaleX(${scale})"></div>
         </div>
         <div class="metric-sub">
           <span>已用 ${used.toFixed(2)}%</span>
@@ -97,32 +175,46 @@
     `;
   }
 
-  function renderGroups(snapshot) {
-    if (!snapshot || !Array.isArray(snapshot.groups) || snapshot.groups.length === 0) {
+  function renderTelemetry(snapshot, refreshing) {
+    const hasGroups = Boolean(snapshot && Array.isArray(snapshot.groups) && snapshot.groups.length > 0);
+
+    if (!hasGroups && refreshing) {
+      els.emptyState.classList.add("hidden");
+      els.skeletonState.classList.remove("hidden");
+      els.telemetryView.classList.add("hidden");
+      return;
+    }
+
+    if (!hasGroups) {
       els.emptyState.classList.remove("hidden");
-      els.groupsContainer.classList.add("hidden");
+      els.skeletonState.classList.add("hidden");
+      els.telemetryView.classList.add("hidden");
       els.groupsContainer.innerHTML = "";
       return;
     }
 
     els.emptyState.classList.add("hidden");
-    els.groupsContainer.classList.remove("hidden");
+    els.skeletonState.classList.add("hidden");
+    els.telemetryView.classList.remove("hidden");
+
+    renderHero(snapshot);
 
     els.groupsContainer.innerHTML = snapshot.groups
-      .map((group) => {
+      .map((group, idx) => {
         const models = Array.isArray(group.models) ? group.models : [];
-        const tagsHtml = models
-          .slice(0, 6)
-          .map((m) => `<span class="model-tag">${escapeHtml(m)}</span>`)
-          .join("");
+        const modelsSummary = models.join(" · ");
         return `
-          <article class="group-card">
+          <article class="group-section" style="--i: ${idx}">
             <div class="group-head">
               <div class="group-title-row">
                 <span class="group-name">${escapeHtml(group.name)}</span>
                 <span class="group-count">${models.length > 0 ? `${models.length} models` : ""}</span>
               </div>
-              ${tagsHtml ? `<div class="model-tags">${tagsHtml}</div>` : ""}
+              ${
+                modelsSummary
+                  ? `<div class="group-models-inline" title="${escapeHtml(modelsSummary)}">${escapeHtml(modelsSummary)}</div>`
+                  : ""
+              }
             </div>
             ${renderMetric("5 小时滚动额度 (5-Hour)", group.five_hour)}
             ${renderMetric("每周总额度 (Weekly)", group.weekly)}
@@ -134,21 +226,28 @@
 
   function render() {
     if (!appState) return;
-    const { snapshot, settings, refreshing, last_error, agy_detected_path } = appState;
+    const {
+      snapshot,
+      settings,
+      refreshing,
+      last_error,
+      cooldown_notice,
+      agy_detected_path,
+    } = appState;
 
-    // LED & refresh spin
+    const effectiveError = transientUiError || last_error;
+
+    // LED & refresh controls
     els.led.classList.toggle("busy", Boolean(refreshing));
-    els.led.classList.toggle("error", Boolean(!refreshing && last_error));
+    els.led.classList.toggle("error", Boolean(!refreshing && effectiveError));
     els.btnRefresh.classList.toggle("spinning", Boolean(refreshing));
     els.btnRefresh.disabled = Boolean(refreshing);
     els.btnFirstCheck.disabled = Boolean(refreshing);
     els.btnFirstCheck.textContent = refreshing ? "正在调用官方 agy /usage…" : "立即查询额度";
 
-    // Pin button
+    // Pin & privacy controls
     els.btnPin.classList.toggle("active", Boolean(settings.pinned));
     els.btnPin.setAttribute("aria-pressed", String(Boolean(settings.pinned)));
-
-    // Mask button
     els.btnMask.classList.toggle("active", Boolean(settings.mask_account));
 
     // Account strip
@@ -169,8 +268,8 @@
     els.cliVer.textContent = snapshot?.cli_version ? `agy v${snapshot.cli_version}` : "";
 
     // Error banner
-    if (last_error) {
-      els.errorText.textContent = last_error;
+    if (effectiveError) {
+      els.errorText.textContent = effectiveError;
       els.errorBanner.classList.remove("hidden");
     } else {
       els.errorBanner.classList.add("hidden");
@@ -183,7 +282,7 @@
     els.emptyCliPath.textContent = pathHint;
     els.detectedPathText.textContent = pathHint;
 
-    // Settings controls
+    // Settings controls (always synchronized with authoritative state)
     const interval = Number(settings.refresh_interval_minutes || 0);
     els.intervalSegmented.querySelectorAll(".seg-btn").forEach((btn) => {
       btn.classList.toggle("active", Number(btn.dataset.interval) === interval);
@@ -200,38 +299,49 @@
     els.mainView.classList.toggle("hidden", showingSettings);
     els.settingsView.classList.toggle("hidden", !showingSettings);
 
-    renderGroups(snapshot);
+    renderTelemetry(snapshot, refreshing);
 
-    // Status bar
+    // Bottom status bar (surfaces cooldown notice cleanly when triggered)
+    els.statusText.classList.toggle("notice", Boolean(!refreshing && cooldown_notice));
     if (refreshing) {
       els.statusText.textContent = "正在通过官方 agy /usage 获取…";
+    } else if (cooldown_notice) {
+      els.statusText.textContent = cooldown_notice;
     } else if (interval === 0) {
       els.statusText.textContent = "手动模式 · 零后台轮询";
     } else {
       els.statusText.textContent = `低频自动刷新 · 每 ${interval} 分钟`;
     }
+
     els.updatedTime.textContent = snapshot?.fetched_at
       ? `更新于 ${formatRelativeTime(snapshot.fetched_at)}`
       : "尚未查询";
   }
 
-  async function savePartialSettings(patch) {
-    if (!appState) return;
-    const next = { ...appState.settings, ...patch };
-    try {
-      appState = await invoke("update_settings", { settings: next });
-      render();
-    } catch (err) {
-      console.error("Failed to save settings:", err);
-    }
+  function savePartialSettings(patch) {
+    settingsQueue = settingsQueue.then(async () => {
+      if (!appState) return;
+      const next = { ...appState.settings, ...patch };
+      try {
+        transientUiError = null;
+        appState = await invoke("update_settings", { settings: next });
+        render();
+      } catch (err) {
+        transientUiError = `保存设置失败: ${String(err)}`;
+        // Re-render immediately so checkboxes/controls revert to authoritative persisted state.
+        render();
+      }
+    });
   }
 
   async function doRefresh() {
     try {
+      transientUiError = null;
       appState = await invoke("refresh_quota", { force: true });
       render();
     } catch (err) {
-      console.error("Refresh error:", err);
+      transientUiError = `刷新失败: ${String(err)}`;
+      render();
     }
   }
 
@@ -297,7 +407,7 @@
     }
   });
 
-  // Periodically refresh relative timestamp label (no network or CLI calls!)
+  // Update relative timestamp text every 15s (local clock only, zero CLI/network calls)
   setInterval(() => {
     if (appState?.snapshot?.fetched_at) {
       els.updatedTime.textContent = `更新于 ${formatRelativeTime(appState.snapshot.fetched_at)}`;

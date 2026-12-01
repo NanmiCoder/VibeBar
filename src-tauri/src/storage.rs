@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::pty_quota::QuotaSnapshot;
 
@@ -8,7 +9,9 @@ use crate::pty_quota::QuotaSnapshot;
 /// `0` means manual-only (safest default).
 pub const ALLOWED_INTERVALS: &[u32] = &[0, 15, 30, 60];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AppSettings {
     /// Auto-refresh interval in minutes: 0 (manual), 15, 30, or 60.
@@ -66,6 +69,29 @@ fn cache_path() -> PathBuf {
     app_data_dir().join("last-quota.json")
 }
 
+fn write_atomic_json(path: &Path, json: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
+    }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data.json");
+    let tmp = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
+
+    if let Err(e) = fs::write(&tmp, json) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed to write temp file: {e}"));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed to commit file: {e}"));
+    }
+    Ok(())
+}
+
 pub fn load_settings() -> AppSettings {
     let path = settings_path();
     fs::read_to_string(path)
@@ -76,15 +102,9 @@ pub fn load_settings() -> AppSettings {
 }
 
 pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
-    let dir = app_data_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create config dir: {e}"))?;
-    let path = settings_path();
-    let tmp = path.with_extension("json.tmp");
     let json = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("Failed to serialize settings: {e}"))?;
-    fs::write(&tmp, json).map_err(|e| format!("Failed to write settings: {e}"))?;
-    fs::rename(&tmp, &path).map_err(|e| format!("Failed to commit settings: {e}"))?;
-    Ok(())
+    write_atomic_json(&settings_path(), &json)
 }
 
 pub fn load_cached_snapshot() -> Option<QuotaSnapshot> {
@@ -96,15 +116,7 @@ pub fn load_cached_snapshot() -> Option<QuotaSnapshot> {
 }
 
 pub fn save_cached_snapshot(snapshot: &QuotaSnapshot) {
-    let dir = app_data_dir();
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let path = cache_path();
-    let tmp = path.with_extension("json.tmp");
     if let Ok(json) = serde_json::to_string_pretty(snapshot) {
-        if fs::write(&tmp, json).is_ok() {
-            let _ = fs::rename(&tmp, &path);
-        }
+        let _ = write_atomic_json(&cache_path(), &json);
     }
 }
