@@ -7,16 +7,69 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag name (e.g. v0.1.0)"
+        description: "Release tag name (e.g. v0.1.6)"
         required: false
         default: ""
+      notarize_macos:
+        description: "Notarize signed macOS artifacts with Apple"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
 
 jobs:
+  signing-preflight:
+    name: Check macOS Signing & Notarization Secrets
+    runs-on: ubuntu-latest
+    outputs:
+      macos_signed: ${{ steps.check.outputs.macos_signed }}
+      macos_notarized: ${{ steps.check.outputs.macos_notarized }}
+
+    steps:
+      - name: Validate macOS signing secrets
+        id: check
+        shell: bash
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          REQUEST_NOTARIZE: ${{ github.event_name != 'workflow_dispatch' || inputs.notarize_macos }}
+        run: |
+          set -euo pipefail
+          sign_missing=()
+          [ -n "$MACOS_CERTIFICATE" ] || sign_missing+=("MACOS_CERTIFICATE")
+          [ -n "$MACOS_CERTIFICATE_PASSWORD" ] || sign_missing+=("MACOS_CERTIFICATE_PASSWORD")
+
+          notary_missing=()
+          [ -n "$APPLE_ID" ] || notary_missing+=("APPLE_ID")
+          [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ] || notary_missing+=("APPLE_APP_SPECIFIC_PASSWORD")
+          [ -n "$APPLE_TEAM_ID" ] || notary_missing+=("APPLE_TEAM_ID")
+
+          if [ "${#sign_missing[@]}" -eq 0 ]; then
+            echo "macos_signed=true" >> "$GITHUB_OUTPUT"
+            echo "macOS Developer ID signing: ENABLED"
+          else
+            echo "macos_signed=false" >> "$GITHUB_OUTPUT"
+            printf '::warning::Missing macOS signing secrets (%s); macOS bundles will be unsigned.\n' "${sign_missing[*]}"
+          fi
+
+          if [ "${#sign_missing[@]}" -eq 0 ] && [ "$REQUEST_NOTARIZE" = "true" ] && [ "${#notary_missing[@]}" -eq 0 ]; then
+            echo "macos_notarized=true" >> "$GITHUB_OUTPUT"
+            echo "macOS Apple notarization: ENABLED"
+          else
+            echo "macos_notarized=false" >> "$GITHUB_OUTPUT"
+            if [ "${#sign_missing[@]}" -eq 0 ] && [ "$REQUEST_NOTARIZE" = "true" ] && [ "${#notary_missing[@]}" -gt 0 ]; then
+              printf '::warning::Missing Apple notarization secrets (%s); macOS bundles will be signed but NOT notarized.\n' "${notary_missing[*]}"
+            fi
+          fi
+
   build:
-    timeout-minutes: 25
+    needs: signing-preflight
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -66,27 +119,164 @@ jobs:
       - name: Install Tauri CLI
         run: cargo binstall -y tauri-cli@^2
 
+      - name: Import macOS Developer ID signing certificate
+        if: runner.os == 'macOS' && needs.signing-preflight.outputs.macos_signed == 'true'
+        shell: bash
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          certificate_path="${RUNNER_TEMP}/vibebar-signing.p12"
+          keychain_path="${RUNNER_TEMP}/vibebar-signing.keychain-db"
+          keychain_password="$(uuidgen)"
+
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$certificate_path"
+          security create-keychain -p "$keychain_password" "$keychain_path"
+          security set-keychain-settings -lut 21600 "$keychain_path"
+          security unlock-keychain -p "$keychain_password" "$keychain_path"
+          security import "$certificate_path" \
+            -k "$keychain_path" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" \
+            -A \
+            -t cert \
+            -f pkcs12
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s \
+            -k "$keychain_password" \
+            "$keychain_path"
+          security list-keychains -d user -s "$keychain_path"
+
+          identity="$(
+            security find-identity -v -p codesigning "$keychain_path" \
+              | grep -E '"Developer ID Application:' \
+              | head -1 \
+              | sed -E 's/^[^"]*"([^"]+)".*$/\1/'
+          )"
+          if [ -z "$identity" ]; then
+            echo "::error::Imported certificate does not contain a Developer ID Application identity."
+            exit 1
+          fi
+
+          echo "VIBEBAR_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "VIBEBAR_CI_KEYCHAIN=$keychain_path" >> "$GITHUB_ENV"
+          echo "VIBEBAR_CI_CERTIFICATE=$certificate_path" >> "$GITHUB_ENV"
+          echo "Imported macOS signing identity: $identity"
+
       - name: Build Tauri bundles (${{ matrix.target }})
         working-directory: src-tauri
         env:
           CI: "true"
         run: cargo tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
 
-      - name: Package macOS DMG (deterministic hdiutil)
+      - name: Sign & Notarize macOS App + Package DMG
         if: runner.os == 'macOS'
         shell: bash
+        env:
+          MACOS_SIGNED: ${{ needs.signing-preflight.outputs.macos_signed }}
+          MACOS_NOTARIZED: ${{ needs.signing-preflight.outputs.macos_notarized }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           mkdir -p release-assets
           VERSION=$(python3 -c "import json; print(json.load(open('src-tauri/tauri.conf.json'))['version'])")
           APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/VibeBar.app"
           DMG_PATH="release-assets/VibeBar_${VERSION}_${{ matrix.arch }}.dmg"
+
+          notarize_with_retry() {
+            local target_file="$1"
+            local label="$2"
+            local attempts=3
+            local timeout="20m"
+            local status=0
+
+            for attempt in $(seq 1 "$attempts"); do
+              echo "Submitting ${label} to Apple notarytool (attempt ${attempt}/${attempts}) at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+              set +e
+              xcrun notarytool submit "$target_file" \
+                --apple-id "$APPLE_ID" \
+                --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+                --team-id "$APPLE_TEAM_ID" \
+                --wait \
+                --timeout "$timeout" \
+                --output-format json
+              status=$?
+              set -e
+              if [ "$status" -eq 0 ]; then
+                echo "Notarization succeeded for ${label} at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+                return 0
+              fi
+              if [ "$attempt" -eq "$attempts" ]; then
+                echo "::error::notarytool failed for ${label} after ${attempts} attempts"
+                return "$status"
+              fi
+              echo "::warning::notarytool attempt ${attempt}/${attempts} failed (exit ${status}); retrying in 60s..."
+              sleep 60
+            done
+          }
+
+          if [ "$MACOS_SIGNED" = "true" ]; then
+            echo "::group::Sign VibeBar.app (Developer ID + Hardened Runtime)"
+            codesign --force --deep --options runtime --timestamp \
+              --keychain "$VIBEBAR_CI_KEYCHAIN" \
+              --sign "$VIBEBAR_SIGN_IDENTITY" \
+              "$APP_PATH"
+            codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+            echo "::endgroup::"
+
+            if [ "$MACOS_NOTARIZED" = "true" ]; then
+              echo "::group::Notarize & Staple VibeBar.app"
+              APP_ZIP="${RUNNER_TEMP}/VibeBar-${{ matrix.arch }}-notary.zip"
+              rm -f "$APP_ZIP"
+              (
+                cd "$(dirname "$APP_PATH")"
+                ditto -c -k --sequesterRsrc --keepParent "$(basename "$APP_PATH")" "$APP_ZIP"
+              )
+              notarize_with_retry "$APP_ZIP" "VibeBar.app (${{ matrix.arch }})"
+              rm -f "$APP_ZIP"
+              xcrun stapler staple "$APP_PATH"
+              xcrun stapler validate "$APP_PATH"
+              spctl -a -vv -t execute "$APP_PATH"
+              echo "::endgroup::"
+            fi
+          fi
+
           STAGE=$(mktemp -d)
           cp -R "$APP_PATH" "$STAGE/VibeBar.app"
           ln -s /Applications "$STAGE/Applications"
           hdiutil create -volname "VibeBar" -srcfolder "$STAGE" -ov -format UDZO "$DMG_PATH"
           rm -rf "$STAGE"
+
+          if [ "$MACOS_SIGNED" = "true" ]; then
+            echo "::group::Sign & Notarize DMG"
+            codesign --force --timestamp \
+              --keychain "$VIBEBAR_CI_KEYCHAIN" \
+              --sign "$VIBEBAR_SIGN_IDENTITY" \
+              "$DMG_PATH"
+            codesign --verify --verbose=2 "$DMG_PATH"
+            if [ "$MACOS_NOTARIZED" = "true" ]; then
+              notarize_with_retry "$DMG_PATH" "$(basename "$DMG_PATH")"
+              xcrun stapler staple "$DMG_PATH"
+              xcrun stapler validate "$DMG_PATH"
+            fi
+            echo "::endgroup::"
+          fi
+
           ls -lh release-assets/
+
+      - name: Clean up temporary macOS signing keychain
+        if: always() && runner.os == 'macOS' && needs.signing-preflight.outputs.macos_signed == 'true'
+        shell: bash
+        run: |
+          if [ -n "${VIBEBAR_CI_KEYCHAIN:-}" ] && [ -f "${VIBEBAR_CI_KEYCHAIN}" ]; then
+            security delete-keychain "$VIBEBAR_CI_KEYCHAIN" || true
+          fi
+          if [ -n "${VIBEBAR_CI_CERTIFICATE:-}" ] && [ -f "${VIBEBAR_CI_CERTIFICATE}" ]; then
+            rm -f "$VIBEBAR_CI_CERTIFICATE" || true
+          fi
 
       - name: Collect Windows release bundles
         if: runner.os == 'Windows'
@@ -111,7 +301,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [signing-preflight, build]
     runs-on: ubuntu-latest
     if: github.ref_type == 'tag' || inputs.tag != ''
 
@@ -129,6 +319,34 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Build release notes
+        id: notes
+        shell: bash
+        env:
+          MACOS_NOTARIZED: ${{ needs.signing-preflight.outputs.macos_notarized }}
+          MACOS_SIGNED: ${{ needs.signing-preflight.outputs.macos_signed }}
+        run: |
+          cat > release-body.md <<'EOF'
+          ## VibeBar Desktop Release
+
+          Zero-OAuth multi-CLI quota monitor & offline local token usage tracker for Antigravity, Codex, Claude Code, and Grok (Rust + Tauri v2).
+
+          ### Included Builds
+          - **macOS Apple Silicon (M1/M2/M3/M4)**: `VibeBar_*_aarch64.dmg`
+          - **macOS Intel**: `VibeBar_*_x64.dmg`
+          - **Windows Intel/AMD (x64)**: `.msi` / `-setup.exe`
+          - **Windows ARM64**: `arm64-setup.exe`
+          - **Checksums**: `SHA256SUMS.txt`
+
+          EOF
+          if [ "$MACOS_NOTARIZED" = "true" ]; then
+            echo "> **macOS**: Signed with Apple Developer ID and notarized by Apple — ready to open directly with Gatekeeper." >> release-body.md
+          elif [ "$MACOS_SIGNED" = "true" ]; then
+            echo "> **macOS**: Signed with Apple Developer ID (notarization skipped for this build)." >> release-body.md
+          else
+            echo "> **macOS note**: Unsigned open-source builds may show a Gatekeeper prompt on first launch. Right-click \`VibeBar.app\` -> Open (or run \`xattr -cr /Applications/VibeBar.app\`)." >> release-body.md
+          fi
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         env:
@@ -139,16 +357,4 @@ jobs:
           draft: false
           prerelease: false
           files: release-assets/*
-          body: |
-            ## VibeBar Desktop Release
-
-            Zero-OAuth multi-CLI quota monitor & offline local token usage tracker for Antigravity, Codex, and Claude Code (Rust + Tauri v2).
-
-            ### Included Builds
-            - **macOS Apple Silicon (M1/M2/M3/M4)**: `VibeBar_*_aarch64.dmg`
-            - **macOS Intel**: `VibeBar_*_x64.dmg`
-            - **Windows Intel/AMD (x64)**: `.msi` / `-setup.exe`
-            - **Windows ARM64**: `arm64-setup.exe`
-            - **Checksums**: `SHA256SUMS.txt`
-
-            > **macOS note**: Unsigned open-source builds may show a Gatekeeper prompt on first launch. Right-click `VibeBar.app` -> Open (or run `xattr -cr /Applications/VibeBar.app`).
+          body_path: release-body.md

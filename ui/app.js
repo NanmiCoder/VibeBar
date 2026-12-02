@@ -4583,6 +4583,30 @@
     syncSidebarThumb(true);
     syncPillNavThumb(true);
     syncOverviewThumbs(true);
+
+    // Keep sliding thumbs aligned when the window is resized or wraps on high-DPI / text-scaled screens
+    let resizeRaf = null;
+    const scheduleThumbResync = () => {
+      if (resizeRaf) cancelAnimationFrame(resizeRaf);
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = null;
+        syncSidebarThumb(true);
+        syncPillNavThumb(true);
+        if (state.activeView === "overview") {
+          syncOverviewThumbs(true);
+        } else if (state.activeView === "share") {
+          syncShareThumbs(true);
+        }
+      });
+    };
+    window.addEventListener("resize", scheduleThumbResync, { passive: true });
+    if (typeof ResizeObserver === "function") {
+      const shellEl = document.querySelector(".shell");
+      if (shellEl) {
+        new ResizeObserver(scheduleThumbResync).observe(shellEl);
+      }
+    }
+
     await invoke("show_main_window");
 
     // Pre-warm other providers' cached token JSON from disk in the background so tab switches are instant

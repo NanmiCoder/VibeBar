@@ -1079,11 +1079,31 @@ fn find_monitor_for_tray(
         .or_else(|| window.primary_monitor().ok().flatten())
 }
 
+fn ensure_popover_fits_work_area(window: &WebviewWindow, monitor: &tauri::Monitor) {
+    let Ok(win_size) = window.outer_size() else {
+        return;
+    };
+    let area = monitor.work_area();
+    let max_w = ((area.size.width as f64) * 0.94).floor() as u32;
+    let max_h = ((area.size.height as f64) * 0.92).floor() as u32;
+    if max_w < 320 || max_h < 240 {
+        return;
+    }
+    if win_size.width > max_w || win_size.height > max_h {
+        let target_w = win_size.width.min(max_w);
+        let target_h = win_size.height.min(max_h);
+        let _ = window.set_size(tauri::PhysicalSize::new(target_w, target_h));
+    }
+}
+
 fn position_popover_near_tray(
     window: &WebviewWindow,
     tray_rect: &tauri::Rect,
 ) -> Option<PhysicalPosition<i32>> {
     let monitor = find_monitor_for_tray(window, tray_rect);
+    if let Some(ref m) = monitor {
+        ensure_popover_fits_work_area(window, m);
+    }
     let scale = monitor
         .as_ref()
         .map(|m| m.scale_factor())
@@ -1156,6 +1176,7 @@ fn position_popover_fallback(window: &WebviewWindow) -> Option<PhysicalPosition<
         .ok()
         .flatten()
         .or_else(|| window.current_monitor().ok().flatten())?;
+    ensure_popover_fits_work_area(window, &monitor);
     let win_size = window.outer_size().ok()?;
     let scale = monitor.scale_factor();
     let current_scale = window.scale_factor().unwrap_or(scale);

@@ -52,6 +52,28 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --deep --sign - "${APP_BUNDLE}" 2>/dev/null || true
+SIGN_IDENTITY="${MACOS_SIGN_IDENTITY:-}"
+if [ "${1:-}" = "--sign" ]; then
+  if [ -z "${SIGN_IDENTITY}" ]; then
+    SIGN_IDENTITY="$(
+      security find-identity -v -p codesigning 2>/dev/null \
+        | grep -E '"Developer ID Application:' \
+        | head -1 \
+        | sed -E 's/^[^"]*"([^"]+)".*$/\1/'
+    )"
+  fi
+  if [ -z "${SIGN_IDENTITY}" ]; then
+    echo "Error: no 'Developer ID Application' certificate found in local Keychain." >&2
+    exit 1
+  fi
+fi
+
+if [ -n "${SIGN_IDENTITY}" ]; then
+  echo "Signing with Developer ID: ${SIGN_IDENTITY}"
+  codesign --force --deep --options runtime --timestamp --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
+  codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+else
+  codesign --force --deep --sign - "${APP_BUNDLE}" 2>/dev/null || true
+fi
 echo "Built: ${APP_BUNDLE}"
 du -sh "${APP_BUNDLE}"
