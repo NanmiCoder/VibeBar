@@ -29,7 +29,7 @@ use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
-use token_usage::LocalTokenUsageReport;
+use token_usage::{HeatmapUsageReport, LocalTokenUsageReport};
 
 const TRAY_ID: &str = "main-tray";
 const TOAST_WINDOW_LABEL: &str = "alert-toast";
@@ -1670,6 +1670,229 @@ async fn scan_token_usage(provider: Option<String>) -> Result<LocalTokenUsageRep
 }
 
 #[tauri::command]
+fn get_cached_heatmap_usage() -> Option<HeatmapUsageReport> {
+    storage::load_cached_heatmap_usage()
+}
+
+#[tauri::command]
+async fn get_heatmap_token_usage() -> Result<HeatmapUsageReport, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let report = token_usage::scan_heatmap_token_usage();
+        storage::save_cached_heatmap_usage(&report);
+        report
+    })
+    .await
+    .map_err(|e| format!("Heatmap token scan task failed: {e}"))
+}
+
+const MAX_SHARE_PNG_BYTES: usize = 20 * 1024 * 1024;
+const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, String> {
+    let trimmed = input
+        .trim()
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or(input.trim());
+    let mut out = Vec::with_capacity((trimmed.len() / 4) * 3);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    let mut padding_seen = false;
+
+    for b in trimmed.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            padding_seen = true;
+            continue;
+        }
+        if padding_seen {
+            return Err("Invalid base64 padding".to_string());
+        }
+        let val: u32 = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Err("Invalid base64 character".to_string()),
+        };
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+            if out.len() > MAX_SHARE_PNG_BYTES {
+                return Err("PNG image exceeds maximum allowed size".to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn decode_and_validate_png(png_base64: &str) -> Result<Vec<u8>, String> {
+    let bytes = decode_base64_bytes(png_base64)?;
+    if bytes.len() < PNG_MAGIC.len() || &bytes[..PNG_MAGIC.len()] != PNG_MAGIC {
+        return Err("Invalid PNG image payload".to_string());
+    }
+    Ok(bytes)
+}
+
+fn sanitize_share_filename(raw: &str) -> String {
+    let mut stem = String::new();
+    let trimmed = raw
+        .trim()
+        .strip_suffix(".png")
+        .or_else(|| raw.trim().strip_suffix(".PNG"))
+        .unwrap_or(raw.trim());
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            stem.push(ch);
+            if stem.len() >= 64 {
+                break;
+            }
+        }
+    }
+    let clean = stem.trim_matches(|c| c == '-' || c == '_');
+    if clean.is_empty() {
+        "vibebar-usage".to_string()
+    } else {
+        clean.to_string()
+    }
+}
+
+struct TempFileGuard(std::path::PathBuf);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[tauri::command]
+async fn copy_png_to_clipboard(png_base64: String) -> Result<(), String> {
+    let bytes = decode_and_validate_png(&png_base64)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CLIP_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = CLIP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = std::env::temp_dir().join(format!(
+            "vibebar-clip-{}-{seq}.png",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_path, &bytes)
+            .map_err(|e| format!("Failed to stage clipboard PNG: {e}"))?;
+        let _guard = TempFileGuard(tmp_path.clone());
+
+        #[cfg(target_os = "macos")]
+        {
+            let status = std::process::Command::new("osascript")
+                .args([
+                    "-e",
+                    "on run argv",
+                    "-e",
+                    "set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)",
+                    "-e",
+                    "end run",
+                    "--",
+                ])
+                .arg(&tmp_path)
+                .status()
+                .map_err(|e| format!("Failed to invoke macOS clipboard: {e}"))?;
+            if !status.success() {
+                return Err("macOS clipboard copy returned non-zero status".to_string());
+            }
+            Ok(())
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let script = "Add-Type -AssemblyName System.Windows.Forms; \
+                Add-Type -AssemblyName System.Drawing; \
+                $img = [System.Drawing.Image]::FromFile($env:VIBEBAR_CLIP_PNG); \
+                try { [System.Windows.Forms.Clipboard]::SetImage($img) } finally { $img.Dispose() }";
+            let status = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
+                .env("VIBEBAR_CLIP_PNG", &tmp_path)
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(|e| format!("Failed to invoke Windows clipboard: {e}"))?;
+            if !status.success() {
+                return Err("Windows clipboard copy returned non-zero status".to_string());
+            }
+            Ok(())
+        }
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let wl = std::process::Command::new("wl-copy")
+                .args(["--type", "image/png"])
+                .stdin(
+                    std::fs::File::open(&tmp_path)
+                        .map_err(|e| format!("Failed to reopen PNG: {e}"))?,
+                )
+                .status();
+            if matches!(wl, Ok(s) if s.success()) {
+                return Ok(());
+            }
+            let xclip = std::process::Command::new("xclip")
+                .args(["-selection", "clipboard", "-t", "image/png", "-i"])
+                .arg(&tmp_path)
+                .status()
+                .map_err(|e| format!("Clipboard tool (wl-copy/xclip) unavailable: {e}"))?;
+            if !xclip.success() {
+                return Err("xclip clipboard copy failed".to_string());
+            }
+            Ok(())
+        }
+    })
+    .await
+    .map_err(|e| format!("Clipboard task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn save_share_png(png_base64: String, filename: String) -> Result<String, String> {
+    let bytes = decode_and_validate_png(&png_base64)?;
+    let stem = sanitize_share_filename(&filename);
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = dirs::download_dir()
+            .or_else(dirs::desktop_dir)
+            .or_else(dirs::home_dir)
+            .ok_or_else(|| "Unable to resolve Downloads directory".to_string())?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Failed to access Downloads directory: {e}"))?;
+
+        let mut target = dir.join(format!("{stem}.png"));
+        if target.exists() {
+            for idx in 2..=999u32 {
+                let candidate = dir.join(format!("{stem}-{idx}.png"));
+                if !candidate.exists() {
+                    target = candidate;
+                    break;
+                }
+            }
+        }
+        let tmp = target.with_file_name(format!(
+            ".{}.{}.tmp",
+            target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("share.png"),
+            std::process::id()
+        ));
+        std::fs::write(&tmp, &bytes).map_err(|e| format!("Failed to write PNG: {e}"))?;
+        if let Err(e) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Failed to finalize PNG file: {e}"));
+        }
+        Ok(target.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| format!("Save PNG task failed: {e}"))?
+}
+
+#[tauri::command]
 fn open_github_repo() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -2079,6 +2302,10 @@ pub fn run() {
             refresh_all_quotas,
             set_active_provider,
             scan_token_usage,
+            get_cached_heatmap_usage,
+            get_heatmap_token_usage,
+            copy_png_to_clipboard,
+            save_share_png,
             update_settings,
             test_quota_alert,
             get_pending_alert,
@@ -2306,5 +2533,23 @@ mod tests {
         assert_eq!(resolve_language("auto", "ja-JP"), "en");
         assert_eq!(resolve_language("en", "zh-CN"), "en");
         assert_eq!(resolve_language("zh", "en-US"), "zh");
+    }
+
+    #[test]
+    fn decodes_and_validates_share_png_and_filename() {
+        // Valid 1x1 PNG header bytes encoded in base64: \x89PNG\r\n\x1a\n + 4 zero bytes
+        let valid = "data:image/png;base64,iVBORw0KGgoAAAAA";
+        let decoded = decode_and_validate_png(valid).expect("valid png header");
+        assert_eq!(&decoded[..8], PNG_MAGIC);
+
+        // Non-PNG payload rejected
+        assert!(decode_and_validate_png("SGVsbG8gd29ybGQ=").is_err());
+
+        // Filename sanitization blocks path traversal and odd characters
+        assert_eq!(
+            sanitize_share_filename("../evil/vibebar-all_6m.png"),
+            "evilvibebar-all_6m"
+        );
+        assert_eq!(sanitize_share_filename("   ///   "), "vibebar-usage");
     }
 }

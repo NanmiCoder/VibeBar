@@ -63,6 +63,7 @@
       htmlLang: "en",
       navOverview: "Overview",
       navModels: "Models",
+      navShare: "Share",
       navSettings: "Settings",
       sidebarProviders: "CLI Providers",
       sidebarWeeklySub: "Weekly left",
@@ -240,6 +241,21 @@
       hoursAgo: (n) => `${n}h ago`,
       daysAgo: (n) => `${n}d ago`,
       weekdays: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+      shareScopeAll: "All",
+      shareRange90d: "90D",
+      shareRange6m: "6M",
+      shareRange1y: "1Y",
+      shareThemeDark: "Obsidian dark card",
+      shareThemeLight: "Alabaster light card",
+      shareCopy: "Copy Image",
+      shareCopied: "Copied",
+      shareSave: "Save PNG",
+      shareStatusHint: (sc) => `1920×1200 PNG · Offline Canvas · ${sc}`,
+      shareScanning: "Scanning local CLI logs for heatmap…",
+      shareCopiedStatus: "Copied 1920×1200 PNG to clipboard",
+      shareSavedStatus: (name) => `Saved ${name} to Downloads`,
+      shareCopyFailed: (e) => `Failed to copy image: ${e}`,
+      shareSaveFailed: (e) => `Failed to save PNG: ${e}`,
       saveFailed: (e) => `Failed to save settings: ${e}`,
       refreshFailed: (e) => `Refresh failed: ${e}`,
     },
@@ -247,6 +263,7 @@
       htmlLang: "zh-CN",
       navOverview: "概览",
       navModels: "模型详情",
+      navShare: "分享",
       navSettings: "设置",
       sidebarProviders: "CLI 厂商",
       sidebarWeeklySub: "本周剩余",
@@ -423,6 +440,21 @@
       hoursAgo: (n) => `${n}h 前`,
       daysAgo: (n) => `${n}d 前`,
       weekdays: ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
+      shareScopeAll: "全部",
+      shareRange90d: "90天",
+      shareRange6m: "半年",
+      shareRange1y: "1年",
+      shareThemeDark: "暗夜曜石风格",
+      shareThemeLight: "瑞士纸白风格",
+      shareCopy: "复制图片",
+      shareCopied: "已复制",
+      shareSave: "保存 PNG",
+      shareStatusHint: (sc) => `1920×1200 高清 PNG · 本地离线生成 · ${sc}`,
+      shareScanning: "正在离线扫描本地热力图日志…",
+      shareCopiedStatus: "已复制 1920×1200 高清图片到剪贴板",
+      shareSavedStatus: (name) => `已保存到下载文件夹：${name}`,
+      shareCopyFailed: (e) => `复制图片失败: ${e}`,
+      shareSaveFailed: (e) => `保存图片失败: ${e}`,
       saveFailed: (e) => `保存设置失败: ${e}`,
       refreshFailed: (e) => `刷新失败: ${e}`,
     },
@@ -473,6 +505,18 @@
     dirtyPathInputs: new Set(),
     cooldownDeadlines: new Map(),
     cooldownClearTimer: null,
+    shareScope: "all", // "all" | "antigravity" | "codex" | "claude"
+    shareRange: "90d", // "90d" | "6m" | "1y"
+    shareRangeLocked: false,
+    shareTheme: "obsidian", // "obsidian" | "alabaster"
+    heatmapReport: null,
+    heatmapScanning: false,
+    heatmapScanSeq: 0,
+    shareCopyTimer: null,
+    shareStatusFlash: null,
+    shareStatusTimer: null,
+    shareScopeThumbInitialized: false,
+    shareRangeThumbInitialized: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -844,7 +888,38 @@
 
     $("nav-overview-label").textContent = dict.navOverview;
     $("nav-models-label").textContent = dict.navModels;
+    const navShareLbl = $("nav-share-label");
+    if (navShareLbl) navShareLbl.textContent = dict.navShare;
     $("nav-settings-label").textContent = dict.navSettings;
+
+    const shareScopeAllLbl = $("share-scope-all-label");
+    if (shareScopeAllLbl) shareScopeAllLbl.textContent = dict.shareScopeAll;
+    const r90 = $("share-range-90d");
+    if (r90) r90.textContent = dict.shareRange90d;
+    const r6m = $("share-range-6m");
+    if (r6m) r6m.textContent = dict.shareRange6m;
+    const r1y = $("share-range-1y");
+    if (r1y) r1y.textContent = dict.shareRange1y;
+    const thObs = $("share-theme-obsidian");
+    if (thObs) {
+      thObs.title = dict.shareThemeDark;
+      thObs.setAttribute("aria-label", dict.shareThemeDark);
+    }
+    const thAla = $("share-theme-alabaster");
+    if (thAla) {
+      thAla.title = dict.shareThemeLight;
+      thAla.setAttribute("aria-label", dict.shareThemeLight);
+    }
+    const copyBtn = $("btn-share-copy");
+    const copyLbl = $("btn-share-copy-label");
+    if (copyLbl && (!copyBtn || !copyBtn.classList.contains("copied"))) {
+      copyLbl.textContent = dict.shareCopy;
+    }
+    const saveBtn = $("btn-share-save");
+    if (saveBtn) {
+      saveBtn.title = dict.shareSave;
+      saveBtn.setAttribute("aria-label", dict.shareSave);
+    }
     const sidebarLbl = $("sidebar-providers-label");
     if (sidebarLbl) sidebarLbl.textContent = dict.sidebarProviders;
     $("hero-page-title").textContent = dict.pageTitle;
@@ -3360,6 +3435,23 @@
         ? Math.ceil((cooldownDeadline - Date.now()) / 1000)
         : 0;
 
+    if (state.activeView === "share") {
+      const isMac = /mac/i.test(navigator.platform || navigator.userAgent || "");
+      const shortcut = isMac ? "⌘⇧C" : "Ctrl+Shift+C";
+      if (state.shareStatusFlash) {
+        $("status-text").textContent = state.shareStatusFlash;
+      } else if (state.heatmapScanning && !state.heatmapReport) {
+        $("status-text").textContent = dict.shareScanning;
+      } else {
+        $("status-text").textContent = dict.shareStatusHint(shortcut);
+      }
+      const updatedIso = state.heatmapReport?.scanned_at || state.tokenReport?.scanned_at;
+      $("updated-time").textContent = updatedIso
+        ? dict.updatedPrefix(formatRelativeTime(updatedIso))
+        : dict.notChecked;
+      return;
+    }
+
     if (refreshingCount > 1) {
       $("status-text").textContent = dict.statusRefreshingAll;
     } else if (pState?.refreshing) {
@@ -3538,6 +3630,9 @@
     if (prevLang !== state.lang && state.activeView === "overview") {
       syncOverviewThumbs(true);
     }
+    if (state.activeView === "share") {
+      renderShareView(prevLang !== state.lang);
+    }
     renderModelsView(view);
     renderSettings(view);
     renderStatusbar(view);
@@ -3550,10 +3645,209 @@
     }
   }
 
+  function syncShareThumbs(immediate = false) {
+    const view = $("view-share");
+    if (!view || view.classList.contains("hidden")) return;
+
+    const scopeSeg = $("share-scope-seg");
+    if (scopeSeg) {
+      const activeScopeBtn = scopeSeg.querySelector(".share-seg-btn.active");
+      syncHorizontalThumb(
+        scopeSeg,
+        activeScopeBtn,
+        $("share-scope-thumb"),
+        null,
+        immediate || !state.shareScopeThumbInitialized
+      );
+      if (activeScopeBtn) state.shareScopeThumbInitialized = true;
+    }
+
+    const rangeSeg = $("share-range-seg");
+    if (rangeSeg) {
+      const activeRangeBtn = rangeSeg.querySelector(".share-seg-btn.active");
+      syncHorizontalThumb(
+        rangeSeg,
+        activeRangeBtn,
+        $("share-range-thumb"),
+        null,
+        immediate || !state.shareRangeThumbInitialized
+      );
+      if (activeRangeBtn) state.shareRangeThumbInitialized = true;
+    }
+  }
+
+  function setShareStatusFlash(message, durationMs = 2400) {
+    state.shareStatusFlash = message;
+    if (state.shareStatusTimer) {
+      clearTimeout(state.shareStatusTimer);
+    }
+    if (state.view) renderStatusbar(state.view);
+    state.shareStatusTimer = setTimeout(() => {
+      state.shareStatusFlash = null;
+      state.shareStatusTimer = null;
+      if (state.view) renderStatusbar(state.view);
+    }, durationMs);
+  }
+
+  function renderShareView(immediateThumbs = false) {
+    document.querySelectorAll("#share-scope-seg .share-seg-btn").forEach((btn) => {
+      const active = btn.dataset.shareScope === state.shareScope;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+    document.querySelectorAll("#share-range-seg .share-seg-btn").forEach((btn) => {
+      const active = btn.dataset.shareRange === state.shareRange;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+    document.querySelectorAll("#share-theme-toggle .share-theme-btn").forEach((btn) => {
+      const active = btn.dataset.shareTheme === state.shareTheme;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+
+    syncShareThumbs(immediateThumbs);
+
+    const canvas = $("share-canvas");
+    if (canvas && window.VibeBarShareCard) {
+      window.VibeBarShareCard.drawCard(canvas, {
+        report: state.heatmapReport,
+        scope: state.shareScope,
+        range: state.shareRange,
+        theme: state.shareTheme,
+        lang: state.lang,
+        loading: state.heatmapScanning && !state.heatmapReport,
+      });
+    }
+  }
+
+  function applySmartShareRange(report) {
+    if (state.shareRangeLocked || !window.VibeBarShareCard || !report) return;
+    state.shareRange = window.VibeBarShareCard.suggestDefaultRange(
+      report,
+      state.shareScope
+    );
+  }
+
+  function loadHeatmapUsage(force = false) {
+    if (!force && state.heatmapScanning) return Promise.resolve();
+    const seq = ++state.heatmapScanSeq;
+    let liveResolved = false;
+    state.heatmapScanning = true;
+    if (state.activeView === "share") {
+      renderShareView(false);
+      if (state.view) renderStatusbar(state.view);
+    }
+
+    if (!state.heatmapReport) {
+      invoke("get_cached_heatmap_usage")
+        .then((cached) => {
+          if (liveResolved || state.heatmapScanSeq !== seq || !cached) return;
+          state.heatmapReport = cached;
+          applySmartShareRange(cached);
+          if (state.activeView === "share") {
+            renderShareView(true);
+            if (state.view) renderStatusbar(state.view);
+          }
+        })
+        .catch(() => {});
+    }
+
+    return invoke("get_heatmap_token_usage")
+      .then((report) => {
+        liveResolved = true;
+        if (state.heatmapScanSeq !== seq) return;
+        state.heatmapReport = report;
+        state.heatmapScanning = false;
+        applySmartShareRange(report);
+        if (state.activeView === "share") {
+          renderShareView(false);
+          if (state.view) renderStatusbar(state.view);
+        }
+      })
+      .catch((err) => {
+        liveResolved = true;
+        if (state.heatmapScanSeq !== seq) return;
+        state.heatmapScanning = false;
+        state.uiError = String(err);
+        if (state.activeView === "share") {
+          renderShareView(false);
+          if (state.view) renderStatusbar(state.view);
+        }
+        if (state.view) syncChromeStatus(state.view);
+      });
+  }
+
+  async function handleCopyShareImage() {
+    const canvas = $("share-canvas");
+    const copyBtn = $("btn-share-copy");
+    const copyLbl = $("btn-share-copy-label");
+    if (!canvas || !copyBtn) return;
+
+    state.uiError = null;
+    if (state.view) syncChromeStatus(state.view);
+    renderShareView(false);
+
+    copyBtn.disabled = true;
+    try {
+      const dataUrl = canvas.toDataURL("image/png");
+      await invoke("copy_png_to_clipboard", { pngBase64: dataUrl });
+
+      if (state.shareCopyTimer) clearTimeout(state.shareCopyTimer);
+      copyBtn.classList.add("copied");
+      const iconCopy = copyBtn.querySelector(".icon-copy");
+      const iconCheck = copyBtn.querySelector(".icon-check");
+      if (iconCopy) iconCopy.classList.add("hidden");
+      if (iconCheck) iconCheck.classList.remove("hidden");
+      if (copyLbl) copyLbl.textContent = t().shareCopied;
+
+      setShareStatusFlash(t().shareCopiedStatus, 2200);
+      state.shareCopyTimer = setTimeout(() => {
+        copyBtn.classList.remove("copied");
+        if (iconCopy) iconCopy.classList.remove("hidden");
+        if (iconCheck) iconCheck.classList.add("hidden");
+        if (copyLbl) copyLbl.textContent = t().shareCopy;
+        state.shareCopyTimer = null;
+      }, 1600);
+    } catch (err) {
+      state.uiError = t().shareCopyFailed(err);
+      if (state.view) syncChromeStatus(state.view);
+    } finally {
+      copyBtn.disabled = false;
+    }
+  }
+
+  async function handleSaveSharePng() {
+    const canvas = $("share-canvas");
+    const saveBtn = $("btn-share-save");
+    if (!canvas || !saveBtn) return;
+
+    state.uiError = null;
+    if (state.view) syncChromeStatus(state.view);
+    renderShareView(false);
+
+    saveBtn.disabled = true;
+    try {
+      const dataUrl = canvas.toDataURL("image/png");
+      const filename = `vibebar-${state.shareScope}-${state.shareRange}.png`;
+      const savedPath = await invoke("save_share_png", {
+        pngBase64: dataUrl,
+        filename,
+      });
+      const baseName = String(savedPath || filename).split(/[\\/]/).pop() || filename;
+      setShareStatusFlash(t().shareSavedStatus(baseName), 3000);
+    } catch (err) {
+      state.uiError = t().shareSaveFailed(err);
+      if (state.view) syncChromeStatus(state.view);
+    } finally {
+      saveBtn.disabled = false;
+    }
+  }
+
   function switchView(nextView) {
     const prevView = state.activeView;
     state.activeView = nextView;
-    if (nextView === "overview" || nextView === "models") {
+    if (nextView === "overview" || nextView === "models" || nextView === "share") {
       state.lastContentView = nextView;
     }
     document
@@ -3570,15 +3864,23 @@
     }
     $("view-overview").classList.toggle("hidden", nextView !== "overview");
     $("view-models").classList.toggle("hidden", nextView !== "models");
+    const shareView = $("view-share");
+    if (shareView) shareView.classList.toggle("hidden", nextView !== "share");
     $("view-settings").classList.toggle("hidden", nextView !== "settings");
     syncPillNavThumb();
     if (state.view) {
       renderProviderRibbon(state.view);
+      renderStatusbar(state.view);
     }
     if (nextView === "overview") {
       syncOverviewThumbs(true);
     } else if (nextView === "models" && prevView !== "models" && state.view) {
       renderModelsView(state.view, { forceAnimate: true });
+    } else if (nextView === "share") {
+      renderShareView(true);
+      if (!state.heatmapReport) {
+        loadHeatmapUsage(false);
+      }
     }
   }
 
@@ -3820,6 +4122,9 @@
     const activePid = getActiveProvider();
     state.uiError = null;
     scanLocalTokens();
+    if (state.activeView === "share" || state.heatmapReport) {
+      loadHeatmapUsage(true);
+    }
     try {
       await invoke("refresh_quota", { provider: activePid, force: true });
     } catch (err) {
@@ -3831,6 +4136,9 @@
   async function handleRefreshAll() {
     state.uiError = null;
     scanLocalTokens();
+    if (state.activeView === "share" || state.heatmapReport) {
+      loadHeatmapUsage(true);
+    }
     try {
       await invoke("refresh_all_quotas", { force: true });
     } catch (err) {
@@ -3866,9 +4174,53 @@
         if (state.activeView === "settings") {
           switchView(state.lastContentView || "overview");
         }
+        if (state.activeView === "share" && btn.dataset.provider) {
+          state.shareScope = btn.dataset.provider;
+          if (state.heatmapReport) applySmartShareRange(state.heatmapReport);
+          renderShareView(false);
+        }
         handleSelectProvider(btn.dataset.provider);
       });
     });
+
+    document.querySelectorAll("#share-scope-seg .share-seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextScope = btn.dataset.shareScope;
+        if (!nextScope || nextScope === state.shareScope) return;
+        state.shareScope = nextScope;
+        if (state.heatmapReport) applySmartShareRange(state.heatmapReport);
+        renderShareView(false);
+      });
+    });
+
+    document.querySelectorAll("#share-range-seg .share-seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextRange = btn.dataset.shareRange;
+        if (!nextRange || nextRange === state.shareRange) return;
+        state.shareRange = nextRange;
+        state.shareRangeLocked = true;
+        renderShareView(false);
+      });
+    });
+
+    document.querySelectorAll("#share-theme-toggle .share-theme-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextTheme = btn.dataset.shareTheme;
+        if (!nextTheme || nextTheme === state.shareTheme) return;
+        state.shareTheme = nextTheme;
+        renderShareView(false);
+      });
+    });
+
+    const shareCopyBtn = $("btn-share-copy");
+    if (shareCopyBtn) {
+      shareCopyBtn.addEventListener("click", () => handleCopyShareImage());
+    }
+
+    const shareSaveBtn = $("btn-share-save");
+    if (shareSaveBtn) {
+      shareSaveBtn.addEventListener("click", () => handleSaveSharePng());
+    }
 
     $("btn-refresh-all").addEventListener("click", () => handleRefreshAll());
 
@@ -4042,6 +4394,16 @@
 
     window.addEventListener("keydown", (e) => {
       if (e.isComposing) return;
+      if (
+        state.activeView === "share" &&
+        (e.metaKey || e.ctrlKey) &&
+        e.shiftKey &&
+        String(e.key || "").toLowerCase() === "c"
+      ) {
+        e.preventDefault();
+        handleCopyShareImage();
+        return;
+      }
       if (e.key === "Escape") {
         if (state.activeView === "settings") {
           switchView(state.lastContentView || "overview");
@@ -4065,6 +4427,13 @@
 
   async function init() {
     state.lang = resolveLanguage(null);
+    if (window.VibeBarShareCard) {
+      window.VibeBarShareCard.preloadIcons(() => {
+        if (state.activeView === "share") {
+          renderShareView(false);
+        }
+      });
+    }
     applyStaticStrings();
     wireEvents();
 
@@ -4140,6 +4509,19 @@
         })
         .catch(() => {});
     }
+
+    // Pre-warm cached heatmap report from disk so opening Share Studio is instant
+    invoke("get_cached_heatmap_usage")
+      .then((cachedHeatmap) => {
+        if (cachedHeatmap && !state.heatmapReport) {
+          state.heatmapReport = cachedHeatmap;
+          applySmartShareRange(cachedHeatmap);
+          if (state.activeView === "share") {
+            renderShareView(true);
+          }
+        }
+      })
+      .catch(() => {});
 
     setInterval(() => {
       if (state.view) renderStatusbar(state.view);

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, Local, NaiveDate, Utc};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const SCAN_DAYS: i64 = 30;
+pub const HEATMAP_SCAN_DAYS: i64 = 371;
+pub const HEATMAP_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TokenTotals {
@@ -82,6 +84,33 @@ pub struct LocalTokenUsageReport {
     pub today: RangeUsageSummary,
     pub last_7d: RangeUsageSummary,
     pub last_30d: RangeUsageSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeatmapDayPoint {
+    pub date: String,
+    pub totals: TokenTotals,
+    pub antigravity: TokenTotals,
+    pub gemini: TokenTotals,
+    pub codex: TokenTotals,
+    pub claude: TokenTotals,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeatmapUsageReport {
+    #[serde(default)]
+    pub schema_version: u32,
+    pub today: String,
+    pub days_scanned: u32,
+    pub scanned_at: String,
+    pub scan_duration_ms: u64,
+    pub daily: Vec<HeatmapDayPoint>,
+    #[serde(default)]
+    pub models_90d: Vec<ModelUsageRow>,
+    #[serde(default)]
+    pub models_6m: Vec<ModelUsageRow>,
+    #[serde(default)]
+    pub models_1y: Vec<ModelUsageRow>,
 }
 
 struct UsageEvent {
@@ -778,6 +807,182 @@ pub fn scan_local_token_usage() -> LocalTokenUsageReport {
     scan_local_token_usage_for(None)
 }
 
+fn aggregate_heatmap_daily(events: &[UsageEvent], today: NaiveDate, days: i64) -> Vec<HeatmapDayPoint> {
+    let start_date = today - ChronoDuration::days(days - 1);
+    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 4]> = BTreeMap::new();
+
+    for d in 0..days {
+        let day = start_date + ChronoDuration::days(d);
+        by_day.insert(
+            day,
+            [
+                TokenTotals::default(),
+                TokenTotals::default(),
+                TokenTotals::default(),
+                TokenTotals::default(),
+            ],
+        );
+    }
+
+    for ev in events {
+        if ev.local_date < start_date || ev.local_date > today {
+            continue;
+        }
+        if let Some(entry) = by_day.get_mut(&ev.local_date) {
+            match ev.source {
+                "antigravity" => entry[0].add(&ev.totals),
+                "gemini" => entry[1].add(&ev.totals),
+                "codex" => entry[2].add(&ev.totals),
+                "claude" => entry[3].add(&ev.totals),
+                _ => {}
+            }
+        }
+    }
+
+    by_day
+        .into_iter()
+        .map(|(d, [agy_tot, gem_tot, codex_tot, claude_tot])| {
+            let mut day_totals = TokenTotals::default();
+            day_totals.add(&agy_tot);
+            day_totals.add(&gem_tot);
+            day_totals.add(&codex_tot);
+            day_totals.add(&claude_tot);
+            HeatmapDayPoint {
+                date: d.format("%Y-%m-%d").to_string(),
+                totals: day_totals,
+                antigravity: agy_tot,
+                gemini: gem_tot,
+                codex: codex_tot,
+                claude: claude_tot,
+            }
+        })
+        .collect()
+}
+
+fn iso_weeks_start_date(today: NaiveDate, weeks: i64) -> NaiveDate {
+    let dow = i64::from(today.weekday().num_days_from_monday());
+    today - ChronoDuration::days((weeks - 1) * 7 + dow)
+}
+
+fn aggregate_top_models(
+    events: &[UsageEvent],
+    start_date: NaiveDate,
+    today: NaiveDate,
+) -> Vec<ModelUsageRow> {
+    let mut by_model: HashMap<(String, String), TokenTotals> = HashMap::new();
+    for ev in events {
+        if ev.local_date < start_date || ev.local_date > today {
+            continue;
+        }
+        by_model
+            .entry((ev.source.to_string(), ev.model.clone()))
+            .or_default()
+            .add(&ev.totals);
+    }
+
+    let mut by_source: HashMap<String, Vec<ModelUsageRow>> = HashMap::new();
+    for ((source, model), totals) in by_model {
+        by_source
+            .entry(source.clone())
+            .or_default()
+            .push(ModelUsageRow {
+                model,
+                source,
+                totals,
+            });
+    }
+
+    let mut models: Vec<ModelUsageRow> = Vec::new();
+    for mut rows in by_source.into_values() {
+        rows.sort_by(|a, b| {
+            b.totals
+                .total_tokens
+                .cmp(&a.totals.total_tokens)
+                .then_with(|| a.model.cmp(&b.model))
+        });
+        rows.truncate(8);
+        models.extend(rows);
+    }
+    models.sort_by(|a, b| {
+        b.totals
+            .total_tokens
+            .cmp(&a.totals.total_tokens)
+            .then_with(|| a.model.cmp(&b.model))
+            .then_with(|| a.source.cmp(&b.source))
+    });
+    models
+}
+
+/// Pure offline scan across all 4 local CLI log sources for up to 53 full weeks (371 days)
+/// to power the Share Console calendar heatmap & Top Models leaderboard — zero network, zero credentials.
+pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
+    let started = std::time::Instant::now();
+    let today = Local::now().date_naive();
+    let cutoff_date = today - ChronoDuration::days(HEATMAP_SCAN_DAYS - 1);
+    let cutoff_sys = SystemTime::now()
+        .checked_sub(Duration::from_secs((HEATMAP_SCAN_DAYS as u64 + 2) * 86_400))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+
+    let mut events: Vec<UsageEvent> = Vec::new();
+
+    if let Some(home) = dirs::home_dir() {
+        let _ = scan_antigravity_sessions(&home, cutoff_date, cutoff_sys, &mut events);
+        let _ = scan_gemini_cli_sessions(&home, cutoff_date, cutoff_sys, &mut events);
+    }
+
+    let (_, codex_records) = crate::codex_quota::scan_local_usage(cutoff_date, cutoff_sys);
+    for rec in codex_records {
+        if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+            continue;
+        }
+        events.push(UsageEvent {
+            local_date: rec.local_date,
+            source: "codex",
+            model: pretty_model_name(&rec.model),
+            totals: TokenTotals {
+                input_tokens: rec.input_tokens,
+                cached_input_tokens: rec.cached_input_tokens,
+                output_tokens: rec.output_tokens,
+                reasoning_tokens: rec.reasoning_tokens,
+                total_tokens: rec.total_tokens,
+                turns: rec.turns,
+            },
+        });
+    }
+
+    let (_, claude_records) = crate::claude_quota::scan_local_usage(cutoff_date, cutoff_sys);
+    for rec in claude_records {
+        if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+            continue;
+        }
+        events.push(UsageEvent {
+            local_date: rec.local_date,
+            source: "claude",
+            model: pretty_model_name(&rec.model),
+            totals: TokenTotals {
+                input_tokens: rec.input_tokens,
+                cached_input_tokens: rec.cached_input_tokens,
+                output_tokens: rec.output_tokens,
+                reasoning_tokens: rec.reasoning_tokens,
+                total_tokens: rec.total_tokens,
+                turns: rec.turns,
+            },
+        });
+    }
+
+    HeatmapUsageReport {
+        schema_version: HEATMAP_SCHEMA_VERSION,
+        today: today.format("%Y-%m-%d").to_string(),
+        days_scanned: HEATMAP_SCAN_DAYS as u32,
+        scanned_at: Utc::now().to_rfc3339(),
+        scan_duration_ms: started.elapsed().as_millis() as u64,
+        daily: aggregate_heatmap_daily(&events, today, HEATMAP_SCAN_DAYS),
+        models_90d: aggregate_top_models(&events, iso_weeks_start_date(today, 13), today),
+        models_6m: aggregate_top_models(&events, iso_weeks_start_date(today, 26), today),
+        models_1y: aggregate_top_models(&events, iso_weeks_start_date(today, 53), today),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -999,5 +1204,77 @@ mod tests {
         for pair in summary.models.windows(2) {
             assert!(pair[0].totals.total_tokens >= pair[1].totals.total_tokens);
         }
+    }
+
+    #[test]
+    fn aggregates_heatmap_daily_with_iso_dates_and_per_source_totals() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let events = vec![
+            UsageEvent {
+                local_date: today - ChronoDuration::days(120),
+                source: "claude",
+                model: "claude-opus-4-6".to_string(),
+                totals: TokenTotals {
+                    input_tokens: 1000,
+                    cached_input_tokens: 9000,
+                    output_tokens: 400,
+                    reasoning_tokens: 100,
+                    total_tokens: 10500,
+                    turns: 5,
+                },
+            },
+            UsageEvent {
+                local_date: today,
+                source: "antigravity",
+                model: "gemini-4-neon".to_string(),
+                totals: TokenTotals {
+                    input_tokens: 500,
+                    cached_input_tokens: 1500,
+                    output_tokens: 200,
+                    reasoning_tokens: 0,
+                    total_tokens: 2200,
+                    turns: 2,
+                },
+            },
+            UsageEvent {
+                local_date: today,
+                source: "codex",
+                model: "gpt-5.4".to_string(),
+                totals: TokenTotals {
+                    input_tokens: 300,
+                    cached_input_tokens: 700,
+                    output_tokens: 100,
+                    reasoning_tokens: 50,
+                    total_tokens: 1150,
+                    turns: 1,
+                },
+            },
+        ];
+
+        let daily = aggregate_heatmap_daily(&events, today, HEATMAP_SCAN_DAYS);
+        assert_eq!(daily.len(), HEATMAP_SCAN_DAYS as usize);
+        assert_eq!(daily.last().unwrap().date, "2026-12-01");
+        assert_eq!(daily.last().unwrap().totals.total_tokens, 3350);
+        assert_eq!(daily.last().unwrap().antigravity.total_tokens, 2200);
+        assert_eq!(daily.last().unwrap().codex.total_tokens, 1150);
+
+        let older = daily
+            .iter()
+            .find(|d| d.date == "2026-08-03")
+            .expect("120 days prior should be present");
+        assert_eq!(older.claude.total_tokens, 10500);
+        assert_eq!(older.claude.cached_input_tokens, 9000);
+        assert_eq!(older.totals.total_tokens, 10500);
+
+        // Verify ISO-week top model aggregation respects window boundaries
+        let m90 = aggregate_top_models(&events, iso_weeks_start_date(today, 13), today);
+        assert_eq!(m90.len(), 2);
+        assert_eq!(m90[0].model, "gemini-4-neon");
+        assert_eq!(m90[1].model, "gpt-5.4");
+
+        let m6m = aggregate_top_models(&events, iso_weeks_start_date(today, 26), today);
+        assert_eq!(m6m.len(), 3);
+        assert_eq!(m6m[0].model, "claude-opus-4-6");
+        assert_eq!(m6m[0].totals.total_tokens, 10500);
     }
 }

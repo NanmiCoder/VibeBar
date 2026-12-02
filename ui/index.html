@@ -118,6 +118,13 @@
               </svg>
               <span id="nav-models-label"></span>
             </button>
+            <button type="button" class="nav-pill" id="nav-share" data-view="share" role="tab" aria-selected="false">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                <path d="M8 2.4v7.1M5.2 5.2L8 2.4l2.8 2.8" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M3.2 9.4v2.5c0 .9.7 1.6 1.6 1.6h6.4c.9 0 1.6-.7 1.6-1.6V9.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span id="nav-share-label"></span>
+            </button>
           </nav>
 
           <div class="top-actions">
@@ -182,6 +189,71 @@
         <div class="models-grid">
           <article class="bento-card pools-card" id="pools-card" data-spotlight="light"></article>
           <article class="bento-card leaderboard-card" id="leaderboard-card" data-spotlight="light"></article>
+        </div>
+      </section>
+
+      <!-- VIEW 2B: SHARE STUDIO CONSOLE -->
+      <section class="view-pane hidden" id="view-share" aria-label="Share Usage Card">
+        <div class="share-rail">
+          <div class="share-controls-left">
+            <div class="share-seg share-seg-scope" id="share-scope-seg" role="radiogroup" aria-label="Share Scope">
+              <span class="seg-thumb" id="share-scope-thumb" aria-hidden="true"></span>
+              <button type="button" class="share-seg-btn active" data-share-scope="all" id="share-scope-all" role="radio" aria-checked="true">
+                <span id="share-scope-all-label"></span>
+              </button>
+              <button type="button" class="share-seg-btn" data-share-scope="antigravity" title="Antigravity" role="radio" aria-checked="false">
+                <img class="share-mini-icon" src="./icons/antigravity-color.svg" width="13" height="13" alt="" />
+                <span>Agy</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-share-scope="codex" title="Codex" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-codex" src="./icons/codex-color.svg" width="13" height="13" alt="" />
+                <span>Codex</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-share-scope="claude" title="Claude Code" role="radio" aria-checked="false">
+                <img class="share-mini-icon" src="./icons/claude-color.svg" width="13" height="13" alt="" />
+                <span>Claude</span>
+              </button>
+            </div>
+
+            <div class="share-seg share-seg-range" id="share-range-seg" role="radiogroup" aria-label="Time Window">
+              <span class="seg-thumb seg-thumb-light" id="share-range-thumb" aria-hidden="true"></span>
+              <button type="button" class="share-seg-btn share-range-btn active" data-share-range="90d" id="share-range-90d" role="radio" aria-checked="true"></button>
+              <button type="button" class="share-seg-btn share-range-btn" data-share-range="6m" id="share-range-6m" role="radio" aria-checked="false"></button>
+              <button type="button" class="share-seg-btn share-range-btn" data-share-range="1y" id="share-range-1y" role="radio" aria-checked="false"></button>
+            </div>
+
+            <div class="share-theme-toggle" id="share-theme-toggle" role="radiogroup" aria-label="Card Theme">
+              <button type="button" class="share-theme-btn active" data-share-theme="obsidian" id="share-theme-obsidian" role="radio" aria-checked="true">
+                <span class="share-theme-dot dot-obsidian" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="share-theme-btn" data-share-theme="alabaster" id="share-theme-alabaster" role="radio" aria-checked="false">
+                <span class="share-theme-dot dot-alabaster" aria-hidden="true"></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="share-actions-right">
+            <button type="button" class="share-copy-btn" id="btn-share-copy">
+              <svg class="share-copy-icon icon-copy" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                <rect x="5.4" y="5.4" width="7.8" height="7.8" rx="1.8" stroke="currentColor" stroke-width="1.45" />
+                <path d="M10.6 5.4V3.9c0-.9-.7-1.6-1.6-1.6H3.9c-.9 0-1.6.7-1.6 1.6V9c0 .9.7 1.6 1.6 1.6h1.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
+              </svg>
+              <svg class="share-copy-icon icon-check hidden" viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                <path d="M3.4 8.4l3 3 6.2-6.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span id="btn-share-copy-label"></span>
+            </button>
+            <button type="button" class="circle-btn share-save-btn" id="btn-share-save" aria-label="Save PNG">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                <path d="M8 2.6v7.4M5.2 7.4L8 10.2l2.8-2.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M3.2 11.4v1.1c0 .7.6 1.3 1.3 1.3h7c.7 0 1.3-.6 1.3-1.3v-1.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="share-stage" id="share-stage">
+          <canvas id="share-canvas" width="1920" height="1200" aria-label="Token Usage Share Card Preview"></canvas>
         </div>
       </section>
 
@@ -370,6 +442,7 @@
       </div>
     </div>
 
+    <script src="./share-card.js"></script>
     <script src="./app.js"></script>
   </body>
 </html>

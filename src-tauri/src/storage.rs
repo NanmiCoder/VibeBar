@@ -10,7 +10,7 @@ use crate::refresh_policy::{
     normalize_random_tier, normalize_refresh_mode, ALLOWED_FIXED_INTERVALS,
     DEFAULT_FIXED_INTERVAL_MINUTES, RANDOM_TIER_BALANCED, REFRESH_MODE_FIXED, REFRESH_MODE_RANDOM,
 };
-use crate::token_usage::LocalTokenUsageReport;
+use crate::token_usage::{HeatmapUsageReport, LocalTokenUsageReport};
 
 pub const PROVIDER_ANTIGRAVITY: &str = "antigravity";
 pub const PROVIDER_CODEX: &str = "codex";
@@ -308,9 +308,11 @@ pub fn load_cached_token_usage_for(provider_filter: Option<&str>) -> Option<Loca
     let raw = fs::read_to_string(&path).ok()?;
     let report = serde_json::from_str::<LocalTokenUsageReport>(&raw).ok()?;
     // Reject cross-midnight stale caches so a previous calendar day is never labeled "Today".
-    let today_str = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
-    let cached_today = report.today.daily.first().map(|d| d.date.as_str());
-    if cached_today != Some(today_str.as_str()) {
+    let today_local = chrono::Local::now().date_naive();
+    let scanned_local = chrono::DateTime::parse_from_rfc3339(&report.scanned_at)
+        .ok()
+        .map(|dt| dt.with_timezone(&chrono::Local).date_naive());
+    if scanned_local != Some(today_local) {
         return None;
     }
     Some(report)
@@ -320,6 +322,26 @@ pub fn save_cached_token_usage_for(provider_filter: &str, report: &LocalTokenUsa
     let path = token_cache_path_for(provider_filter);
     if let Ok(json) = serde_json::to_string(report) {
         let _ = write_atomic_json(&path, &json);
+    }
+}
+
+fn heatmap_cache_path() -> PathBuf {
+    app_data_dir().join("last-heatmap-usage.json")
+}
+
+pub fn load_cached_heatmap_usage() -> Option<HeatmapUsageReport> {
+    let raw = fs::read_to_string(heatmap_cache_path()).ok()?;
+    let report = serde_json::from_str::<HeatmapUsageReport>(&raw).ok()?;
+    let today_str = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
+    if report.today != today_str || report.schema_version < crate::token_usage::HEATMAP_SCHEMA_VERSION {
+        return None;
+    }
+    Some(report)
+}
+
+pub fn save_cached_heatmap_usage(report: &HeatmapUsageReport) {
+    if let Ok(json) = serde_json::to_string(report) {
+        let _ = write_atomic_json(&heatmap_cache_path(), &json);
     }
 }
 
