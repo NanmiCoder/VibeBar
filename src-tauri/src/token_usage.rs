@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const SCAN_DAYS: i64 = 30;
-pub const HEATMAP_SCAN_DAYS: i64 = 371;
-pub const HEATMAP_SCHEMA_VERSION: u32 = 2;
+/// 14 full ISO weeks (98 days) cleanly covers both 30D (5 ISO weeks) and 90D (13 ISO weeks)
+/// in the Share Studio while keeping full-history disk scans fast.
+pub const HEATMAP_SCAN_DAYS: i64 = 98;
+pub const HEATMAP_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TokenTotals {
@@ -50,6 +52,8 @@ pub struct DailyUsagePoint {
     pub codex_tokens: u64,
     pub claude_tokens: u64,
     #[serde(default)]
+    pub grok_tokens: u64,
+    #[serde(default)]
     pub totals: TokenTotals,
     #[serde(default)]
     pub antigravity: TokenTotals,
@@ -59,6 +63,8 @@ pub struct DailyUsagePoint {
     pub codex: TokenTotals,
     #[serde(default)]
     pub claude: TokenTotals,
+    #[serde(default)]
+    pub grok: TokenTotals,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +74,8 @@ pub struct RangeUsageSummary {
     pub gemini: TokenTotals,
     pub codex: TokenTotals,
     pub claude: TokenTotals,
+    #[serde(default)]
+    pub grok: TokenTotals,
     pub models: Vec<ModelUsageRow>,
     pub daily: Vec<DailyUsagePoint>,
 }
@@ -81,6 +89,8 @@ pub struct LocalTokenUsageReport {
     pub gemini_sessions: u64,
     pub codex_sessions: u64,
     pub claude_sessions: u64,
+    #[serde(default)]
+    pub grok_sessions: u64,
     pub today: RangeUsageSummary,
     pub last_7d: RangeUsageSummary,
     pub last_30d: RangeUsageSummary,
@@ -94,6 +104,8 @@ pub struct HeatmapDayPoint {
     pub gemini: TokenTotals,
     pub codex: TokenTotals,
     pub claude: TokenTotals,
+    #[serde(default)]
+    pub grok: TokenTotals,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,11 +118,9 @@ pub struct HeatmapUsageReport {
     pub scan_duration_ms: u64,
     pub daily: Vec<HeatmapDayPoint>,
     #[serde(default)]
+    pub models_30d: Vec<ModelUsageRow>,
+    #[serde(default)]
     pub models_90d: Vec<ModelUsageRow>,
-    #[serde(default)]
-    pub models_6m: Vec<ModelUsageRow>,
-    #[serde(default)]
-    pub models_1y: Vec<ModelUsageRow>,
 }
 
 struct UsageEvent {
@@ -126,10 +136,17 @@ struct AgyGenInfo {
     last_step_index: Option<i64>,
     uncached_input: u64,
     cached_input: u64,
-    output_tokens: u64,
-    text_output: u64,
+    billed_output: u64,
+    text_output: Option<u64>,
     reasoning_output: u64,
     has_usage_metadata: bool,
+}
+
+#[derive(Debug, Clone)]
+struct AgyStepUsage {
+    local_date: NaiveDate,
+    model: Option<String>,
+    totals: TokenTotals,
 }
 
 enum ProtoVal<'a> {
@@ -217,19 +234,125 @@ fn safe_tok(v: Option<u64>) -> Option<u64> {
     v.filter(|&x| x <= 1_000_000_000)
 }
 
+fn resolve_antigravity_model(inner: &[(u64, ProtoVal<'_>)]) -> Option<String> {
+    let base = find_bytes(inner, 19)
+        .map(|b| String::from_utf8_lossy(b).trim().to_string())
+        .filter(|s| !s.is_empty());
+    let tiered = find_bytes(inner, 21)
+        .map(|b| String::from_utf8_lossy(b).trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    // Map known Antigravity orchestrator aliases to concrete model identifiers.
+    let orchestrator_model = match base.as_deref() {
+        Some("gemini-pro-orchestrator") => Some("gemini-4-carbon"),
+        Some("gemini-pro-orchestrator-argon" | "gemini-pro-orchestrator-g1-pro") => {
+            Some("gemini-4-argon")
+        }
+        Some("gemini-pro-orchestrator-neon") => Some("gemini-4-neon"),
+        Some("gemini-flash-worker-agy") => Some("gemini-4-hydrogen"),
+        _ => None,
+    };
+
+    let filtered_tiered = tiered.filter(|m| {
+        let lower = m.to_ascii_lowercase();
+        !(orchestrator_model.is_some()
+            && (lower.contains("orchestrator")
+                || matches!(lower.as_str(), "gemini-flash" | "gemini-flash-worker-agy")))
+    });
+
+    [
+        filtered_tiered,
+        orchestrator_model.map(str::to_string),
+        base,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|m| !m.is_empty() && !m.eq_ignore_ascii_case("unknown"))
+}
+
+/// Parse Antigravity protobuf `StepUsage` (used in both `gen_metadata` f4 and `steps.metadata` f9):
+/// - tag 1: Model Enum ID (NOT tokens — intentionally ignored!)
+/// - tag 2: fresh prompt input tokens
+/// - tag 3: billed total output tokens (fallback when tag 10 is absent)
+/// - tag 4: cache creation (write) tokens (folded into uncached input like Claude)
+/// - tag 5: cache read tokens
+/// - tag 9: thinking / reasoning output tokens
+/// - tag 10: visible response output tokens
+fn parse_antigravity_step_usage(
+    usage_bytes: &[u8],
+) -> Option<(u64, u64, u64, Option<u64>, u64)> {
+    let f = parse_proto_fields(usage_bytes)?;
+    let prompt_input = safe_tok(find_varint(&f, 2));
+    let billed_output = safe_tok(find_varint(&f, 3));
+    let cache_write = safe_tok(find_varint(&f, 4));
+    let cache_read = safe_tok(find_varint(&f, 5));
+    let thinking = safe_tok(find_varint(&f, 9));
+    let response_output = safe_tok(find_varint(&f, 10));
+
+    if prompt_input.is_none()
+        && billed_output.is_none()
+        && cache_write.is_none()
+        && cache_read.is_none()
+        && thinking.is_none()
+        && response_output.is_none()
+    {
+        return None;
+    }
+
+    let uncached_input = prompt_input
+        .unwrap_or(0)
+        .saturating_add(cache_write.unwrap_or(0));
+    let cached_input = cache_read.unwrap_or(0);
+    Some((
+        uncached_input,
+        cached_input,
+        billed_output.unwrap_or(0),
+        response_output,
+        thinking.unwrap_or(0),
+    ))
+}
+
+fn build_antigravity_totals(
+    uncached_input: u64,
+    cached_input: u64,
+    billed_output: u64,
+    text_output: Option<u64>,
+    reasoning_output: u64,
+) -> Option<TokenTotals> {
+    let (output, reasoning) = match text_output {
+        Some(vis) => (vis, reasoning_output),
+        None => {
+            let clamped_reasoning = reasoning_output.min(billed_output);
+            (billed_output.saturating_sub(clamped_reasoning), clamped_reasoning)
+        }
+    };
+    let total = uncached_input
+        .saturating_add(cached_input)
+        .saturating_add(output)
+        .saturating_add(reasoning);
+    if total == 0 {
+        return None;
+    }
+    Some(TokenTotals {
+        input_tokens: uncached_input,
+        cached_input_tokens: cached_input,
+        output_tokens: output,
+        reasoning_tokens: reasoning,
+        total_tokens: total,
+        turns: 1,
+    })
+}
+
 /// Extract native usage metadata from Antigravity SQLite `gen_metadata.data` protobuf blobs.
 fn extract_antigravity_gen_info(buf: &[u8]) -> Option<AgyGenInfo> {
     let root = parse_proto_fields(buf)?;
     let f1 = find_bytes(&root, 1)?;
     let inner = parse_proto_fields(f1)?;
 
-    let mut info = AgyGenInfo::default();
-    if let Some(m_bytes) = find_bytes(&inner, 19) {
-        let m = String::from_utf8_lossy(m_bytes).trim().to_string();
-        if !m.is_empty() {
-            info.model = Some(m);
-        }
-    }
+    let mut info = AgyGenInfo {
+        model: resolve_antigravity_model(&inner),
+        ..Default::default()
+    };
 
     for (num, val) in &inner {
         if *num != 20 {
@@ -250,62 +373,224 @@ fn extract_antigravity_gen_info(buf: &[u8]) -> Option<AgyGenInfo> {
     }
 
     if let Some(f4_bytes) = find_bytes(&inner, 4) {
-        if let Some(f4) = parse_proto_fields(f4_bytes) {
-            let s_tok = safe_tok(find_varint(&f4, 1));
-            let p_tok = safe_tok(find_varint(&f4, 2));
-            let o_tok = safe_tok(find_varint(&f4, 3));
-            let c_tok = safe_tok(find_varint(&f4, 5));
-            let t_tok = safe_tok(find_varint(&f4, 9));
-            let r_tok = safe_tok(find_varint(&f4, 10));
-
-            if s_tok.is_some()
-                || p_tok.is_some()
-                || c_tok.is_some()
-                || o_tok.is_some()
-                || t_tok.is_some()
-                || r_tok.is_some()
-            {
-                info.has_usage_metadata = true;
-                info.uncached_input = s_tok.unwrap_or(0).saturating_add(p_tok.unwrap_or(0));
-                info.cached_input = c_tok.unwrap_or(0);
-                info.output_tokens = o_tok.unwrap_or(0);
-                info.text_output = t_tok.unwrap_or(0);
-                info.reasoning_output = r_tok.unwrap_or(0);
-            }
+        if let Some((uncached_input, cached_input, billed_output, text_output, reasoning_output)) =
+            parse_antigravity_step_usage(f4_bytes)
+        {
+            info.has_usage_metadata = true;
+            info.uncached_input = uncached_input;
+            info.cached_input = cached_input;
+            info.billed_output = billed_output;
+            info.text_output = text_output;
+            info.reasoning_output = reasoning_output;
         }
     }
 
-    if info.has_usage_metadata {
+    if info.has_usage_metadata || info.model.is_some() {
         Some(info)
     } else {
         None
     }
 }
 
-fn read_antigravity_db_steps(db_path: &Path) -> HashMap<i64, AgyGenInfo> {
-    let mut map = HashMap::new();
+fn has_nonempty_wal(path: &Path) -> bool {
+    let wal_nonempty = |p: &Path| {
+        let mut os = p.as_os_str().to_os_string();
+        os.push("-wal");
+        fs::metadata(PathBuf::from(os))
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+    };
+    if wal_nonempty(path) {
+        return true;
+    }
+    path.canonicalize()
+        .ok()
+        .filter(|canonical| canonical != path)
+        .is_some_and(|canonical| wal_nonempty(&canonical))
+}
+
+fn encode_sqlite_file_uri(abs_path: &Path) -> Option<String> {
+    let raw = abs_path.to_str()?;
+    let normalized = raw.replace('\\', "/");
+    let mut uri = String::from("file://");
+    if !normalized.starts_with('/') {
+        uri.push('/');
+    }
+    for byte in normalized.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b'/'
+            | b':' => uri.push(byte as char),
+            _ => uri.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    uri.push_str("?immutable=1");
+    Some(uri)
+}
+
+/// Open an Antigravity conversation SQLite DB read-only.
+/// Falls back to `immutable=1` URI when SQLite returns `SQLITE_CANTOPEN` (14) on checkpointed
+/// WAL databases that lack a `-shm` sibling (refusing `immutable=1` if a non-empty `-wal` exists).
+fn open_antigravity_db(db_path: &Path) -> Option<Connection> {
     if !db_path.is_file() {
-        return map;
+        return None;
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let Ok(conn) = Connection::open_with_flags(db_path, flags) else {
-        return map;
+    match Connection::open_with_flags(db_path, flags) {
+        Ok(conn) => {
+            let _ = conn.busy_timeout(Duration::from_millis(100));
+            match conn.prepare("SELECT 1 FROM sqlite_master LIMIT 1").err() {
+                None => return Some(conn),
+                Some(rusqlite::Error::SqliteFailure(err, _))
+                    if err.code == rusqlite::ErrorCode::CannotOpen => {}
+                Some(_) => return None,
+            }
+        }
+        Err(rusqlite::Error::SqliteFailure(err, _))
+            if err.code == rusqlite::ErrorCode::CannotOpen => {}
+        Err(_) => return None,
+    }
+
+    if has_nonempty_wal(db_path) {
+        return None;
+    }
+    let abs = if db_path.is_absolute() {
+        db_path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(db_path)
     };
-    let _ = conn.busy_timeout(Duration::from_millis(250));
-    let Ok(mut stmt) = conn.prepare("SELECT data FROM gen_metadata ORDER BY idx") else {
-        return map;
+    let uri = encode_sqlite_file_uri(&abs)?;
+    let conn = Connection::open_with_flags(&uri, flags | OpenFlags::SQLITE_OPEN_URI).ok()?;
+    let _ = conn.busy_timeout(Duration::ZERO);
+    conn.prepare("SELECT 1 FROM sqlite_master LIMIT 1").ok()?;
+    Some(conn)
+}
+
+fn parse_proto_timestamp_local_date(ts_bytes: &[u8]) -> Option<NaiveDate> {
+    let fields = parse_proto_fields(ts_bytes)?;
+    let secs = find_varint(&fields, 1)? as i64;
+    if secs <= 0 {
+        return None;
+    }
+    let nanos = find_varint(&fields, 2).unwrap_or(0).min(999_999_999) as u32;
+    DateTime::<Utc>::from_timestamp(secs, nanos).map(|dt| dt.with_timezone(&Local).date_naive())
+}
+
+/// Primary Antigravity extraction path: reads completed planner steps (`step_type=15 AND status=3`)
+/// directly from `steps.metadata`, skipping forked steps (`source_session != session_id`) and
+/// joining `gen_metadata` by generation index for exact model attribution.
+fn read_antigravity_steps_table(
+    conn: &Connection,
+    session_uuid: &str,
+    gen_models: &HashMap<i64, String>,
+) -> Option<Vec<AgyStepUsage>> {
+    let mut stmt = conn
+        .prepare("SELECT metadata FROM steps WHERE step_type=15 AND status=3 ORDER BY idx")
+        .ok()?;
+    let rows = stmt.query_map([], |row| row.get::<_, Option<Vec<u8>>>(0)).ok()?;
+
+    let mut out = Vec::new();
+    let mut saw_any_step_usage = false;
+
+    for blob_opt in rows.flatten() {
+        let Some(blob) = blob_opt else {
+            continue;
+        };
+        let Some(meta) = parse_proto_fields(&blob) else {
+            continue;
+        };
+        let Some(usage_bytes) = find_bytes(&meta, 9) else {
+            continue;
+        };
+        let Some((uncached_input, cached_input, billed_output, text_output, reasoning_output)) =
+            parse_antigravity_step_usage(usage_bytes)
+        else {
+            continue;
+        };
+        saw_any_step_usage = true;
+
+        // Skip forked steps replayed from another session.
+        let mut model: Option<String> = None;
+        if let Some(gen_ref_bytes) = find_bytes(&meta, 20) {
+            if let Some(gen_ref) = parse_proto_fields(gen_ref_bytes) {
+                if let Some(src_bytes) = find_bytes(&gen_ref, 4) {
+                    let src = String::from_utf8_lossy(src_bytes).trim().to_string();
+                    if !src.is_empty() && !src.eq_ignore_ascii_case(session_uuid) {
+                        continue;
+                    }
+                }
+                if let Some(gen_idx) = find_varint(&gen_ref, 3) {
+                    if let Ok(idx_i64) = i64::try_from(gen_idx) {
+                        model = gen_models.get(&idx_i64).cloned();
+                    }
+                }
+            }
+        }
+
+        let Some(created_bytes) = find_bytes(&meta, 1) else {
+            continue;
+        };
+        let Some(local_date) = parse_proto_timestamp_local_date(created_bytes) else {
+            continue;
+        };
+        let Some(totals) = build_antigravity_totals(
+            uncached_input,
+            cached_input,
+            billed_output,
+            text_output,
+            reasoning_output,
+        ) else {
+            continue;
+        };
+
+        out.push(AgyStepUsage {
+            local_date,
+            model,
+            totals,
+        });
+    }
+
+    if saw_any_step_usage {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn read_antigravity_gen_metadata(
+    conn: &Connection,
+) -> (HashMap<i64, String>, HashMap<i64, AgyGenInfo>) {
+    let mut gen_models = HashMap::new();
+    let mut step_map = HashMap::new();
+
+    let Ok(mut stmt) = conn.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx") else {
+        return (gen_models, step_map);
     };
-    let Ok(rows) = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0)) else {
-        return map;
+    let Ok(rows) = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)))
+    else {
+        return (gen_models, step_map);
     };
-    for blob in rows.flatten() {
+
+    for (idx, blob) in rows.flatten() {
         if let Some(info) = extract_antigravity_gen_info(&blob) {
-            if let Some(last_step) = info.last_step_index {
-                map.insert(last_step + 1, info);
+            if let Some(ref m) = info.model {
+                gen_models.insert(idx, m.clone());
+            }
+            if info.has_usage_metadata {
+                if let Some(last_step) = info.last_step_index {
+                    step_map.insert(last_step + 1, info);
+                }
             }
         }
     }
-    map
+
+    (gen_models, step_map)
 }
 
 fn pretty_model_name(raw: &str) -> String {
@@ -334,45 +619,157 @@ fn file_recently_modified(path: &Path, cutoff: SystemTime) -> bool {
         .unwrap_or(false)
 }
 
-fn collect_antigravity_brain_dirs(home: &Path) -> Vec<(PathBuf, PathBuf)> {
-    let mut roots: Vec<(PathBuf, PathBuf)> = Vec::new();
+fn any_recently_modified(paths: &[PathBuf], cutoff: SystemTime) -> bool {
+    paths.iter().any(|p| file_recently_modified(p, cutoff))
+}
+
+fn collect_antigravity_roots(home: &Path) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
     let gemini = home.join(".gemini");
     for sub in [
         "antigravity",
         "antigravity-cli",
         "antigravity-ide",
         "antigravity-insiders",
+        "antigravity-acp",
     ] {
         let base = gemini.join(sub);
-        let brain = base.join("brain");
-        if brain.is_dir() {
-            roots.push((base, brain));
+        if base.join("conversations").is_dir() || base.join("brain").is_dir() {
+            roots.push(base);
         }
     }
 
-    // Also include T3 Code Antigravity ACP profiles if present
-    let t3_parent = home
-        .join(".t3")
-        .join("userdata")
-        .join("providers")
-        .join("antigravity");
-    if let Ok(entries) = fs::read_dir(&t3_parent) {
-        for entry in entries.flatten() {
-            let base = entry.path().join("antigravity-acp");
-            let brain = base.join("brain");
-            if brain.is_dir() {
-                roots.push((base, brain));
+    // Also include T3 Code Antigravity ACP profiles (userdata & dev) if present
+    for t3_tier in ["userdata", "dev"] {
+        let t3_parent = home
+            .join(".t3")
+            .join(t3_tier)
+            .join("providers")
+            .join("antigravity");
+        if let Ok(entries) = fs::read_dir(&t3_parent) {
+            for entry in entries.flatten() {
+                let base = entry.path().join("antigravity-acp");
+                if base.join("conversations").is_dir() || base.join("brain").is_dir() {
+                    roots.push(base);
+                }
             }
         }
     }
 
     // Deduplicate by canonical path
     let mut seen = HashSet::new();
-    roots.retain(|(_, brain)| {
-        let key = fs::canonicalize(brain).unwrap_or_else(|_| brain.clone());
+    roots.retain(|base| {
+        let key = fs::canonicalize(base).unwrap_or_else(|_| base.clone());
         seen.insert(key)
     });
     roots
+}
+
+fn scan_single_antigravity_session(
+    uuid: &str,
+    db_path: &Path,
+    transcript_full: &Path,
+    transcript_compact: &Path,
+    cutoff_date: NaiveDate,
+) -> Vec<UsageEvent> {
+    let mut out = Vec::new();
+    let Some(conn) = open_antigravity_db(db_path) else {
+        return out;
+    };
+    let (gen_models, step_map) = read_antigravity_gen_metadata(&conn);
+
+    let mut current_model = String::from("antigravity");
+
+    // Preferred path: completed steps from SQLite `steps` table (fork-safe, per-step
+    // exact counters, works even when transcripts were not exported).
+    if let Some(steps) = read_antigravity_steps_table(&conn, uuid, &gen_models) {
+        for step in steps {
+            if let Some(ref m) = step.model {
+                current_model = pretty_model_name(m);
+            }
+            if step.local_date < cutoff_date {
+                continue;
+            }
+            out.push(UsageEvent {
+                local_date: step.local_date,
+                source: "antigravity",
+                model: current_model.clone(),
+                totals: step.totals,
+            });
+        }
+    } else if !step_map.is_empty() {
+        // Legacy fallback: join transcript_full.jsonl (preferred) or transcript.jsonl
+        // with `gen_metadata`, keeping the latest completed entry per `step_index`.
+        let transcript_path = if transcript_full.is_file() {
+            transcript_full
+        } else if transcript_compact.is_file() {
+            transcript_compact
+        } else {
+            return out;
+        };
+        let Ok(raw) = fs::read_to_string(transcript_path) else {
+            return out;
+        };
+
+        let mut latest_by_step: BTreeMap<i64, NaiveDate> = BTreeMap::new();
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || !trimmed.contains("PLANNER_RESPONSE") {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            if v.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE") {
+                continue;
+            }
+            if let Some(status) = v.get("status").and_then(Value::as_str) {
+                if status != "DONE" {
+                    continue;
+                }
+            }
+            let Some(step_idx) = v.get("step_index").and_then(Value::as_i64) else {
+                continue;
+            };
+            let Some(ts) = v.get("created_at").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(local_date) = parse_rfc3339_local_date(ts) else {
+                continue;
+            };
+            latest_by_step.insert(step_idx, local_date);
+        }
+
+        for (step_idx, local_date) in latest_by_step {
+            let Some(turn) = step_map.get(&step_idx) else {
+                continue;
+            };
+            if let Some(ref m) = turn.model {
+                current_model = pretty_model_name(m);
+            }
+            if local_date < cutoff_date {
+                continue;
+            }
+            let Some(totals) = build_antigravity_totals(
+                turn.uncached_input,
+                turn.cached_input,
+                turn.billed_output,
+                turn.text_output,
+                turn.reasoning_output,
+            ) else {
+                continue;
+            };
+
+            out.push(UsageEvent {
+                local_date,
+                source: "antigravity",
+                model: current_model.clone(),
+                totals,
+            });
+        }
+    }
+
+    out
 }
 
 fn scan_antigravity_sessions(
@@ -381,101 +778,131 @@ fn scan_antigravity_sessions(
     cutoff_sys: SystemTime,
     events: &mut Vec<UsageEvent>,
 ) -> u64 {
+    let mut seen_sessions: HashSet<String> = HashSet::new();
+    let mut worklist: Vec<(String, PathBuf, PathBuf, PathBuf)> = Vec::new();
+
+    for base_dir in collect_antigravity_roots(home) {
+        let conv_dir = base_dir.join("conversations");
+        let brain_dir = base_dir.join("brain");
+
+        // Collect all session UUIDs present in conversations/*.db or brain/<uuid>.
+        let mut uuids: Vec<String> = Vec::new();
+        let mut local_seen: HashSet<String> = HashSet::new();
+
+        if let Ok(entries) = fs::read_dir(&conv_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_db = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("db"));
+                if is_db && path.is_file() {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        let key = stem.to_ascii_lowercase();
+                        if local_seen.insert(key) {
+                            uuids.push(stem.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(entries) = fs::read_dir(&brain_dir) {
+            for entry in entries.flatten() {
+                if let Ok(ft) = entry.file_type() {
+                    if ft.is_dir() {
+                        if let Some(name) = entry.file_name().to_str() {
+                            let key = name.to_ascii_lowercase();
+                            if local_seen.insert(key) {
+                                uuids.push(name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for uuid in uuids {
+            let db_path = conv_dir.join(format!("{uuid}.db"));
+            let mut wal_os = db_path.as_os_str().to_os_string();
+            wal_os.push("-wal");
+            let wal_path = PathBuf::from(wal_os);
+            let logs_dir = brain_dir.join(&uuid).join(".system_generated").join("logs");
+            let transcript_full = logs_dir.join("transcript_full.jsonl");
+            let transcript_compact = logs_dir.join("transcript.jsonl");
+
+            if !any_recently_modified(
+                &[
+                    db_path.clone(),
+                    wal_path,
+                    transcript_full.clone(),
+                    transcript_compact.clone(),
+                ],
+                cutoff_sys,
+            ) {
+                continue;
+            }
+
+            let uuid_key = uuid.to_ascii_lowercase();
+            if !seen_sessions.insert(uuid_key) {
+                continue;
+            }
+
+            worklist.push((uuid, db_path, transcript_full, transcript_compact));
+        }
+    }
+
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 6)
+        .min(worklist.len().max(1));
+
     let mut sessions_counted: u64 = 0;
 
-    for (base_dir, brain_dir) in collect_antigravity_brain_dirs(home) {
-        let Ok(entries) = fs::read_dir(&brain_dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let uuid = entry.file_name();
-            let transcript = entry
-                .path()
-                .join(".system_generated")
-                .join("logs")
-                .join("transcript.jsonl");
-            if !transcript.is_file() || !file_recently_modified(&transcript, cutoff_sys) {
-                continue;
-            }
-
-            let db_path = base_dir
-                .join("conversations")
-                .join(format!("{}.db", uuid.to_string_lossy()));
-            let step_map = read_antigravity_db_steps(&db_path);
-            if step_map.is_empty() {
-                continue;
-            }
-
-            let Ok(raw) = fs::read_to_string(&transcript) else {
-                continue;
-            };
-            let mut session_has_event = false;
-            let mut current_model = String::from("antigravity");
-
-            for line in raw.lines() {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
-                    continue;
-                };
-                if v.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE") {
-                    continue;
-                }
-                let Some(step_idx) = v.get("step_index").and_then(Value::as_i64) else {
-                    continue;
-                };
-                let Some(turn) = step_map.get(&step_idx) else {
-                    continue;
-                };
-                if let Some(ref m) = turn.model {
-                    current_model = pretty_model_name(m);
-                }
-                let Some(ts) = v.get("created_at").and_then(Value::as_str) else {
-                    continue;
-                };
-                let Some(local_date) = parse_rfc3339_local_date(ts) else {
-                    continue;
-                };
-                if local_date < cutoff_date {
-                    continue;
-                }
-
-                let reasoning = turn.reasoning_output;
-                let output = if turn.text_output > 0 {
-                    turn.text_output
-                } else {
-                    turn.output_tokens.saturating_sub(reasoning)
-                };
-                let total = turn
-                    .uncached_input
-                    .saturating_add(turn.cached_input)
-                    .saturating_add(output)
-                    .saturating_add(reasoning);
-                if total == 0 {
-                    continue;
-                }
-
-                session_has_event = true;
-                events.push(UsageEvent {
-                    local_date,
-                    source: "antigravity",
-                    model: current_model.clone(),
-                    totals: TokenTotals {
-                        input_tokens: turn.uncached_input,
-                        cached_input_tokens: turn.cached_input,
-                        output_tokens: output,
-                        reasoning_tokens: reasoning,
-                        total_tokens: total,
-                        turns: 1,
-                    },
-                });
-            }
-
-            if session_has_event {
+    if worker_count <= 1 || worklist.len() < 8 {
+        for (uuid, db_path, t_full, t_compact) in &worklist {
+            let evs =
+                scan_single_antigravity_session(uuid, db_path, t_full, t_compact, cutoff_date);
+            if !evs.is_empty() {
                 sessions_counted += 1;
+                events.extend(evs);
             }
+        }
+    } else {
+        let chunk_size = worklist.len().div_ceil(worker_count);
+        let parts: Vec<(u64, Vec<UsageEvent>)> = std::thread::scope(|s| {
+            let handles: Vec<_> = worklist
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        let mut local_sessions = 0u64;
+                        let mut local_events = Vec::new();
+                        for (uuid, db_path, t_full, t_compact) in chunk {
+                            let evs = scan_single_antigravity_session(
+                                uuid,
+                                db_path,
+                                t_full,
+                                t_compact,
+                                cutoff_date,
+                            );
+                            if !evs.is_empty() {
+                                local_sessions += 1;
+                                local_events.extend(evs);
+                            }
+                        }
+                        (local_sessions, local_events)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().ok())
+                .collect()
+        });
+        for (s_cnt, evs) in parts {
+            sessions_counted += s_cnt;
+            events.extend(evs);
         }
     }
 
@@ -484,6 +911,99 @@ fn scan_antigravity_sessions(
 
 fn val_u64(obj: &Value, key: &str) -> u64 {
     obj.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+fn is_gemini_session_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if !name.starts_with("session-") {
+        return false;
+    }
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("jsonl") => true,
+        Some(ext) if ext.eq_ignore_ascii_case("json") => !path.with_extension("jsonl").exists(),
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct GeminiMessageLog {
+    messages: Vec<Value>,
+    index: HashMap<String, usize>,
+}
+
+impl GeminiMessageLog {
+    fn upsert(&mut self, msg: Value) {
+        let Some(id) = msg.get("id").and_then(Value::as_str).map(str::to_string) else {
+            return;
+        };
+        match self.index.get(&id) {
+            Some(&i) => self.messages[i] = msg,
+            None => {
+                self.index.insert(id, self.messages.len());
+                self.messages.push(msg);
+            }
+        }
+    }
+
+    fn rewind_to(&mut self, id: &str) {
+        let len = self.index.get(id).copied().unwrap_or(0);
+        self.messages.truncate(len);
+        self.index.retain(|_, i| *i < len);
+    }
+
+    fn reset(&mut self, list: Vec<Value>) {
+        self.messages.clear();
+        self.index.clear();
+        for msg in list {
+            self.upsert(msg);
+        }
+    }
+}
+
+/// Parse either a legacy Gemini CLI `session-*.json` document or a modern `session-*.jsonl`
+/// append-only log (supporting `$set`, `$rewindTo`, and per-`id` message upserts).
+fn parse_gemini_session_document(data: &str) -> Option<Value> {
+    if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(data) {
+        map.entry("messages")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        return Some(Value::Object(map));
+    }
+
+    let mut metadata = serde_json::Map::new();
+    let mut log = GeminiMessageLog::default();
+    let mut seen_record = false;
+
+    for line in data.lines() {
+        let Ok(Value::Object(mut record)) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        seen_record = true;
+        if let Some(id) = record.get("$rewindTo").and_then(Value::as_str) {
+            log.rewind_to(id);
+        } else if record.get("id").is_some_and(Value::is_string) {
+            log.upsert(Value::Object(record));
+        } else if let Some(Value::Object(mut set)) = record.remove("$set") {
+            if let Some(Value::Array(list)) = set.remove("messages") {
+                log.reset(list);
+            }
+            metadata.extend(set);
+        } else if record.get("sessionId").is_some_and(Value::is_string) {
+            if let Some(Value::Array(list)) = record.remove("messages") {
+                for msg in list {
+                    log.upsert(msg);
+                }
+            }
+            metadata.extend(record);
+        }
+    }
+
+    if !seen_record {
+        return None;
+    }
+    metadata.insert("messages".to_string(), Value::Array(log.messages));
+    Some(Value::Object(metadata))
 }
 
 fn scan_gemini_cli_sessions(
@@ -498,6 +1018,7 @@ fn scan_gemini_cli_sessions(
     };
 
     let mut sessions_counted: u64 = 0;
+    let mut seen_msg_keys: HashSet<(String, String)> = HashSet::new();
 
     for proj in projects.flatten() {
         let chats_dir = proj.path().join("chats");
@@ -506,21 +1027,25 @@ fn scan_gemini_cli_sessions(
         };
         for file in files.flatten() {
             let path = file.path();
-            let name = file.file_name();
-            let name_str = name.to_string_lossy();
-            if !name_str.starts_with("session-") || !name_str.ends_with(".json") {
-                continue;
-            }
-            if !path.is_file() || !file_recently_modified(&path, cutoff_sys) {
+            if !path.is_file()
+                || !is_gemini_session_file(&path)
+                || !file_recently_modified(&path, cutoff_sys)
+            {
                 continue;
             }
 
             let Ok(raw) = fs::read_to_string(&path) else {
                 continue;
             };
-            let Ok(root) = serde_json::from_str::<Value>(&raw) else {
+            let Some(root) = parse_gemini_session_document(&raw) else {
                 continue;
             };
+            let session_id = root
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
             let Some(messages) = root.get("messages").and_then(Value::as_array) else {
                 continue;
             };
@@ -529,6 +1054,11 @@ fn scan_gemini_cli_sessions(
             let mut last_model = String::from("gemini");
 
             for msg in messages {
+                if let Some(msg_type) = msg.get("type").and_then(Value::as_str) {
+                    if msg_type != "gemini" {
+                        continue;
+                    }
+                }
                 if let Some(m) = msg.get("model").and_then(Value::as_str) {
                     if !m.trim().is_empty() {
                         last_model = pretty_model_name(m);
@@ -537,6 +1067,18 @@ fn scan_gemini_cli_sessions(
                 let Some(tok) = msg.get("tokens").filter(|v| v.is_object()) else {
                     continue;
                 };
+                if let Some(msg_id) = msg
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if !session_id.is_empty()
+                        && !seen_msg_keys.insert((session_id.clone(), msg_id.to_string()))
+                    {
+                        continue;
+                    }
+                }
                 let Some(ts) = msg.get("timestamp").and_then(Value::as_str) else {
                     continue;
                 };
@@ -547,18 +1089,22 @@ fn scan_gemini_cli_sessions(
                     continue;
                 }
 
-                let cached = val_u64(tok, "cached");
                 let raw_input = val_u64(tok, "input");
                 // Gemini CLI reports total prompt input in `input` including `cached`
+                let cached = val_u64(tok, "cached").min(raw_input);
                 let uncached_input = raw_input.saturating_sub(cached);
-                let output = val_u64(tok, "output").saturating_add(val_u64(tok, "tool"));
+                // `tok.tool` is input-side tool-use prompt overhead, not generated output.
+                let output = val_u64(tok, "output");
                 let reasoning = val_u64(tok, "thoughts");
-                let total = val_u64(tok, "total").max(
-                    uncached_input
-                        .saturating_add(cached)
-                        .saturating_add(output)
-                        .saturating_add(reasoning),
-                );
+                let computed_total = uncached_input
+                    .saturating_add(cached)
+                    .saturating_add(output)
+                    .saturating_add(reasoning);
+                let total = if computed_total > 0 {
+                    computed_total
+                } else {
+                    val_u64(tok, "total")
+                };
                 if total == 0 {
                     continue;
                 }
@@ -595,14 +1141,16 @@ fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64) -> RangeU
     let mut gemini = TokenTotals::default();
     let mut codex = TokenTotals::default();
     let mut claude = TokenTotals::default();
+    let mut grok = TokenTotals::default();
     let mut by_model: HashMap<(String, String), TokenTotals> = HashMap::new();
-    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 4]> = BTreeMap::new();
+    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 5]> = BTreeMap::new();
 
     for d in 0..days {
         let day = start_date + ChronoDuration::days(d);
         by_day.insert(
             day,
             [
+                TokenTotals::default(),
                 TokenTotals::default(),
                 TokenTotals::default(),
                 TokenTotals::default(),
@@ -621,6 +1169,7 @@ fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64) -> RangeU
             "gemini" => gemini.add(&ev.totals),
             "codex" => codex.add(&ev.totals),
             "claude" => claude.add(&ev.totals),
+            "grok" => grok.add(&ev.totals),
             _ => {}
         }
         by_model
@@ -634,6 +1183,7 @@ fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64) -> RangeU
                 "gemini" => entry[1].add(&ev.totals),
                 "codex" => entry[2].add(&ev.totals),
                 "claude" => entry[3].add(&ev.totals),
+                "grok" => entry[4].add(&ev.totals),
                 _ => {}
             }
         }
@@ -672,24 +1222,27 @@ fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64) -> RangeU
 
     let daily = by_day
         .into_iter()
-        .map(|(d, [agy_tot, gem_tot, codex_tot, claude_tot])| {
+        .map(|(d, [agy_tot, gem_tot, codex_tot, claude_tot, grok_tot])| {
             let mut day_totals = TokenTotals::default();
             day_totals.add(&agy_tot);
             day_totals.add(&gem_tot);
             day_totals.add(&codex_tot);
             day_totals.add(&claude_tot);
+            day_totals.add(&grok_tot);
             DailyUsagePoint {
-                date: d.format("%m-%d").to_string(),
+                date: d.format("%Y-%m-%d").to_string(),
                 total_tokens: day_totals.total_tokens,
                 antigravity_tokens: agy_tot.total_tokens,
                 gemini_tokens: gem_tot.total_tokens,
                 codex_tokens: codex_tot.total_tokens,
                 claude_tokens: claude_tot.total_tokens,
+                grok_tokens: grok_tot.total_tokens,
                 totals: day_totals,
                 antigravity: agy_tot,
                 gemini: gem_tot,
                 codex: codex_tot,
                 claude: claude_tot,
+                grok: grok_tot,
             }
         })
         .collect();
@@ -700,6 +1253,7 @@ fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64) -> RangeU
         gemini,
         codex,
         claude,
+        grok,
         models,
         daily,
     }
@@ -713,11 +1267,12 @@ fn normalize_provider_filter(provider_filter: Option<&str>) -> &'static str {
         Some("antigravity") => "antigravity",
         Some("codex") => "codex",
         Some("claude") => "claude",
+        Some("grok") => "grok",
         _ => "all",
     }
 }
 
-/// Pure offline scan of local CLI logs (Antigravity, Gemini, Codex, Claude Code) —
+/// Pure offline scan of local CLI logs (Antigravity, Gemini, Codex, Claude Code, Grok) —
 /// zero network, zero credentials.
 pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUsageReport {
     let started = std::time::Instant::now();
@@ -733,59 +1288,110 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
     let mut gem_sessions = 0;
     let mut codex_sessions = 0;
     let mut claude_sessions = 0;
+    let mut grok_sessions = 0;
 
-    if filter == "all" || filter == "antigravity" {
-        if let Some(home) = dirs::home_dir() {
-            agy_sessions = scan_antigravity_sessions(&home, cutoff_date, cutoff_sys, &mut events);
-            gem_sessions = scan_gemini_cli_sessions(&home, cutoff_date, cutoff_sys, &mut events);
-        }
-    }
+    let want_agy = filter == "all" || filter == "antigravity";
+    let want_codex = filter == "all" || filter == "codex";
+    let want_claude = filter == "all" || filter == "claude";
+    let want_grok = filter == "all" || filter == "grok";
 
-    if filter == "all" || filter == "codex" {
-        let (sessions, records) = crate::codex_quota::scan_local_usage(cutoff_date, cutoff_sys);
-        codex_sessions = sessions;
-        for rec in records {
-            if rec.local_date < cutoff_date || rec.total_tokens == 0 {
-                continue;
+    std::thread::scope(|s| {
+        let agy_handle = want_agy.then(|| {
+            s.spawn(move || {
+                let mut evs = Vec::new();
+                let mut agy_s = 0;
+                let mut gem_s = 0;
+                if let Some(home) = dirs::home_dir() {
+                    agy_s = scan_antigravity_sessions(&home, cutoff_date, cutoff_sys, &mut evs);
+                    gem_s = scan_gemini_cli_sessions(&home, cutoff_date, cutoff_sys, &mut evs);
+                }
+                (agy_s, gem_s, evs)
+            })
+        });
+        let codex_handle = want_codex
+            .then(|| s.spawn(move || crate::codex_quota::scan_local_usage(cutoff_date, cutoff_sys)));
+        let claude_handle = want_claude
+            .then(|| s.spawn(move || crate::claude_quota::scan_local_usage(cutoff_date, cutoff_sys)));
+        let grok_handle = want_grok
+            .then(|| s.spawn(move || crate::grok_quota::scan_local_usage(cutoff_date, cutoff_sys)));
+
+        if let Some(h) = agy_handle {
+            if let Ok((a, g, evs)) = h.join() {
+                agy_sessions = a;
+                gem_sessions = g;
+                events.extend(evs);
             }
-            events.push(UsageEvent {
-                local_date: rec.local_date,
-                source: "codex",
-                model: pretty_model_name(&rec.model),
-                totals: TokenTotals {
-                    input_tokens: rec.input_tokens,
-                    cached_input_tokens: rec.cached_input_tokens,
-                    output_tokens: rec.output_tokens,
-                    reasoning_tokens: rec.reasoning_tokens,
-                    total_tokens: rec.total_tokens,
-                    turns: rec.turns,
-                },
-            });
         }
-    }
-
-    if filter == "all" || filter == "claude" {
-        let (sessions, records) = crate::claude_quota::scan_local_usage(cutoff_date, cutoff_sys);
-        claude_sessions = sessions;
-        for rec in records {
-            if rec.local_date < cutoff_date || rec.total_tokens == 0 {
-                continue;
+        if let Some(h) = codex_handle {
+            if let Ok((sessions, records)) = h.join() {
+                codex_sessions = sessions;
+                for rec in records {
+                    if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                        continue;
+                    }
+                    events.push(UsageEvent {
+                        local_date: rec.local_date,
+                        source: "codex",
+                        model: pretty_model_name(&rec.model),
+                        totals: TokenTotals {
+                            input_tokens: rec.input_tokens,
+                            cached_input_tokens: rec.cached_input_tokens,
+                            output_tokens: rec.output_tokens,
+                            reasoning_tokens: rec.reasoning_tokens,
+                            total_tokens: rec.total_tokens,
+                            turns: rec.turns,
+                        },
+                    });
+                }
             }
-            events.push(UsageEvent {
-                local_date: rec.local_date,
-                source: "claude",
-                model: pretty_model_name(&rec.model),
-                totals: TokenTotals {
-                    input_tokens: rec.input_tokens,
-                    cached_input_tokens: rec.cached_input_tokens,
-                    output_tokens: rec.output_tokens,
-                    reasoning_tokens: rec.reasoning_tokens,
-                    total_tokens: rec.total_tokens,
-                    turns: rec.turns,
-                },
-            });
         }
-    }
+        if let Some(h) = claude_handle {
+            if let Ok((sessions, records)) = h.join() {
+                claude_sessions = sessions;
+                for rec in records {
+                    if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                        continue;
+                    }
+                    events.push(UsageEvent {
+                        local_date: rec.local_date,
+                        source: "claude",
+                        model: pretty_model_name(&rec.model),
+                        totals: TokenTotals {
+                            input_tokens: rec.input_tokens,
+                            cached_input_tokens: rec.cached_input_tokens,
+                            output_tokens: rec.output_tokens,
+                            reasoning_tokens: rec.reasoning_tokens,
+                            total_tokens: rec.total_tokens,
+                            turns: rec.turns,
+                        },
+                    });
+                }
+            }
+        }
+        if let Some(h) = grok_handle {
+            if let Ok((sessions, records)) = h.join() {
+                grok_sessions = sessions;
+                for rec in records {
+                    if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                        continue;
+                    }
+                    events.push(UsageEvent {
+                        local_date: rec.local_date,
+                        source: "grok",
+                        model: pretty_model_name(&rec.model),
+                        totals: TokenTotals {
+                            input_tokens: rec.input_tokens,
+                            cached_input_tokens: rec.cached_input_tokens,
+                            output_tokens: rec.output_tokens,
+                            reasoning_tokens: rec.reasoning_tokens,
+                            total_tokens: rec.total_tokens,
+                            turns: rec.turns,
+                        },
+                    });
+                }
+            }
+        }
+    });
 
     LocalTokenUsageReport {
         provider_filter: filter.to_string(),
@@ -795,6 +1401,7 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
         gemini_sessions: gem_sessions,
         codex_sessions,
         claude_sessions,
+        grok_sessions,
         today: aggregate_range(&events, today, 1),
         last_7d: aggregate_range(&events, today, 7),
         last_30d: aggregate_range(&events, today, SCAN_DAYS),
@@ -809,13 +1416,14 @@ pub fn scan_local_token_usage() -> LocalTokenUsageReport {
 
 fn aggregate_heatmap_daily(events: &[UsageEvent], today: NaiveDate, days: i64) -> Vec<HeatmapDayPoint> {
     let start_date = today - ChronoDuration::days(days - 1);
-    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 4]> = BTreeMap::new();
+    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 5]> = BTreeMap::new();
 
     for d in 0..days {
         let day = start_date + ChronoDuration::days(d);
         by_day.insert(
             day,
             [
+                TokenTotals::default(),
                 TokenTotals::default(),
                 TokenTotals::default(),
                 TokenTotals::default(),
@@ -834,6 +1442,7 @@ fn aggregate_heatmap_daily(events: &[UsageEvent], today: NaiveDate, days: i64) -
                 "gemini" => entry[1].add(&ev.totals),
                 "codex" => entry[2].add(&ev.totals),
                 "claude" => entry[3].add(&ev.totals),
+                "grok" => entry[4].add(&ev.totals),
                 _ => {}
             }
         }
@@ -841,12 +1450,13 @@ fn aggregate_heatmap_daily(events: &[UsageEvent], today: NaiveDate, days: i64) -
 
     by_day
         .into_iter()
-        .map(|(d, [agy_tot, gem_tot, codex_tot, claude_tot])| {
+        .map(|(d, [agy_tot, gem_tot, codex_tot, claude_tot, grok_tot])| {
             let mut day_totals = TokenTotals::default();
             day_totals.add(&agy_tot);
             day_totals.add(&gem_tot);
             day_totals.add(&codex_tot);
             day_totals.add(&claude_tot);
+            day_totals.add(&grok_tot);
             HeatmapDayPoint {
                 date: d.format("%Y-%m-%d").to_string(),
                 totals: day_totals,
@@ -854,6 +1464,7 @@ fn aggregate_heatmap_daily(events: &[UsageEvent], today: NaiveDate, days: i64) -
                 gemini: gem_tot,
                 codex: codex_tot,
                 claude: claude_tot,
+                grok: grok_tot,
             }
         })
         .collect()
@@ -913,8 +1524,9 @@ fn aggregate_top_models(
     models
 }
 
-/// Pure offline scan across all 4 local CLI log sources for up to 53 full weeks (371 days)
-/// to power the Share Console calendar heatmap & Top Models leaderboard — zero network, zero credentials.
+/// Pure offline scan across all 4 local CLI log sources for 14 full ISO weeks (98 days)
+/// to power the Share Studio 30D & 90D calendar heatmap and Top Models leaderboard —
+/// zero network, zero credentials.
 pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
     let started = std::time::Instant::now();
     let today = Local::now().date_naive();
@@ -925,50 +1537,86 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
 
     let mut events: Vec<UsageEvent> = Vec::new();
 
-    if let Some(home) = dirs::home_dir() {
-        let _ = scan_antigravity_sessions(&home, cutoff_date, cutoff_sys, &mut events);
-        let _ = scan_gemini_cli_sessions(&home, cutoff_date, cutoff_sys, &mut events);
-    }
-
-    let (_, codex_records) = crate::codex_quota::scan_local_usage(cutoff_date, cutoff_sys);
-    for rec in codex_records {
-        if rec.local_date < cutoff_date || rec.total_tokens == 0 {
-            continue;
-        }
-        events.push(UsageEvent {
-            local_date: rec.local_date,
-            source: "codex",
-            model: pretty_model_name(&rec.model),
-            totals: TokenTotals {
-                input_tokens: rec.input_tokens,
-                cached_input_tokens: rec.cached_input_tokens,
-                output_tokens: rec.output_tokens,
-                reasoning_tokens: rec.reasoning_tokens,
-                total_tokens: rec.total_tokens,
-                turns: rec.turns,
-            },
+    std::thread::scope(|s| {
+        let agy_handle = s.spawn(move || {
+            let mut evs = Vec::new();
+            if let Some(home) = dirs::home_dir() {
+                let _ = scan_antigravity_sessions(&home, cutoff_date, cutoff_sys, &mut evs);
+                let _ = scan_gemini_cli_sessions(&home, cutoff_date, cutoff_sys, &mut evs);
+            }
+            evs
         });
-    }
+        let codex_handle =
+            s.spawn(move || crate::codex_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let claude_handle =
+            s.spawn(move || crate::claude_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let grok_handle =
+            s.spawn(move || crate::grok_quota::scan_local_usage(cutoff_date, cutoff_sys));
 
-    let (_, claude_records) = crate::claude_quota::scan_local_usage(cutoff_date, cutoff_sys);
-    for rec in claude_records {
-        if rec.local_date < cutoff_date || rec.total_tokens == 0 {
-            continue;
+        if let Ok(evs) = agy_handle.join() {
+            events.extend(evs);
         }
-        events.push(UsageEvent {
-            local_date: rec.local_date,
-            source: "claude",
-            model: pretty_model_name(&rec.model),
-            totals: TokenTotals {
-                input_tokens: rec.input_tokens,
-                cached_input_tokens: rec.cached_input_tokens,
-                output_tokens: rec.output_tokens,
-                reasoning_tokens: rec.reasoning_tokens,
-                total_tokens: rec.total_tokens,
-                turns: rec.turns,
-            },
-        });
-    }
+        if let Ok((_, codex_records)) = codex_handle.join() {
+            for rec in codex_records {
+                if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                    continue;
+                }
+                events.push(UsageEvent {
+                    local_date: rec.local_date,
+                    source: "codex",
+                    model: pretty_model_name(&rec.model),
+                    totals: TokenTotals {
+                        input_tokens: rec.input_tokens,
+                        cached_input_tokens: rec.cached_input_tokens,
+                        output_tokens: rec.output_tokens,
+                        reasoning_tokens: rec.reasoning_tokens,
+                        total_tokens: rec.total_tokens,
+                        turns: rec.turns,
+                    },
+                });
+            }
+        }
+        if let Ok((_, claude_records)) = claude_handle.join() {
+            for rec in claude_records {
+                if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                    continue;
+                }
+                events.push(UsageEvent {
+                    local_date: rec.local_date,
+                    source: "claude",
+                    model: pretty_model_name(&rec.model),
+                    totals: TokenTotals {
+                        input_tokens: rec.input_tokens,
+                        cached_input_tokens: rec.cached_input_tokens,
+                        output_tokens: rec.output_tokens,
+                        reasoning_tokens: rec.reasoning_tokens,
+                        total_tokens: rec.total_tokens,
+                        turns: rec.turns,
+                    },
+                });
+            }
+        }
+        if let Ok((_, grok_records)) = grok_handle.join() {
+            for rec in grok_records {
+                if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                    continue;
+                }
+                events.push(UsageEvent {
+                    local_date: rec.local_date,
+                    source: "grok",
+                    model: pretty_model_name(&rec.model),
+                    totals: TokenTotals {
+                        input_tokens: rec.input_tokens,
+                        cached_input_tokens: rec.cached_input_tokens,
+                        output_tokens: rec.output_tokens,
+                        reasoning_tokens: rec.reasoning_tokens,
+                        total_tokens: rec.total_tokens,
+                        turns: rec.turns,
+                    },
+                });
+            }
+        }
+    });
 
     HeatmapUsageReport {
         schema_version: HEATMAP_SCHEMA_VERSION,
@@ -977,9 +1625,8 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
         scanned_at: Utc::now().to_rfc3339(),
         scan_duration_ms: started.elapsed().as_millis() as u64,
         daily: aggregate_heatmap_daily(&events, today, HEATMAP_SCAN_DAYS),
+        models_30d: aggregate_top_models(&events, today - ChronoDuration::days(29), today),
         models_90d: aggregate_top_models(&events, iso_weeks_start_date(today, 13), today),
-        models_6m: aggregate_top_models(&events, iso_weeks_start_date(today, 26), today),
-        models_1y: aggregate_top_models(&events, iso_weeks_start_date(today, 53), today),
     }
 }
 
@@ -1015,12 +1662,13 @@ mod tests {
     #[test]
     fn decodes_antigravity_gen_metadata_protobuf() {
         let mut f4 = Vec::new();
-        push_varint_field(1, 1200, &mut f4); // system prefix
-        push_varint_field(2, 800, &mut f4); // prompt
-        push_varint_field(5, 5000, &mut f4); // cached
-        push_varint_field(3, 950, &mut f4); // total output
-        push_varint_field(9, 600, &mut f4); // text output
-        push_varint_field(10, 350, &mut f4); // reasoning output
+        push_varint_field(1, 1532, &mut f4); // model enum ID — MUST be ignored!
+        push_varint_field(2, 800, &mut f4); // fresh prompt input
+        push_varint_field(3, 950, &mut f4); // billed total output fallback
+        push_varint_field(4, 200, &mut f4); // cache write (folded into uncached input)
+        push_varint_field(5, 5000, &mut f4); // cache read
+        push_varint_field(9, 350, &mut f4); // thinking / reasoning output
+        push_varint_field(10, 600, &mut f4); // visible response output
 
         let mut kv = Vec::new();
         push_bytes_field(1, b"last_step_index", &mut kv);
@@ -1028,19 +1676,62 @@ mod tests {
 
         let mut inner = Vec::new();
         push_bytes_field(4, &f4, &mut inner);
-        push_bytes_field(19, b"gemini-4-neon-high", &mut inner);
+        push_bytes_field(19, b"gemini-pro-orchestrator-neon", &mut inner);
         push_bytes_field(20, &kv, &mut inner);
 
         let mut root = Vec::new();
         push_bytes_field(1, &inner, &mut root);
 
         let info = extract_antigravity_gen_info(&root).expect("should decode protobuf");
-        assert_eq!(info.model.as_deref(), Some("gemini-4-neon-high"));
+        // Orchestrator alias should resolve to concrete model name
+        assert_eq!(info.model.as_deref(), Some("gemini-4-neon"));
         assert_eq!(info.last_step_index, Some(4));
-        assert_eq!(info.uncached_input, 2000);
+        // uncached_input = prompt(800) + cache_write(200) = 1000 (model enum 1532 ignored!)
+        assert_eq!(info.uncached_input, 1000);
         assert_eq!(info.cached_input, 5000);
-        assert_eq!(info.text_output, 600);
+        assert_eq!(info.text_output, Some(600));
         assert_eq!(info.reasoning_output, 350);
+
+        let totals = build_antigravity_totals(
+            info.uncached_input,
+            info.cached_input,
+            info.billed_output,
+            info.text_output,
+            info.reasoning_output,
+        )
+        .expect("totals");
+        assert_eq!(totals.input_tokens, 1000);
+        assert_eq!(totals.cached_input_tokens, 5000);
+        assert_eq!(totals.output_tokens, 600);
+        assert_eq!(totals.reasoning_tokens, 350);
+        assert_eq!(totals.total_tokens, 6950);
+    }
+
+    #[test]
+    fn replays_gemini_cli_jsonl_with_upsert_rewind_and_set() {
+        let jsonl = [
+            r#"{"sessionId":"sess-1","projectHash":"abc"}"#,
+            r#"{"id":"m1","type":"gemini","model":"gemini-2.5-pro","timestamp":"2026-12-01T10:00:00Z","tokens":{"input":1000,"cached":600,"output":100,"thoughts":40,"tool":250,"total":1390}}"#,
+            // Upsert same id m1 with updated output
+            r#"{"id":"m1","type":"gemini","model":"gemini-2.5-pro","timestamp":"2026-12-01T10:00:05Z","tokens":{"input":1000,"cached":600,"output":200,"thoughts":50,"tool":250,"total":1500}}"#,
+            r#"{"id":"m2","type":"gemini","model":"gemini-2.5-pro","timestamp":"2026-12-01T10:01:00Z","tokens":{"input":500,"cached":0,"output":50,"thoughts":0,"total":550}}"#,
+            // Rewind removes m2
+            r#"{"$rewindTo":"m2"}"#,
+        ]
+        .join("\n");
+
+        let doc = parse_gemini_session_document(&jsonl).expect("should parse jsonl");
+        assert_eq!(doc.get("sessionId").and_then(Value::as_str), Some("sess-1"));
+        let msgs = doc.get("messages").and_then(Value::as_array).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].get("id").and_then(Value::as_str), Some("m1"));
+        assert_eq!(
+            msgs[0]
+                .get("tokens")
+                .and_then(|t| t.get("output"))
+                .and_then(Value::as_u64),
+            Some(200)
+        );
     }
 
     #[test]
@@ -1211,7 +1902,7 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
         let events = vec![
             UsageEvent {
-                local_date: today - ChronoDuration::days(120),
+                local_date: today - ChronoDuration::days(60),
                 source: "claude",
                 model: "claude-opus-4-6".to_string(),
                 totals: TokenTotals {
@@ -1260,21 +1951,75 @@ mod tests {
 
         let older = daily
             .iter()
-            .find(|d| d.date == "2026-08-03")
-            .expect("120 days prior should be present");
+            .find(|d| d.date == "2026-10-02")
+            .expect("60 days prior should be present");
         assert_eq!(older.claude.total_tokens, 10500);
         assert_eq!(older.claude.cached_input_tokens, 9000);
         assert_eq!(older.totals.total_tokens, 10500);
 
-        // Verify ISO-week top model aggregation respects window boundaries
-        let m90 = aggregate_top_models(&events, iso_weeks_start_date(today, 13), today);
-        assert_eq!(m90.len(), 2);
-        assert_eq!(m90[0].model, "gemini-4-neon");
-        assert_eq!(m90[1].model, "gpt-5.4");
+        // Verify top model aggregation respects 30D (exact 30 days) vs 90D (13 ISO weeks) windows
+        let m30 = aggregate_top_models(&events, today - ChronoDuration::days(29), today);
+        assert_eq!(m30.len(), 2);
+        assert_eq!(m30[0].model, "gemini-4-neon");
+        assert_eq!(m30[1].model, "gpt-5.4");
 
-        let m6m = aggregate_top_models(&events, iso_weeks_start_date(today, 26), today);
-        assert_eq!(m6m.len(), 3);
-        assert_eq!(m6m[0].model, "claude-opus-4-6");
-        assert_eq!(m6m[0].totals.total_tokens, 10500);
+        let m90 = aggregate_top_models(&events, iso_weeks_start_date(today, 13), today);
+        assert_eq!(m90.len(), 3);
+        assert_eq!(m90[0].model, "claude-opus-4-6");
+        assert_eq!(m90[0].totals.total_tokens, 10500);
+    }
+
+    #[test]
+    #[ignore = "scans real local ~/.gemini, ~/.codex, ~/.claude, ~/.grok logs"]
+    fn live_smoke_full_token_scan_and_heatmap() {
+        let rep = scan_local_token_usage_for(None);
+        println!(
+            "30D SCAN ({}ms): agy_sess={} gem_sess={} codex_sess={} claude_sess={} grok_sess={}",
+            rep.scan_duration_ms,
+            rep.antigravity_sessions,
+            rep.gemini_sessions,
+            rep.codex_sessions,
+            rep.claude_sessions,
+            rep.grok_sessions
+        );
+        println!(
+            "  30D totals={} (agy={} gem={} codex={} claude={} grok={})",
+            rep.last_30d.totals.total_tokens,
+            rep.last_30d.antigravity.total_tokens,
+            rep.last_30d.gemini.total_tokens,
+            rep.last_30d.codex.total_tokens,
+            rep.last_30d.claude.total_tokens,
+            rep.last_30d.grok.total_tokens
+        );
+        for m in rep.last_30d.models.iter().take(8) {
+            let prompt = m.totals.input_tokens + m.totals.cached_input_tokens;
+            let hit = if prompt > 0 {
+                (m.totals.cached_input_tokens as f64 / prompt as f64) * 100.0
+            } else {
+                0.0
+            };
+            println!(
+                "  30D model [{}] {}: total={} in={} cache={} out={} reason={} hit={:.1}%",
+                m.source,
+                m.model,
+                m.totals.total_tokens,
+                m.totals.input_tokens,
+                m.totals.cached_input_tokens,
+                m.totals.output_tokens,
+                m.totals.reasoning_tokens,
+                hit
+            );
+        }
+
+        let hm = scan_heatmap_token_usage();
+        let hm_sum: u64 = hm.daily.iter().map(|d| d.totals.total_tokens).sum();
+        println!(
+            "98D HEATMAP ({}ms): days={} total_tokens={} models_30d={} models_90d={}",
+            hm.scan_duration_ms,
+            hm.daily.len(),
+            hm_sum,
+            hm.models_30d.len(),
+            hm.models_90d.len()
+        );
     }
 }

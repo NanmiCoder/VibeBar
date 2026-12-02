@@ -77,6 +77,23 @@
               <div class="prov-mini-fill" id="prov-bar-claude" style="width:0%"></div>
             </div>
           </button>
+
+          <button type="button" class="provider-nav-item" id="prov-grok" data-provider="grok" role="tab" aria-selected="false">
+            <div class="prov-nav-top">
+              <span class="prov-logo-well">
+                <img class="prov-logo" src="./icons/grok-color.svg" width="17" height="17" alt="" />
+                <span class="prov-dot" id="prov-dot-grok"></span>
+              </span>
+              <div class="prov-nav-meta">
+                <span class="prov-name">Grok</span>
+                <span class="prov-sub" id="prov-sub-grok">--</span>
+              </div>
+              <span class="prov-pct hidden" id="prov-pct-grok"></span>
+            </div>
+            <div class="prov-mini-track" aria-hidden="true">
+              <div class="prov-mini-fill" id="prov-bar-grok" style="width:0%"></div>
+            </div>
+          </button>
         </div>
 
         <div class="sidebar-footer">
@@ -213,13 +230,16 @@
                 <img class="share-mini-icon" src="./icons/claude-color.svg" width="13" height="13" alt="" />
                 <span>Claude</span>
               </button>
+              <button type="button" class="share-seg-btn" data-share-scope="grok" title="Grok" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-grok" src="./icons/grok-color.svg" width="13" height="13" alt="" />
+                <span>Grok</span>
+              </button>
             </div>
 
             <div class="share-seg share-seg-range" id="share-range-seg" role="radiogroup" aria-label="Time Window">
               <span class="seg-thumb seg-thumb-light" id="share-range-thumb" aria-hidden="true"></span>
-              <button type="button" class="share-seg-btn share-range-btn active" data-share-range="90d" id="share-range-90d" role="radio" aria-checked="true"></button>
-              <button type="button" class="share-seg-btn share-range-btn" data-share-range="6m" id="share-range-6m" role="radio" aria-checked="false"></button>
-              <button type="button" class="share-seg-btn share-range-btn" data-share-range="1y" id="share-range-1y" role="radio" aria-checked="false"></button>
+              <button type="button" class="share-seg-btn share-range-btn active" data-share-range="30d" id="share-range-30d" role="radio" aria-checked="true"></button>
+              <button type="button" class="share-seg-btn share-range-btn" data-share-range="90d" id="share-range-90d" role="radio" aria-checked="false"></button>
             </div>
 
             <div class="share-theme-toggle" id="share-theme-toggle" role="radiogroup" aria-label="Card Theme">
@@ -309,11 +329,12 @@
               <h2 class="card-title" id="lbl-tray-provider"></h2>
               <span class="chip-muted" id="badge-tray-provider"></span>
             </div>
-            <div class="seg-group seg-4" id="tray-provider-segmented" role="radiogroup">
+            <div class="seg-group seg-5" id="tray-provider-segmented" role="radiogroup">
               <button type="button" class="seg-item" data-tray-provider="active" id="btn-tp-active"></button>
               <button type="button" class="seg-item" data-tray-provider="antigravity">Agy</button>
               <button type="button" class="seg-item" data-tray-provider="codex">Codex</button>
               <button type="button" class="seg-item" data-tray-provider="claude">Claude</button>
+              <button type="button" class="seg-item" data-tray-provider="grok">Grok</button>
             </div>
 
             <div class="trust-callout" id="trust-callout">
@@ -415,6 +436,18 @@
                   <span class="cli-path-detected" id="cli-status-claude"></span>
                 </div>
                 <input type="text" class="cli-path-input" id="opt-claude-path" spellcheck="false" autocomplete="off" />
+              </div>
+
+              <div class="cli-path-item">
+                <div class="cli-path-meta">
+                  <span class="cli-path-name">
+                    <img class="cli-mini-logo" src="./icons/grok-color.svg" width="13" height="13" alt="" />
+                    <span class="prov-dot" id="cli-dot-grok"></span>
+                    <span>grok</span>
+                  </span>
+                  <span class="cli-path-detected" id="cli-status-grok"></span>
+                </div>
+                <input type="text" class="cli-path-input" id="opt-grok-path" spellcheck="false" autocomplete="off" />
               </div>
             </div>
 

@@ -16,6 +16,7 @@
     antigravity: "Antigravity",
     codex: "Codex",
     claude: "Claude Code",
+    grok: "Grok",
   };
 
   const TEXT = {

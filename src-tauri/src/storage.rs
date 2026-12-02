@@ -15,7 +15,13 @@ use crate::token_usage::{HeatmapUsageReport, LocalTokenUsageReport};
 pub const PROVIDER_ANTIGRAVITY: &str = "antigravity";
 pub const PROVIDER_CODEX: &str = "codex";
 pub const PROVIDER_CLAUDE: &str = "claude";
-pub const ALL_PROVIDERS: &[&str] = &[PROVIDER_ANTIGRAVITY, PROVIDER_CODEX, PROVIDER_CLAUDE];
+pub const PROVIDER_GROK: &str = "grok";
+pub const ALL_PROVIDERS: &[&str] = &[
+    PROVIDER_ANTIGRAVITY,
+    PROVIDER_CODEX,
+    PROVIDER_CLAUDE,
+    PROVIDER_GROK,
+];
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -23,6 +29,7 @@ pub fn normalize_provider(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "codex" => PROVIDER_CODEX,
         "claude" => PROVIDER_CLAUDE,
+        "grok" => PROVIDER_GROK,
         _ => PROVIDER_ANTIGRAVITY,
     }
 }
@@ -32,6 +39,7 @@ pub fn normalize_tray_provider(raw: &str) -> &'static str {
         "antigravity" => PROVIDER_ANTIGRAVITY,
         "codex" => PROVIDER_CODEX,
         "claude" => PROVIDER_CLAUDE,
+        "grok" => PROVIDER_GROK,
         _ => "active",
     }
 }
@@ -59,7 +67,7 @@ pub struct AppSettings {
     pub random_refresh_tier: String,
     /// Fixed auto-refresh interval in minutes when `refresh_mode == "fixed"`: 15, 30, or 60.
     pub refresh_interval_minutes: u32,
-    /// Currently selected provider tab: "antigravity", "codex", or "claude".
+    /// Currently selected provider tab: "antigravity", "codex", "claude", or "grok".
     pub active_provider: String,
     /// Optional explicit path to the official `agy` binary.
     pub custom_agy_path: Option<String>,
@@ -67,9 +75,11 @@ pub struct AppSettings {
     pub custom_codex_path: Option<String>,
     /// Optional explicit path to the official `claude` binary.
     pub custom_claude_path: Option<String>,
+    /// Optional explicit path to the official `grok` binary.
+    pub custom_grok_path: Option<String>,
     /// Show compact percentage next to the macOS menu bar icon.
     pub show_tray_title: bool,
-    /// Which provider's quota is shown in the menu bar: "active", "antigravity", "codex", or "claude".
+    /// Which provider's quota is shown in the menu bar: "active", "antigravity", "codex", "claude", or "grok".
     pub tray_provider: String,
     /// Keep popover window pinned above other windows.
     pub pinned: bool,
@@ -92,6 +102,7 @@ impl Default for AppSettings {
             custom_agy_path: None,
             custom_codex_path: None,
             custom_claude_path: None,
+            custom_grok_path: None,
             show_tray_title: true,
             tray_provider: "active".to_string(),
             pinned: false,
@@ -119,6 +130,7 @@ impl AppSettings {
         self.custom_agy_path = sanitize_optional_path(self.custom_agy_path);
         self.custom_codex_path = sanitize_optional_path(self.custom_codex_path);
         self.custom_claude_path = sanitize_optional_path(self.custom_claude_path);
+        self.custom_grok_path = sanitize_optional_path(self.custom_grok_path);
         self.alert_thresholds = sanitize_thresholds(self.alert_thresholds);
         self
     }
@@ -181,6 +193,7 @@ fn cache_filename_for(provider: &str) -> Option<&'static str> {
         PROVIDER_ANTIGRAVITY => Some("last-quota.json"),
         PROVIDER_CODEX => Some("last-quota-codex.json"),
         PROVIDER_CLAUDE => Some("last-quota-claude.json"),
+        PROVIDER_GROK => Some("last-quota-grok.json"),
         _ => None,
     }
 }
@@ -194,6 +207,7 @@ fn token_cache_filename_for(provider_filter: &str) -> &'static str {
         PROVIDER_ANTIGRAVITY => "last-tokens-antigravity.json",
         PROVIDER_CODEX => "last-tokens-codex.json",
         PROVIDER_CLAUDE => "last-tokens-claude.json",
+        PROVIDER_GROK => "last-tokens-grok.json",
         _ => "last-tokens-all.json",
     }
 }
@@ -254,6 +268,7 @@ pub fn load_cached_snapshot_for(provider: &str) -> Option<QuotaSnapshot> {
         PROVIDER_ANTIGRAVITY => PROVIDER_ANTIGRAVITY,
         PROVIDER_CODEX => PROVIDER_CODEX,
         PROVIDER_CLAUDE => PROVIDER_CLAUDE,
+        PROVIDER_GROK => PROVIDER_GROK,
         _ => return None,
     };
     let file_name = cache_filename_for(normalized)?;

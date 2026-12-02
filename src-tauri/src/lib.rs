@@ -1,6 +1,7 @@
 mod alerts;
 mod claude_quota;
 mod codex_quota;
+mod grok_quota;
 mod pty_quota;
 mod refresh_policy;
 mod storage;
@@ -20,6 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use storage::{
     AppSettings, ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEX,
+    PROVIDER_GROK,
 };
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -169,6 +171,9 @@ fn detect_provider_binary(provider: &str, settings: &AppSettings) -> Option<Stri
         PROVIDER_CLAUDE => {
             claude_quota::find_claude_binary(settings.custom_claude_path.as_deref()).ok()
         }
+        PROVIDER_GROK => {
+            grok_quota::find_grok_binary(settings.custom_grok_path.as_deref()).ok()
+        }
         _ => None,
     };
     found.map(|p| p.to_string_lossy().into_owned())
@@ -180,6 +185,7 @@ fn choose_default_provider(
     agy_detected: bool,
     codex_detected: bool,
     claude_detected: bool,
+    grok_detected: bool,
 ) -> &'static str {
     if settings_exists {
         return storage::normalize_provider(configured_provider);
@@ -190,6 +196,8 @@ fn choose_default_provider(
         PROVIDER_CODEX
     } else if claude_detected {
         PROVIDER_CLAUDE
+    } else if grok_detected {
+        PROVIDER_GROK
     } else {
         PROVIDER_ANTIGRAVITY
     }
@@ -199,6 +207,7 @@ fn provider_display_name(provider: &str) -> &'static str {
     match provider {
         PROVIDER_CODEX => "Codex",
         PROVIDER_CLAUDE => "Claude Code",
+        PROVIDER_GROK => "Grok",
         _ => "Antigravity",
     }
 }
@@ -208,6 +217,7 @@ fn resolve_tray_provider(settings: &AppSettings) -> &'static str {
         PROVIDER_ANTIGRAVITY => PROVIDER_ANTIGRAVITY,
         PROVIDER_CODEX => PROVIDER_CODEX,
         PROVIDER_CLAUDE => PROVIDER_CLAUDE,
+        PROVIDER_GROK => PROVIDER_GROK,
         _ => storage::normalize_provider(&settings.active_provider),
     }
 }
@@ -347,6 +357,13 @@ fn compact_group_tag(provider: &str, group_name: &str) -> String {
                 trimmed.to_string()
             }
         }
+        PROVIDER_GROK => {
+            if upper.is_empty() || upper == "GROK" || upper == "GROK MODELS" {
+                "Grok".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
         _ => {
             if upper.contains("GEMINI") {
                 "Gemini".to_string()
@@ -386,6 +403,10 @@ fn select_primary_group<'a>(
                     .iter()
                     .find(|g| g.name.to_ascii_uppercase().contains("CLAUDE"))
             })
+            .or_else(|| groups.first()),
+        PROVIDER_GROK => groups
+            .iter()
+            .find(|g| g.name.to_ascii_uppercase().contains("GROK"))
             .or_else(|| groups.first()),
         _ => groups.first(),
     }
@@ -788,6 +809,7 @@ fn trigger_refresh_provider(app: AppHandle, state: AppStateHandle, provider: &st
         let custom_path = match provider_id {
             PROVIDER_CODEX => guard.settings.custom_codex_path.clone(),
             PROVIDER_CLAUDE => guard.settings.custom_claude_path.clone(),
+            PROVIDER_GROK => guard.settings.custom_grok_path.clone(),
             _ => guard.settings.custom_agy_path.clone(),
         };
         let entry = guard
@@ -841,6 +863,7 @@ fn trigger_refresh_provider(app: AppHandle, state: AppStateHandle, provider: &st
         let res = match provider_id {
             PROVIDER_CODEX => codex_quota::fetch_live_quota(custom_path.as_deref(), timeout),
             PROVIDER_CLAUDE => claude_quota::fetch_live_quota(custom_path.as_deref(), timeout),
+            PROVIDER_GROK => grok_quota::fetch_grok_quota(custom_path.as_deref(), timeout),
             _ => pty_quota::fetch_live_quota(custom_path.as_deref(), timeout),
         };
 
@@ -1530,6 +1553,7 @@ fn update_settings(
     custom_agy_path: Option<String>,
     custom_codex_path: Option<String>,
     custom_claude_path: Option<String>,
+    custom_grok_path: Option<String>,
     show_tray_title: Option<bool>,
     pinned: Option<bool>,
     mask_account: Option<bool>,
@@ -1572,6 +1596,11 @@ fn update_settings(
             } else {
                 custom_claude_path.or(current.custom_claude_path)
             },
+            custom_grok_path: if is_full_flat_payload {
+                custom_grok_path
+            } else {
+                custom_grok_path.or(current.custom_grok_path)
+            },
             show_tray_title: show_tray_title.unwrap_or(current.show_tray_title),
             tray_provider: tray_provider.unwrap_or(current.tray_provider),
             pinned: pinned.unwrap_or(current.pinned),
@@ -1594,6 +1623,7 @@ fn update_settings(
         let agy_path_changed = guard.settings.custom_agy_path != clean.custom_agy_path;
         let codex_path_changed = guard.settings.custom_codex_path != clean.custom_codex_path;
         let claude_path_changed = guard.settings.custom_claude_path != clean.custom_claude_path;
+        let grok_path_changed = guard.settings.custom_grok_path != clean.custom_grok_path;
         let lang_changed = guard.settings.language != clean.language;
         let pinned_changed = guard.settings.pinned != clean.pinned;
         let alert_changed = guard.settings.low_quota_alert_enabled
@@ -1605,6 +1635,7 @@ fn update_settings(
             (PROVIDER_ANTIGRAVITY, agy_path_changed),
             (PROVIDER_CODEX, codex_path_changed),
             (PROVIDER_CLAUDE, claude_path_changed),
+            (PROVIDER_GROK, grok_path_changed),
         ] {
             if let Some(entry) = guard.providers.get_mut(provider_id) {
                 entry.cooldown_until = None;
@@ -2092,12 +2123,14 @@ pub fn run() {
         let agy_detected = detect_provider_binary(PROVIDER_ANTIGRAVITY, &initial_settings).is_some();
         let codex_detected = detect_provider_binary(PROVIDER_CODEX, &initial_settings).is_some();
         let claude_detected = detect_provider_binary(PROVIDER_CLAUDE, &initial_settings).is_some();
+        let grok_detected = detect_provider_binary(PROVIDER_GROK, &initial_settings).is_some();
         initial_settings.active_provider = choose_default_provider(
             false,
             &initial_settings.active_provider,
             agy_detected,
             codex_detected,
             claude_detected,
+            grok_detected,
         )
         .to_string();
     }
@@ -2395,25 +2428,33 @@ mod tests {
     #[test]
     fn smart_startup_provider_selection() {
         assert_eq!(
-            choose_default_provider(false, "antigravity", true, true, true),
+            choose_default_provider(false, "antigravity", true, true, true, true),
             PROVIDER_ANTIGRAVITY
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, true, true),
+            choose_default_provider(false, "antigravity", false, true, true, true),
             PROVIDER_CODEX
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, true),
+            choose_default_provider(false, "antigravity", false, false, true, true),
             PROVIDER_CLAUDE
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, false),
+            choose_default_provider(false, "antigravity", false, false, false, true),
+            PROVIDER_GROK
+        );
+        assert_eq!(
+            choose_default_provider(false, "antigravity", false, false, false, false),
             PROVIDER_ANTIGRAVITY
         );
         // Existing settings always respected even if CLI isn't detected
         assert_eq!(
-            choose_default_provider(true, "claude", true, true, false),
+            choose_default_provider(true, "claude", true, true, false, false),
             PROVIDER_CLAUDE
+        );
+        assert_eq!(
+            choose_default_provider(true, "grok", true, true, true, false),
+            PROVIDER_GROK
         );
     }
 

@@ -1,7 +1,7 @@
 use crate::pty_quota::{QuotaGroup, QuotaSnapshot, QuotaWindow};
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 const STDERR_CAP_BYTES: usize = 16 * 1024;
 const STDERR_COLLECT_TIMEOUT: Duration = Duration::from_millis(150);
 const DEFAULT_MODEL_NAME: &str = "codex";
+const MAX_SANITY_TOKENS: u64 = 10_000_000;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -922,6 +923,14 @@ fn val_u64(obj: &Value, key: &str) -> u64 {
     obj.get(key).and_then(Value::as_u64).unwrap_or(0)
 }
 
+fn sane_tok(v: u64) -> u64 {
+    if v <= MAX_SANITY_TOKENS {
+        v
+    } else {
+        0
+    }
+}
+
 fn parse_rfc3339_local_date(ts: &str) -> Option<NaiveDate> {
     DateTime::parse_from_rfc3339(ts)
         .ok()
@@ -935,23 +944,98 @@ fn file_recently_modified(path: &Path, cutoff: SystemTime) -> bool {
         .unwrap_or(false)
 }
 
-fn normalize_usage(usage: &Value) -> Option<(u64, u64, u64, u64, u64)> {
-    let raw_input = val_u64(usage, "input_tokens");
-    let cached_input = val_u64(usage, "cached_input_tokens");
-    let cache_write = val_u64(usage, "cache_write_input_tokens");
-    let output_tokens = val_u64(usage, "output_tokens");
-    let reasoning_tokens = val_u64(usage, "reasoning_output_tokens");
-    let reported_total = val_u64(usage, "total_tokens");
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct RawUsageTuple {
+    input: u64,
+    cached: u64,
+    cache_write: u64,
+    output: u64,
+    reasoning: u64,
+    total: u64,
+}
+
+impl RawUsageTuple {
+    fn is_zero(&self) -> bool {
+        self.input == 0
+            && self.cached == 0
+            && self.cache_write == 0
+            && self.output == 0
+            && self.reasoning == 0
+            && self.total == 0
+    }
+
+    fn matches_core(&self, other: &Self) -> bool {
+        self.input == other.input
+            && self.cached == other.cached
+            && self.cache_write == other.cache_write
+            && self.output == other.output
+    }
+
+    fn delta_from(&self, prev: Option<&Self>) -> Self {
+        match prev {
+            None => *self,
+            Some(p) => Self {
+                input: self.input.saturating_sub(p.input),
+                cached: self.cached.saturating_sub(p.cached),
+                cache_write: self.cache_write.saturating_sub(p.cache_write),
+                output: self.output.saturating_sub(p.output),
+                reasoning: self.reasoning.saturating_sub(p.reasoning),
+                total: self.total.saturating_sub(p.total),
+            },
+        }
+    }
+
+    fn merge_high_water(&mut self, other: &Self) {
+        self.input = self.input.max(other.input);
+        self.cached = self.cached.max(other.cached);
+        self.cache_write = self.cache_write.max(other.cache_write);
+        self.output = self.output.max(other.output);
+        self.reasoning = self.reasoning.max(other.reasoning);
+        self.total = self.total.max(other.total);
+    }
+}
+
+fn parse_raw_usage(usage: &Value) -> Option<RawUsageTuple> {
+    if !usage.is_object() {
+        return None;
+    }
+    let cached = usage
+        .get("cached_input_tokens")
+        .or_else(|| usage.get("cache_read_input_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Some(RawUsageTuple {
+        input: val_u64(usage, "input_tokens"),
+        cached,
+        cache_write: val_u64(usage, "cache_write_input_tokens"),
+        output: val_u64(usage, "output_tokens"),
+        reasoning: val_u64(usage, "reasoning_output_tokens"),
+        total: val_u64(usage, "total_tokens"),
+    })
+}
+
+fn normalize_raw_usage(raw: &RawUsageTuple) -> Option<(u64, u64, u64, u64, u64)> {
+    let raw_input = sane_tok(raw.input);
+    let cached_input = sane_tok(raw.cached).min(raw_input);
+    let cache_write = sane_tok(raw.cache_write);
+    let raw_output = sane_tok(raw.output);
+    // In Codex JSONL, `output_tokens` already includes `reasoning_output_tokens`.
+    // Store visible `output_tokens` exclusive of `reasoning_tokens` so all providers satisfy
+    // `input_tokens + cached_input_tokens + output_tokens + reasoning_tokens == total_tokens`
+    // and UI breakdowns never double-count reasoning tokens.
+    let reasoning_tokens = sane_tok(raw.reasoning).min(raw_output);
+    let output_tokens = raw_output.saturating_sub(reasoning_tokens);
+    let reported_total = sane_tok(raw.total);
 
     // In Codex JSONL, `input_tokens` includes `cached_input_tokens`
     // (`input_tokens + output_tokens == total_tokens`).
     let base_uncached = raw_input.saturating_sub(cached_input);
     let uncached_input = if cache_write > 0
         && reported_total > 0
-        && raw_input.saturating_add(output_tokens) < reported_total
+        && raw_input.saturating_add(raw_output) < reported_total
         && raw_input
             .saturating_add(cache_write)
-            .saturating_add(output_tokens)
+            .saturating_add(raw_output)
             == reported_total
     {
         base_uncached.saturating_add(cache_write)
@@ -961,7 +1045,8 @@ fn normalize_usage(usage: &Value) -> Option<(u64, u64, u64, u64, u64)> {
 
     let computed_total = uncached_input
         .saturating_add(cached_input)
-        .saturating_add(output_tokens);
+        .saturating_add(output_tokens)
+        .saturating_add(reasoning_tokens);
     let total_tokens = if reported_total > 0 {
         reported_total
     } else {
@@ -981,28 +1066,63 @@ fn normalize_usage(usage: &Value) -> Option<(u64, u64, u64, u64, u64)> {
     ))
 }
 
-fn usage_snapshot_tuple(usage: &Value) -> (u64, u64, u64, u64, u64, u64) {
-    (
-        val_u64(usage, "input_tokens"),
-        val_u64(usage, "cached_input_tokens"),
-        val_u64(usage, "cache_write_input_tokens"),
-        val_u64(usage, "output_tokens"),
-        val_u64(usage, "reasoning_output_tokens"),
-        val_u64(usage, "total_tokens"),
-    )
+#[derive(Debug, Clone)]
+struct PendingUsageRecord {
+    local_date: NaiveDate,
+    model: String,
+    raw: RawUsageTuple,
+    response_id: Option<String>,
 }
 
-fn parse_session_reader<R: BufRead>(
+fn push_pending_usage(
+    pending: PendingUsageRecord,
+    cutoff_date: NaiveDate,
+    records: &mut Vec<(Option<String>, ProviderTokenRecord)>,
+) {
+    if pending.local_date < cutoff_date {
+        return;
+    }
+    if let Some((input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, total_tokens)) =
+        normalize_raw_usage(&pending.raw)
+    {
+        records.push((
+            pending.response_id,
+            ProviderTokenRecord {
+                local_date: pending.local_date,
+                model: pending.model,
+                input_tokens,
+                cached_input_tokens,
+                output_tokens,
+                reasoning_tokens,
+                total_tokens,
+                turns: 1,
+            },
+        ));
+    }
+}
+
+fn non_empty_str<'a>(val: Option<&'a Value>) -> Option<&'a str> {
+    val.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn parse_session_reader_tagged<R: BufRead>(
     mut reader: R,
     cutoff_date: NaiveDate,
-) -> Vec<ProviderTokenRecord> {
+) -> Vec<(Option<String>, ProviderTokenRecord)> {
     let mut current_model = DEFAULT_MODEL_NAME.to_string();
-    let mut seen_response_ids: HashSet<String> = HashSet::new();
-    let mut has_any_token_usage_record = false;
-    let mut tur_records: Vec<ProviderTokenRecord> = Vec::new();
-
-    let mut last_total_snapshot: Option<(u64, u64, u64, u64, u64, u64)> = None;
-    let mut tc_records: Vec<ProviderTokenRecord> = Vec::new();
+    let mut meta_thread_id: Option<String> = None;
+    let mut total_high_water: Option<RawUsageTuple> = None;
+    let mut last_signature_by_source: HashMap<
+        Option<String>,
+        (Option<RawUsageTuple>, Option<RawUsageTuple>),
+    > = HashMap::new();
+    let mut previous_token_signature: Option<(Option<RawUsageTuple>, Option<RawUsageTuple>)> = None;
+    let mut pending_usage: Option<PendingUsageRecord> = None;
+    let mut skip_next_matching_last: Option<RawUsageTuple> = None;
+    let mut local_seen_response_ids: HashSet<String> = HashSet::new();
+    let mut records: Vec<(Option<String>, ProviderTokenRecord)> = Vec::new();
     let mut raw_line = Vec::new();
 
     loop {
@@ -1023,6 +1143,8 @@ fn parse_session_reader<R: BufRead>(
         if !trimmed.contains("turn_context")
             && !trimmed.contains("token_usage_record")
             && !trimmed.contains("token_count")
+            && !trimmed.contains("thread_settings_applied")
+            && !trimmed.contains("session_meta")
         {
             continue;
         }
@@ -1034,83 +1156,197 @@ fn parse_session_reader<R: BufRead>(
         };
 
         match event_type {
+            "session_meta" if meta_thread_id.is_none() => {
+                if let Some(payload) = val.get("payload") {
+                    meta_thread_id = non_empty_str(
+                        payload
+                            .get("id")
+                            .or_else(|| payload.get("thread_id"))
+                            .or_else(|| payload.get("threadId")),
+                    )
+                    .map(str::to_owned);
+                }
+            }
             "turn_context" => {
-                if let Some(m) = val
-                    .get("payload")
-                    .and_then(|p| p.get("model"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    current_model = m.to_string();
+                if let Some(payload) = val.get("payload") {
+                    if let Some(m) = non_empty_str(
+                        payload
+                            .get("model")
+                            .or_else(|| payload.get("info").and_then(|i| i.get("model"))),
+                    ) {
+                        current_model = m.to_string();
+                    }
                 }
             }
             "token_usage_record" => {
-                has_any_token_usage_record = true;
+                // Flush any earlier unmatched token_usage_record before handling this one
+                // (covers token_usage_record-only logs and consecutive compaction records).
+                if let Some(prev) = pending_usage.take() {
+                    push_pending_usage(prev, cutoff_date, &mut records);
+                }
+                skip_next_matching_last = None;
+
                 let Some(payload) = val.get("payload").filter(|v| v.is_object()) else {
                     continue;
                 };
-                if let Some(resp_id) = payload
-                    .get("response_id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    if !seen_response_ids.insert(resp_id.to_string()) {
+                let Some(raw) = payload.get("usage").and_then(parse_raw_usage) else {
+                    continue;
+                };
+                if raw.is_zero() {
+                    continue;
+                }
+
+                // Skip inherited parent-thread usage records embedded in forked rollouts.
+                if let (Some(rec_tid), Some(own_tid)) = (
+                    non_empty_str(payload.get("thread_id")),
+                    meta_thread_id.as_deref(),
+                ) {
+                    if rec_tid != own_tid {
+                        skip_next_matching_last = Some(raw);
                         continue;
                     }
                 }
+
+                let response_id = non_empty_str(payload.get("response_id")).map(str::to_owned);
+                if let Some(ref resp_id) = response_id {
+                    if !local_seen_response_ids.insert(resp_id.clone()) {
+                        skip_next_matching_last = Some(raw);
+                        continue;
+                    }
+                }
+
                 let Some(ts) = val.get("timestamp").and_then(Value::as_str) else {
                     continue;
                 };
                 let Some(local_date) = parse_rfc3339_local_date(ts) else {
                     continue;
                 };
-                if local_date < cutoff_date {
-                    continue;
-                }
-                let Some(usage) = payload.get("usage").filter(|v| v.is_object()) else {
-                    continue;
-                };
-                let Some((input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, total_tokens)) =
-                    normalize_usage(usage)
-                else {
-                    continue;
-                };
 
-                tur_records.push(ProviderTokenRecord {
+                pending_usage = Some(PendingUsageRecord {
                     local_date,
                     model: current_model.clone(),
-                    input_tokens,
-                    cached_input_tokens,
-                    output_tokens,
-                    reasoning_tokens,
-                    total_tokens,
-                    turns: 1,
+                    raw,
+                    response_id,
                 });
             }
             "event_msg" => {
-                if has_any_token_usage_record {
-                    continue;
-                }
                 let Some(payload) = val.get("payload").filter(|v| v.is_object()) else {
                     continue;
                 };
-                if payload.get("type").and_then(Value::as_str) != Some("token_count") {
+                let payload_type = payload.get("type").and_then(Value::as_str);
+
+                if payload_type == Some("thread_settings_applied") {
+                    if let Some(m) = non_empty_str(
+                        payload
+                            .get("thread_settings")
+                            .and_then(|s| s.get("model")),
+                    ) {
+                        current_model = m.to_string();
+                    }
+                    continue;
+                }
+
+                if payload_type != Some("token_count") {
                     continue;
                 }
                 let Some(info) = payload.get("info").filter(|v| v.is_object()) else {
                     continue;
                 };
 
-                if let Some(total_usage) = info.get("total_token_usage").filter(|v| v.is_object()) {
-                    let snap = usage_snapshot_tuple(total_usage);
-                    if last_total_snapshot == Some(snap) {
-                        continue;
-                    }
-                    last_total_snapshot = Some(snap);
+                if let Some(m) = non_empty_str(
+                    info.get("model")
+                        .or_else(|| info.get("model_name"))
+                        .or_else(|| payload.get("model")),
+                ) {
+                    current_model = m.to_string();
                 }
 
+                let total = info.get("total_token_usage").and_then(parse_raw_usage);
+                let last = info.get("last_token_usage").and_then(parse_raw_usage);
+                if total.is_none() && last.is_none() {
+                    continue;
+                }
+
+                let snapshot_source = payload
+                    .get("rate_limits")
+                    .and_then(|rl| rl.get("limit_id"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let signature = (total, last);
+
+                // If a preceding token_usage_record was skipped (duplicate response_id or
+                // foreign thread_id), suppress its immediately paired token_count too.
+                if let Some(skip_raw) = skip_next_matching_last.take() {
+                    if last.as_ref().is_some_and(|l| l.matches_core(&skip_raw)) {
+                        if total.is_some() {
+                            last_signature_by_source.insert(snapshot_source, signature);
+                        }
+                        previous_token_signature = Some(signature);
+                        if let Some(t) = total {
+                            match total_high_water.as_mut() {
+                                Some(hw) => hw.merge_high_water(&t),
+                                None => total_high_water = Some(t),
+                            }
+                        }
+                        continue;
+                    }
+                }
+
+                // Pair preceding `token_usage_record` with this `token_count`.
+                // If `last_token_usage` matches `pending`, `token_count` covers it once
+                // (carrying `pending.response_id` for cross-file dedup); otherwise
+                // (e.g. remote compaction emitting a zero `last_token_usage`) flush `pending`.
+                let mut paired_response_id: Option<String> = None;
+                if let Some(pending) = pending_usage.take() {
+                    let covered = last
+                        .as_ref()
+                        .is_some_and(|l| l.matches_core(&pending.raw));
+                    if covered {
+                        paired_response_id = pending.response_id;
+                    } else {
+                        push_pending_usage(pending, cutoff_date, &mut records);
+                    }
+                }
+
+                let has_total = total.is_some();
+                let duplicate_snapshot = has_total
+                    && (last_signature_by_source.get(&snapshot_source) == Some(&signature)
+                        || previous_token_signature == Some(signature));
+                if has_total {
+                    last_signature_by_source.insert(snapshot_source, signature);
+                }
+                previous_token_signature = Some(signature);
+
+                let delta_raw = if duplicate_snapshot {
+                    None
+                } else if let Some(l) = last {
+                    if l.is_zero() {
+                        None
+                    } else {
+                        Some(l)
+                    }
+                } else if let Some(t) = total {
+                    let d = t.delta_from(total_high_water.as_ref());
+                    if d.is_zero() {
+                        None
+                    } else {
+                        Some(d)
+                    }
+                } else {
+                    None
+                };
+
+                if let Some(t) = total {
+                    match total_high_water.as_mut() {
+                        Some(hw) => hw.merge_high_water(&t),
+                        None => total_high_water = Some(t),
+                    }
+                }
+
+                let Some(turn_raw) = delta_raw else {
+                    continue;
+                };
                 let Some(ts) = val.get("timestamp").and_then(Value::as_str) else {
                     continue;
                 };
@@ -1120,39 +1356,96 @@ fn parse_session_reader<R: BufRead>(
                 if local_date < cutoff_date {
                     continue;
                 }
-                let Some(last_usage) = info.get("last_token_usage").filter(|v| v.is_object())
-                else {
-                    continue;
-                };
-                let Some((input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, total_tokens)) =
-                    normalize_usage(last_usage)
-                else {
-                    continue;
-                };
-
-                tc_records.push(ProviderTokenRecord {
-                    local_date,
-                    model: current_model.clone(),
+                let Some((
                     input_tokens,
                     cached_input_tokens,
                     output_tokens,
                     reasoning_tokens,
                     total_tokens,
-                    turns: 1,
-                });
+                )) = normalize_raw_usage(&turn_raw)
+                else {
+                    continue;
+                };
+
+                records.push((
+                    paired_response_id,
+                    ProviderTokenRecord {
+                        local_date,
+                        model: current_model.clone(),
+                        input_tokens,
+                        cached_input_tokens,
+                        output_tokens,
+                        reasoning_tokens,
+                        total_tokens,
+                        turns: 1,
+                    },
+                ));
             }
             _ => {}
         }
     }
 
-    if has_any_token_usage_record {
-        tur_records
+    if let Some(pending) = pending_usage.take() {
+        push_pending_usage(pending, cutoff_date, &mut records);
+    }
+
+    records
+}
+
+#[cfg(test)]
+fn parse_session_reader<R: BufRead>(
+    reader: R,
+    cutoff_date: NaiveDate,
+    seen_response_ids: &mut HashSet<String>,
+) -> Vec<ProviderTokenRecord> {
+    parse_session_reader_tagged(reader, cutoff_date)
+        .into_iter()
+        .filter_map(|(resp_id, rec)| {
+            if let Some(id) = resp_id {
+                if !seen_response_ids.insert(id) {
+                    return None;
+                }
+            }
+            Some(rec)
+        })
+        .collect()
+}
+
+fn is_codex_rollout_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".jsonl") || lower.ends_with(".jsonl.zst")
+}
+
+fn is_zstd_rollout_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".jsonl.zst"))
+}
+
+/// Logical rollout filename with any `.zst` compression suffix stripped, used to deduplicate
+/// sibling `.jsonl`/`.jsonl.zst` files and archived copies of the same rollout.
+fn logical_rollout_name(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".zst") {
+        name[..name.len() - 4].to_string()
     } else {
-        tc_records
+        name.to_string()
     }
 }
 
-fn collect_jsonl_files(dir: &Path, max_depth: usize, cutoff_mtime: SystemTime, out: &mut Vec<PathBuf>) {
+fn collect_rollout_files(
+    dir: &Path,
+    max_depth: usize,
+    cutoff_mtime: SystemTime,
+    out: &mut Vec<PathBuf>,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -1163,16 +1456,13 @@ fn collect_jsonl_files(dir: &Path, max_depth: usize, cutoff_mtime: SystemTime, o
         };
         if file_type.is_dir() {
             if max_depth > 0 {
-                collect_jsonl_files(&path, max_depth - 1, cutoff_mtime, out);
+                collect_rollout_files(&path, max_depth - 1, cutoff_mtime, out);
             }
-        } else if file_type.is_file() {
-            let is_jsonl = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"));
-            if is_jsonl && file_recently_modified(&path, cutoff_mtime) {
-                out.push(path);
-            }
+        } else if file_type.is_file()
+            && is_codex_rollout_file(&path)
+            && file_recently_modified(&path, cutoff_mtime)
+        {
+            out.push(path);
         }
     }
 }
@@ -1186,31 +1476,107 @@ fn scan_codex_dir(
 
     let sessions_dir = codex_dir.join("sessions");
     if sessions_dir.is_dir() {
-        collect_jsonl_files(&sessions_dir, 4, cutoff_mtime, &mut files);
+        collect_rollout_files(&sessions_dir, 4, cutoff_mtime, &mut files);
     }
 
     let archived_dir = codex_dir.join("archived_sessions");
     if archived_dir.is_dir() {
-        collect_jsonl_files(&archived_dir, 4, cutoff_mtime, &mut files);
+        collect_rollout_files(&archived_dir, 4, cutoff_mtime, &mut files);
     }
 
+    // Prefer uncompressed `.jsonl` over `.jsonl.zst`, and deterministic lexicographical order
+    // (which also keeps `sessions/` before `archived_sessions/` when a rollout exists in both).
+    files.sort_by(|a, b| {
+        let a_zst = is_zstd_rollout_file(a);
+        let b_zst = is_zstd_rollout_file(b);
+        a_zst.cmp(&b_zst).then_with(|| a.cmp(b))
+    });
+
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
+    let mut seen_logical_names: HashSet<String> = HashSet::new();
     files.retain(|p| {
         let key = fs::canonicalize(p).unwrap_or_else(|_| p.clone());
-        seen_paths.insert(key)
+        if !seen_paths.insert(key) {
+            return false;
+        }
+        let logical = logical_rollout_name(p);
+        logical.is_empty() || seen_logical_names.insert(logical)
     });
+
+    fn parse_codex_rollout_file(
+        path: &Path,
+        cutoff_date: NaiveDate,
+    ) -> Vec<(Option<String>, ProviderTokenRecord)> {
+        let Ok(file) = File::open(path) else {
+            return Vec::new();
+        };
+        if is_zstd_rollout_file(path) {
+            match zstd::stream::read::Decoder::new(file) {
+                Ok(decoder) => parse_session_reader_tagged(
+                    BufReader::with_capacity(64 * 1024, decoder),
+                    cutoff_date,
+                ),
+                Err(_) => Vec::new(),
+            }
+        } else {
+            parse_session_reader_tagged(BufReader::with_capacity(64 * 1024, file), cutoff_date)
+        }
+    }
+
+    let worker_count = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 6)
+        .min(files.len().max(1));
+
+    let per_file_results: Vec<Vec<(Option<String>, ProviderTokenRecord)>> = if worker_count <= 1
+        || files.len() < 8
+    {
+        files
+            .iter()
+            .map(|p| parse_codex_rollout_file(p, cutoff_date))
+            .collect()
+    } else {
+        let chunk_size = files.len().div_ceil(worker_count);
+        thread::scope(|s| {
+            let handles: Vec<_> = files
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|p| parse_codex_rollout_file(p, cutoff_date))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let mut merged = Vec::with_capacity(files.len());
+            for handle in handles {
+                if let Ok(part) = handle.join() {
+                    merged.extend(part);
+                }
+            }
+            merged
+        })
+    };
 
     let mut sessions_counted: u64 = 0;
     let mut all_records: Vec<ProviderTokenRecord> = Vec::new();
+    let mut seen_response_ids: HashSet<String> = HashSet::new();
 
-    for path in files {
-        let Ok(file) = File::open(&path) else {
-            continue;
-        };
-        let records = parse_session_reader(BufReader::new(file), cutoff_date);
-        if !records.is_empty() {
+    for tagged_records in per_file_results {
+        let mut file_accepted = false;
+        for (resp_id, rec) in tagged_records {
+            if let Some(id) = resp_id {
+                if !seen_response_ids.insert(id) {
+                    continue;
+                }
+            }
+            file_accepted = true;
+            all_records.push(rec);
+        }
+        if file_accepted {
             sessions_counted += 1;
-            all_records.extend(records);
         }
     }
 
@@ -1218,7 +1584,8 @@ fn scan_codex_dir(
 }
 
 /// Pure offline, read-only scan of local Codex CLI session logs under `~/.codex/sessions/`
-/// and `~/.codex/archived_sessions/`. Zero network, zero credentials.
+/// and `~/.codex/archived_sessions/` (including `.jsonl.zst` compressed archives).
+/// Zero network, zero credentials.
 pub fn scan_local_usage(
     cutoff_date: NaiveDate,
     cutoff_mtime: SystemTime,
@@ -1543,17 +1910,22 @@ mod tests {
         .join("\n");
 
         let cutoff = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
-        let records = parse_session_reader(Cursor::new(jsonl), cutoff);
+        let mut seen = HashSet::new();
+        let records = parse_session_reader(Cursor::new(jsonl), cutoff, &mut seen);
         assert_eq!(records.len(), 2);
 
         assert_eq!(records[0].model, "gpt-5.3-codex");
         assert_eq!(records[0].input_tokens, 31_331);
         assert_eq!(records[0].cached_input_tokens, 7_296);
-        assert_eq!(records[0].output_tokens, 147);
+        // Exclusive visible output = 147 - 40 = 107 so input + cached + output + reasoning == total.
+        assert_eq!(records[0].output_tokens, 107);
         assert_eq!(records[0].reasoning_tokens, 40);
         assert_eq!(records[0].total_tokens, 38_774);
         assert_eq!(
-            records[0].input_tokens + records[0].cached_input_tokens + records[0].output_tokens,
+            records[0].input_tokens
+                + records[0].cached_input_tokens
+                + records[0].output_tokens
+                + records[0].reasoning_tokens,
             records[0].total_tokens
         );
         assert_eq!(records[0].turns, 1);
@@ -1561,7 +1933,7 @@ mod tests {
         assert_eq!(records[1].model, "o3-codex");
         assert_eq!(records[1].input_tokens, 600);
         assert_eq!(records[1].cached_input_tokens, 400);
-        assert_eq!(records[1].output_tokens, 200);
+        assert_eq!(records[1].output_tokens, 150);
         assert_eq!(records[1].reasoning_tokens, 50);
         assert_eq!(records[1].total_tokens, 1_200);
     }
@@ -1579,21 +1951,76 @@ mod tests {
         .join("\n");
 
         let cutoff = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
-        let records = parse_session_reader(Cursor::new(jsonl), cutoff);
+        let mut seen = HashSet::new();
+        let records = parse_session_reader(Cursor::new(jsonl), cutoff, &mut seen);
         assert_eq!(records.len(), 2);
 
         assert_eq!(records[0].model, "codex");
         assert_eq!(records[0].input_tokens, 800);
         assert_eq!(records[0].cached_input_tokens, 200);
-        assert_eq!(records[0].output_tokens, 100);
+        assert_eq!(records[0].output_tokens, 80);
         assert_eq!(records[0].reasoning_tokens, 20);
         assert_eq!(records[0].total_tokens, 1100);
 
+        assert_eq!(records[1].model, "codex");
         assert_eq!(records[1].input_tokens, 700);
         assert_eq!(records[1].cached_input_tokens, 800);
-        assert_eq!(records[1].output_tokens, 150);
+        assert_eq!(records[1].output_tokens, 100);
         assert_eq!(records[1].reasoning_tokens, 50);
         assert_eq!(records[1].total_tokens, 1650);
+    }
+
+    #[test]
+    fn handles_total_delta_fallback_thread_settings_and_zst_archives() {
+        let jsonl = [
+            r#"{"timestamp":"2026-12-01T10:00:00Z","type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"gpt-5.4"}}}"#,
+            // Turn 1 without last_token_usage -> computes delta from cumulative total_token_usage
+            r#"{"timestamp":"2026-12-01T10:01:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex"},"info":{"total_token_usage":{"input_tokens":1000,"cache_read_input_tokens":300,"output_tokens":120,"reasoning_output_tokens":20,"total_tokens":1120}}}}"#,
+            // Rate-limit refresh with different limit_id but identical signature -> must deduplicate
+            r#"{"timestamp":"2026-12-01T10:01:01Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"spark"},"info":{"total_token_usage":{"input_tokens":1000,"cache_read_input_tokens":300,"output_tokens":120,"reasoning_output_tokens":20,"total_tokens":1120}}}}"#,
+            // Turn 2 without last_token_usage -> delta is +500 input, +200 cached, +80 output (+30 reasoning)
+            r#"{"timestamp":"2026-12-01T10:02:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex"},"info":{"total_token_usage":{"input_tokens":1500,"cache_read_input_tokens":500,"output_tokens":200,"reasoning_output_tokens":50,"total_tokens":1700}}}}"#,
+        ]
+        .join("\n");
+
+        let cutoff = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let mut seen = HashSet::new();
+        let records = parse_session_reader(Cursor::new(&jsonl), cutoff, &mut seen);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].model, "gpt-5.4");
+        assert_eq!(records[0].input_tokens, 700);
+        assert_eq!(records[0].cached_input_tokens, 300);
+        assert_eq!(records[0].output_tokens, 100);
+        assert_eq!(records[0].reasoning_tokens, 20);
+        assert_eq!(records[0].total_tokens, 1120);
+
+        assert_eq!(records[1].model, "gpt-5.4");
+        assert_eq!(records[1].input_tokens, 300);
+        assert_eq!(records[1].cached_input_tokens, 200);
+        assert_eq!(records[1].output_tokens, 50);
+        assert_eq!(records[1].reasoning_tokens, 30);
+        assert_eq!(records[1].total_tokens, 580);
+
+        // Verify `.jsonl.zst` reading & sibling deduplication (.jsonl wins over .jsonl.zst).
+        let base = env::temp_dir().join(format!(
+            "agy-usage-codex-zst-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let sess_dir = base.join("sessions").join("2026").join("12").join("01");
+        fs::create_dir_all(&sess_dir).unwrap();
+
+        let compressed = zstd::stream::encode_all(Cursor::new(jsonl.as_bytes()), 1).unwrap();
+        fs::write(sess_dir.join("rollout-only-zst.jsonl.zst"), &compressed).unwrap();
+        // Sibling pair with same logical name -> must only be counted once.
+        fs::write(sess_dir.join("rollout-dup.jsonl"), &jsonl).unwrap();
+        fs::write(sess_dir.join("rollout-dup.jsonl.zst"), &compressed).unwrap();
+
+        let (sessions, scanned) = scan_codex_dir(&base, cutoff, SystemTime::UNIX_EPOCH);
+        let _ = fs::remove_dir_all(&base);
+
+        assert_eq!(sessions, 2);
+        assert_eq!(scanned.len(), 4);
     }
 
     #[test]

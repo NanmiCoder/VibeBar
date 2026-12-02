@@ -50,6 +50,7 @@
         codex: "#6366F1",
         antigravity: "#3186FF",
         gemini: "#3186FF",
+        grok: "#CBD5E1",
       },
       watermarkAlpha: 0.52,
     },
@@ -95,6 +96,7 @@
         codex: "#4F46E5",
         antigravity: "#2563EB",
         gemini: "#2563EB",
+        grok: "#1F2937",
       },
       watermarkAlpha: 0.56,
     },
@@ -120,6 +122,7 @@
     antigravity: { name: "Antigravity", short: "Agy", icon: "./icons/antigravity-color.svg" },
     codex: { name: "Codex", short: "Codex", icon: "./icons/codex-color.svg" },
     claude: { name: "Claude Code", short: "Claude", icon: "./icons/claude-color.svg" },
+    grok: { name: "Grok", short: "Grok", icon: "./icons/grok-color.svg" },
   };
 
   const SOURCE_SHORT = {
@@ -127,6 +130,7 @@
     gemini: "Gemini",
     codex: "Codex",
     claude: "Claude",
+    grok: "Grok",
   };
 
   const iconCache = new Map();
@@ -225,6 +229,7 @@
     }
     if (scope === "codex") return addTotals(emptyTotals(), dayPoint.codex);
     if (scope === "claude") return addTotals(emptyTotals(), dayPoint.claude);
+    if (scope === "grok") return addTotals(emptyTotals(), dayPoint.grok);
     return addTotals(emptyTotals(), dayPoint.totals);
   }
 
@@ -247,34 +252,13 @@
     return next;
   }
 
-  function suggestDefaultRange(report, scope) {
-    if (!report || !Array.isArray(report.daily) || !report.daily.length) {
-      return "90d";
-    }
-    const todayDate = parseIsoDate(report.today) || new Date();
-    let earliest = null;
-    for (const pt of report.daily) {
-      const t = extractDayScopeTotals(pt, scope);
-      if (t.total_tokens > 0) {
-        const dt = parseIsoDate(pt.date);
-        if (dt && (!earliest || dt < earliest)) {
-          earliest = dt;
-        }
-      }
-    }
-    if (!earliest) return "90d";
-    const spanDays = Math.round((todayDate.getTime() - earliest.getTime()) / 86_400_000);
-    return spanDays > 95 ? "6m" : "90d";
+  function suggestDefaultRange(_report, _scope) {
+    return "30d";
   }
 
   function extractTopModels(report, scope, range, totalScopeTokens) {
     if (!report) return [];
-    const raw =
-      range === "1y"
-        ? report.models_1y
-        : range === "6m"
-          ? report.models_6m
-          : report.models_90d;
+    const raw = range === "90d" ? report.models_90d : report.models_30d;
     if (!Array.isArray(raw) || !raw.length) return [];
 
     const filtered = raw.filter((row) => {
@@ -309,7 +293,9 @@
   }
 
   function buildShareModel(report, scope, range) {
-    const weeks = range === "1y" ? 53 : range === "6m" ? 26 : 13;
+    const is30d = range === "30d";
+    const cols = is30d ? 10 : 13;
+    const rows = is30d ? 3 : 7;
     const todayDate = (report && parseIsoDate(report.today)) || new Date();
     const todayNorm = new Date(
       todayDate.getFullYear(),
@@ -317,7 +303,9 @@
       todayDate.getDate()
     );
     const todayDow = (todayNorm.getDay() + 6) % 7; // ISO Mon=0..Sun=6
-    const startDate = addDays(todayNorm, -((weeks - 1) * 7 + todayDow));
+    const startDate = is30d
+      ? addDays(todayNorm, -29)
+      : addDays(todayNorm, -((cols - 1) * 7 + todayDow));
 
     const byDate = new Map();
     if (report && Array.isArray(report.daily)) {
@@ -331,6 +319,7 @@
       claude: 0,
       codex: 0,
       antigravity: 0,
+      grok: 0,
     };
 
     const cells = [];
@@ -339,16 +328,13 @@
     let totalDays = 0;
     let peakCell = null;
 
-    for (let col = 0; col < weeks; col++) {
-      for (let row = 0; row < 7; row++) {
-        const dayIdx = col * 7 + row;
-        const dt = addDays(startDate, dayIdx);
-        const isFuture = dt > todayNorm;
+    if (is30d) {
+      // Exact 30-day calendar matrix arranged chronologically in 10 columns x 3 rows
+      for (let idx = 0; idx < 30; idx++) {
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const dt = addDays(startDate, idx);
         const iso = formatIsoDate(dt);
-        if (isFuture) {
-          cells.push({ col, row, date: dt, iso, future: true, tokens: 0, level: 0 });
-          continue;
-        }
         totalDays += 1;
         const pt = byDate.get(iso);
         const dayTot = extractDayScopeTotals(pt, scope);
@@ -360,6 +346,7 @@
           agentTotals.antigravity +=
             (Number(pt.antigravity?.total_tokens) || 0) +
             (Number(pt.gemini?.total_tokens) || 0);
+          agentTotals.grok += Number(pt.grok?.total_tokens) || 0;
         }
 
         const val = dayTot.total_tokens;
@@ -372,6 +359,44 @@
           }
         }
         cells.push(cell);
+      }
+    } else {
+      // Classic 13-week ISO Mon..Sun activity matrix (~90 days)
+      for (let col = 0; col < cols; col++) {
+        for (let row = 0; row < rows; row++) {
+          const dayIdx = col * 7 + row;
+          const dt = addDays(startDate, dayIdx);
+          const isFuture = dt > todayNorm;
+          const iso = formatIsoDate(dt);
+          if (isFuture) {
+            cells.push({ col, row, date: dt, iso, future: true, tokens: 0, level: 0 });
+            continue;
+          }
+          totalDays += 1;
+          const pt = byDate.get(iso);
+          const dayTot = extractDayScopeTotals(pt, scope);
+          addTotals(totals, dayTot);
+
+          if (pt) {
+            agentTotals.claude += Number(pt.claude?.total_tokens) || 0;
+            agentTotals.codex += Number(pt.codex?.total_tokens) || 0;
+            agentTotals.antigravity +=
+              (Number(pt.antigravity?.total_tokens) || 0) +
+              (Number(pt.gemini?.total_tokens) || 0);
+            agentTotals.grok += Number(pt.grok?.total_tokens) || 0;
+          }
+
+          const val = dayTot.total_tokens;
+          const cell = { col, row, date: dt, iso, future: false, tokens: val, level: 0 };
+          if (val > 0) {
+            activeDays += 1;
+            activeValues.push(val);
+            if (!peakCell || val > peakCell.tokens) {
+              peakCell = cell;
+            }
+          }
+          cells.push(cell);
+        }
       }
     }
 
@@ -406,6 +431,7 @@
       { id: "claude", tokens: agentTotals.claude },
       { id: "codex", tokens: agentTotals.codex },
       { id: "antigravity", tokens: agentTotals.antigravity },
+      { id: "grok", tokens: agentTotals.grok },
     ]
       .filter((a) => a.tokens > 0)
       .sort((a, b) => b.tokens - a.tokens);
@@ -420,7 +446,9 @@
     return {
       scope,
       range,
-      weeks,
+      cols,
+      rows,
+      weeks: cols,
       startDate,
       endDate: todayNorm,
       cells,
@@ -473,7 +501,7 @@
     const entry = iconCache.get(id);
     if (!entry || !entry.loaded) return false;
     ctx.save();
-    if (id === "codex") {
+    if (id === "codex" || id === "grok") {
       roundRectPath(ctx, x, y, size, size, 3.5);
       ctx.clip();
     }
@@ -485,16 +513,24 @@
   function formatHorizonLabel(startDate, endDate, range, lang) {
     const sy = startDate.getFullYear();
     const sm = startDate.getMonth();
+    const sd = startDate.getDate();
     const ey = endDate.getFullYear();
     const em = endDate.getMonth();
+    const ed = endDate.getDate();
+    if (range === "30d") {
+      if (lang === "zh") {
+        const sStr = `${String(sm + 1).padStart(2, "0")}.${String(sd).padStart(2, "0")}`;
+        const eStr = `${String(em + 1).padStart(2, "0")}.${String(ed).padStart(2, "0")}`;
+        return `${sStr} – ${eStr} · 30天`;
+      }
+      return `${MONTHS_EN_UPPER[sm]} ${sd} – ${MONTHS_EN_UPPER[em]} ${ed} · 30D`;
+    }
     if (lang === "zh") {
-      const rLabel = range === "1y" ? "1年" : range === "6m" ? "半年" : "90天";
       const sStr = `${sy}.${String(sm + 1).padStart(2, "0")}`;
       const eStr = `${ey}.${String(em + 1).padStart(2, "0")}`;
-      return `${sStr} – ${eStr} · ${rLabel}`;
+      return `${sStr} – ${eStr} · 90天`;
     }
-    const rLabel = range === "1y" ? "1Y" : range === "6m" ? "6M" : "90D";
-    return `${MONTHS_EN_UPPER[sm]} ${sy} – ${MONTHS_EN_UPPER[em]} ${ey} · ${rLabel}`;
+    return `${MONTHS_EN_UPPER[sm]} ${sy} – ${MONTHS_EN_UPPER[em]} ${ey} · 90D`;
   }
 
   function formatShortDate(date, lang) {
@@ -517,7 +553,7 @@
     const {
       report = null,
       scope = "all",
-      range = "90d",
+      range = "30d",
       theme: themeName = "obsidian",
       lang = "en",
       loading = false,
@@ -619,7 +655,7 @@
       const iconsToDraw =
         model.agentBreakdown.length > 0
           ? model.agentBreakdown.map((a) => a.id)
-          : ["antigravity", "codex", "claude"];
+          : ["antigravity", "codex", "claude", "grok"];
       for (const pid of iconsToDraw) {
         roundRectPath(ctx, curX, headerCy - 11, 22, 22, 6);
         ctx.fillStyle = th.pillBg;
@@ -1111,24 +1147,19 @@
     // Compact Heatmap Matrix + Companion Telemetry
     let gridX = trayX + 20;
     let gridY, cellSize, cellGap, cellR;
-    if (range === "90d") {
+    if (range === "30d") {
+      cellSize = 18;
+      cellGap = 5;
+      cellR = 4.5;
+      gridY = trayY + 41;
+    } else {
       cellSize = 10.5;
       cellGap = 2.5;
       cellR = 2.5;
       gridY = trayY + 31;
-    } else if (range === "6m") {
-      cellSize = 10;
-      cellGap = 2.5;
-      cellR = 2.2;
-      gridY = trayY + 32;
-    } else {
-      cellSize = 10;
-      cellGap = 2;
-      cellR = 2;
-      gridY = trayY + 33;
     }
     const stride = cellSize + cellGap;
-    const gridW = model.weeks * cellSize + (model.weeks - 1) * cellGap;
+    const gridW = model.cols * cellSize + (model.cols - 1) * cellGap;
 
     for (const c of model.cells) {
       if (c.future) continue;
@@ -1177,7 +1208,7 @@
       model.activeDays > 0 ? formatTokensCompact(model.activeAvg, lang) : "--";
     const avgUnitStr = model.activeDays > 0 ? (isZh ? "/天" : "/d") : "";
 
-    const divX = Math.round(gridX + gridW + (range === "1y" ? 18 : 24));
+    const divX = Math.round(gridX + gridW + 24);
     ctx.strokeStyle = th.hairline;
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -1185,96 +1216,65 @@
     ctx.lineTo(divX + 0.5, trayY + trayH - 14);
     ctx.stroke();
 
-    const statsLeft = divX + (range === "1y" ? 16 : 22);
+    const statsLeft = divX + 22;
     const statsRight = trayX + trayW - 20;
     const statsW = statsRight - statsLeft;
 
-    if (range === "1y") {
-      // Compact 3-row stack beside 53-week matrix
-      const rows = [
-        {
-          label: isZh ? "活跃" : "ACTIVE",
-          val: `${activeValStr}${isZh ? "天" : "d"}`,
-        },
-        {
-          label: isZh ? "峰值" : "PEAK",
-          val: peakValStr,
-        },
-        {
-          label: isZh ? "日均" : "AVG",
-          val: avgValStr,
-        },
-      ];
-      rows.forEach((r, i) => {
-        const ry = trayY + 41 + i * 28;
-        ctx.textAlign = "left";
-        ctx.textBaseline = "middle";
-        ctx.font = `600 10px ${FONT_SANS}`;
+    // 3 crisp horizontal telemetry columns beside 30D / 90D matrix
+    const colW = statsW / 3;
+    const cols = [
+      {
+        label: isZh ? "活跃天数" : "ACTIVE DAYS",
+        val: activeValStr,
+        sub: activeDenomStr,
+        meta: isZh ? "有消耗记录" : "logged days",
+      },
+      {
+        label: isZh ? "单日峰值" : "PEAK DAY",
+        val: peakValStr,
+        sub: "",
+        meta: peakDateStr || "--",
+      },
+      {
+        label: isZh ? "活跃日均" : "ACTIVE AVG",
+        val: avgValStr,
+        sub: avgUnitStr,
+        meta: isZh ? "按活跃日计" : "per active day",
+      },
+    ];
+
+    cols.forEach((c, i) => {
+      const cx = statsLeft + i * colW;
+      if (i > 0) {
+        ctx.strokeStyle = th.hairline;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(Math.round(cx - 10) + 0.5, trayY + 38);
+        ctx.lineTo(Math.round(cx - 10) + 0.5, trayY + trayH - 18);
+        ctx.stroke();
+      }
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "alphabetic";
+      ctx.font = `700 10px ${FONT_SANS}`;
+      ctx.fillStyle = th.ink3;
+      ctx.fillText(c.label, cx, trayY + 48);
+
+      ctx.font = `700 22px ${FONT_SANS}`;
+      ctx.fillStyle = th.ink1;
+      ctx.fillText(c.val, cx, trayY + 80);
+      const vw = ctx.measureText(c.val).width;
+
+      if (c.sub) {
+        ctx.font = `500 11.5px ${isZh ? FONT_SANS : FONT_MONO}`;
         ctx.fillStyle = th.ink3;
-        ctx.fillText(r.label, statsLeft, ry);
+        ctx.fillText(c.sub, cx + vw + 4, trayY + 79);
+      }
 
-        ctx.textAlign = "right";
-        ctx.font = `700 13px ${isZh ? FONT_SANS : FONT_MONO}`;
-        ctx.fillStyle = th.ink1;
-        ctx.fillText(r.val, statsRight, ry);
-      });
-    } else {
-      // 3 crisp horizontal telemetry columns beside 90D / 6M matrix
-      const colW = statsW / 3;
-      const cols = [
-        {
-          label: isZh ? "活跃天数" : "ACTIVE DAYS",
-          val: activeValStr,
-          sub: activeDenomStr,
-          meta: isZh ? "有消耗记录" : "logged days",
-        },
-        {
-          label: isZh ? "单日峰值" : "PEAK DAY",
-          val: peakValStr,
-          sub: "",
-          meta: peakDateStr || "--",
-        },
-        {
-          label: isZh ? "活跃日均" : "ACTIVE AVG",
-          val: avgValStr,
-          sub: avgUnitStr,
-          meta: isZh ? "按活跃日计" : "per active day",
-        },
-      ];
-
-      cols.forEach((c, i) => {
-        const cx = statsLeft + i * colW;
-        if (i > 0) {
-          ctx.strokeStyle = th.hairline;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(Math.round(cx - 10) + 0.5, trayY + 38);
-          ctx.lineTo(Math.round(cx - 10) + 0.5, trayY + trayH - 18);
-          ctx.stroke();
-        }
-
-        ctx.textAlign = "left";
-        ctx.textBaseline = "alphabetic";
-        ctx.font = `700 10px ${FONT_SANS}`;
-        ctx.fillStyle = th.ink3;
-        ctx.fillText(c.label, cx, trayY + 48);
-
-        ctx.font = `700 ${range === "6m" ? 20 : 22}px ${FONT_SANS}`;
-        ctx.fillStyle = th.ink1;
-        ctx.fillText(c.val, cx, trayY + 80);
-        const vw = ctx.measureText(c.val).width;
-
-        if (c.sub) {
-          ctx.font = `500 11.5px ${isZh ? FONT_SANS : FONT_MONO}`;
-          ctx.fillStyle = th.ink3;
-          ctx.fillText(c.sub, cx + vw + 4, trayY + 79);
-        }
-
-        ctx.font = `500 10.5px ${isZh ? FONT_SANS : FONT_MONO}`;
-        ctx.fillStyle = th.ink3;
-        ctx.fillText(c.meta, cx, trayY + 104);
-      });
-    }
+      ctx.font = `500 10.5px ${isZh ? FONT_SANS : FONT_MONO}`;
+      ctx.fillStyle = th.ink3;
+      ctx.fillText(c.meta, cx, trayY + 104);
+    });
 
     // 8. Whisper-Quiet Bottom-Right GitHub URL + VibeBar Maker's Stamp (bottom-left stays clean)
     ctx.save();

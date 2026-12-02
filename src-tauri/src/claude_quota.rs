@@ -1736,8 +1736,8 @@ fn scan_jsonl_file_into(
         let raw_input = sane_tok(usage.input_tokens);
         let cache_create = sane_tok(usage.cache_creation_input_tokens);
         let cache_read = sane_tok(usage.cache_read_input_tokens);
-        let output = sane_tok(usage.output_tokens);
-        let reasoning = usage
+        let raw_output = sane_tok(usage.output_tokens);
+        let raw_reasoning = usage
             .output_tokens_details
             .as_ref()
             .map(|d| sane_tok(d.thinking_tokens))
@@ -1745,17 +1745,19 @@ fn scan_jsonl_file_into(
 
         let input_tokens = raw_input.saturating_add(cache_create);
         let cached_input_tokens = cache_read;
-        let output_tokens = output;
         // In Anthropic API usage, `output_tokens` already includes thinking tokens.
+        // Store visible output exclusive of `reasoning_tokens` so all providers satisfy
+        // `input_tokens + cached_input_tokens + output_tokens + reasoning_tokens == total_tokens`
+        // and UI breakdowns (`output + reasoning`) never double-count thinking tokens.
+        let reasoning_tokens = raw_reasoning.min(raw_output);
+        let output_tokens = raw_output.saturating_sub(reasoning_tokens);
         let total_tokens = raw_input
             .saturating_add(cache_create)
             .saturating_add(cache_read)
-            .saturating_add(output);
+            .saturating_add(raw_output);
         if total_tokens == 0 {
             continue;
         }
-
-        file_has_usage = true;
 
         let record = ProviderTokenRecord {
             local_date,
@@ -1763,7 +1765,7 @@ fn scan_jsonl_file_into(
             input_tokens,
             cached_input_tokens,
             output_tokens,
-            reasoning_tokens: reasoning,
+            reasoning_tokens,
             total_tokens,
             turns: 1,
         };
@@ -1777,8 +1779,12 @@ fn scan_jsonl_file_into(
         if let Some(id) = msg_id {
             if let Some(&idx) = id_to_idx.get(id) {
                 let existing = &deduped[idx];
-                if record.output_tokens > existing.output_tokens
-                    || (record.output_tokens == existing.output_tokens
+                let new_combined_out = record.output_tokens.saturating_add(record.reasoning_tokens);
+                let old_combined_out = existing
+                    .output_tokens
+                    .saturating_add(existing.reasoning_tokens);
+                if new_combined_out > old_combined_out
+                    || (new_combined_out == old_combined_out
                         && record.total_tokens > existing.total_tokens)
                 {
                     deduped[idx] = record;
@@ -1786,9 +1792,11 @@ fn scan_jsonl_file_into(
             } else {
                 id_to_idx.insert(id.to_string(), deduped.len());
                 deduped.push(record);
+                file_has_usage = true;
             }
         } else {
             deduped.push(record);
+            file_has_usage = true;
         }
     }
 
@@ -2186,10 +2194,17 @@ Extra usage: 50% used ($25.00 / $50.00) · resets Jan 1
             .expect("deduped sonnet record");
         assert_eq!(dup_rec.input_tokens, 300); // 100 raw + 200 cache_create
         assert_eq!(dup_rec.cached_input_tokens, 500);
-        assert_eq!(dup_rec.output_tokens, 85);
+        // Output stored exclusive of thinking tokens (85 - 30 = 55) so input + cached + output + reasoning == total.
+        assert_eq!(dup_rec.output_tokens, 55);
         assert_eq!(dup_rec.reasoning_tokens, 30);
-        // Total = 100 + 200 + 500 + 85 = 885 (thinking tokens not double-added)
         assert_eq!(dup_rec.total_tokens, 885);
+        assert_eq!(
+            dup_rec.input_tokens
+                + dup_rec.cached_input_tokens
+                + dup_rec.output_tokens
+                + dup_rec.reasoning_tokens,
+            dup_rec.total_tokens
+        );
         assert_eq!(dup_rec.turns, 1);
 
         let req_rec = records
@@ -2244,8 +2259,9 @@ Extra usage: 50% used ($25.00 / $50.00) · resets Jan 1
 
         let _ = fs::remove_dir_all(&root);
 
-        // All 3 files had valid usage entries, while global dedup collapses msg_shared into 1 record.
-        assert_eq!(sessions, 3);
+        // Global dedup collapses msg_shared into 1 record; acompact only mirrored msg_shared
+        // without contributing any new unique message, so 2 unique sessions contributed usage.
+        assert_eq!(sessions, 2);
         assert_eq!(records.len(), 2);
 
         let shared = records

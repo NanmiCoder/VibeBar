@@ -2,7 +2,7 @@
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
 
-  const PROVIDERS = ["antigravity", "codex", "claude"];
+  const PROVIDERS = ["antigravity", "codex", "claude", "grok"];
 
   const PROVIDER_META = {
     antigravity: {
@@ -56,6 +56,23 @@
       dotId: "cli-dot-claude",
       statusId: "cli-status-claude",
     },
+    grok: {
+      id: "grok",
+      name: "Grok",
+      shortName: "Grok",
+      cliName: "grok",
+      engineBadge: "Grok Build ACP",
+      engineBadgeZh: "Grok 官方协议",
+      poolsBadge: "JSON-RPC",
+      poolsBadgeZh: "JSON-RPC",
+      logHint: "~/.grok/sessions",
+      installCmd: null,
+      loginCmd: "grok login",
+      customPathKey: "custom_grok_path",
+      inputId: "opt-grok-path",
+      dotId: "cli-dot-grok",
+      statusId: "cli-status-grok",
+    },
   };
 
   const I18N = {
@@ -83,6 +100,7 @@
         antigravity: "5-Hour Window",
         codex: "5-Hour Limit",
         claude: "Session (5H)",
+        grok: "Session",
       },
       kpiWeekly: "Weekly Pool",
       kpiTokens: (rangeLabel) => `Tokens (${rangeLabel})`,
@@ -102,10 +120,15 @@
       apiKeyTitle: "API Key Mode",
       apiKeyDesc:
         "No subscription quota window — offline local token analytics remain active.",
+      teamPlanTitle: "Team Plan",
+      teamPlanDesc:
+        "Team workspaces do not expose a personal quota window — offline local token analytics remain active.",
       recheckBtn: "Re-check",
       cliNotFoundTitle: (name) => `${name} CLI not found`,
       cliNotFoundAgy:
         "Install official Antigravity CLI (antigravity.google) & run `agy` to sign in, or set its path in Settings.",
+      cliNotFoundGrok:
+        "Install official Grok Build CLI and run `grok login` to sign in, or set its path in Settings.",
       cliNotFoundInstall: (name, loginCmd) =>
         `Install official ${name} CLI and run \`${loginCmd}\` to sign in, or set a custom path in Settings.`,
       cliNotLoggedInTitle: (name) => `Sign in to ${name}`,
@@ -125,6 +148,7 @@
       obsidianChecking: "Checking…",
       obsidianApiKey: "API Key",
       obsidianApiKeySub: "Offline logs active",
+      obsidianTeamSub: "Team plan · offline logs",
       obsidianNotInstalled: "Not installed",
       obsidianNotInstalledSub: "Set up in Settings",
       obsidianDetectedClis: (n) =>
@@ -146,6 +170,7 @@
       srcCodex: "Codex",
       srcClaude: "Claude",
       srcClaudeFull: "Claude Code",
+      srcGrok: "Grok",
       sessionsCount: (n) => (n === 1 ? "1 session" : `${n} sessions`),
       chartMetricTotal: "Local Tokens",
       chartMetricBreakdown: "Today Breakdown",
@@ -188,7 +213,7 @@
       helpRefreshRandomHtml: (tierLabel, base, idleMax) =>
         `Random jitter (<strong>${tierLabel}</strong> ${base}) with irregular seconds. Auto-steps up to ${idleMax} when idle (further on errors), and resets when active.`,
       helpRefreshFixedHtml: (m) =>
-        `Runs detected official CLIs (<code>agy</code>, <code>codex</code>, <code>claude</code>) on a fixed low-frequency interval (every ${m}m).`,
+        `Runs detected official CLIs (<code>agy</code>, <code>codex</code>, <code>claude</code>, <code>grok</code>) on a fixed low-frequency interval (every ${m}m).`,
       helpRefreshManualHtml:
         "Manual-only mode keeps 0 background wakeups. Runs official CLIs only when you click refresh.",
       settingsTrayProvider: "Menu Bar Provider",
@@ -208,7 +233,7 @@
       toastCloseTitle: "Dismiss",
       trustTitle: "Zero-OAuth Compliance Guarantee",
       trustDesc:
-        "All 3 official CLIs (agy, codex, claude) run locally with zero credential reading and zero HTTP calls from this app. Token analytics reads local logs offline.",
+        "All 4 official CLIs (agy, codex, claude, grok) run locally with zero credential reading and zero HTTP calls from this app. Token analytics reads local logs offline.",
       settingsDisplay: "Display & CLI Paths",
       trayTitleLabel: "Menu bar percentage",
       trayTitleSub: "macOS top menu bar only",
@@ -242,9 +267,8 @@
       daysAgo: (n) => `${n}d ago`,
       weekdays: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
       shareScopeAll: "All",
+      shareRange30d: "30D",
       shareRange90d: "90D",
-      shareRange6m: "6M",
-      shareRange1y: "1Y",
       shareThemeDark: "Obsidian dark card",
       shareThemeLight: "Alabaster light card",
       shareCopy: "Copy Image",
@@ -283,6 +307,7 @@
         antigravity: "5小时额度",
         codex: "5小时限额",
         claude: "当前会话",
+        grok: "当前会话",
       },
       kpiWeekly: "每周总额度",
       kpiTokens: (rangeLabel) => `${rangeLabel} 消耗`,
@@ -302,10 +327,15 @@
       apiKeyTitle: "API Key 模式",
       apiKeyDesc:
         "无订阅额度窗口；右侧本地离线 Token 统计继续正常运行。",
+      teamPlanTitle: "Team 团队计划",
+      teamPlanDesc:
+        "团队空间不提供个人订阅额度窗口；右侧本地离线 Token 统计继续正常运行。",
       recheckBtn: "重新检查",
       cliNotFoundTitle: (name) => `未检测到 ${name} CLI`,
       cliNotFoundAgy:
         "请先安装官方 Antigravity CLI（antigravity.google）并运行 agy 登录，或在设置中指定路径。",
+      cliNotFoundGrok:
+        "请先安装官方 Grok Build CLI 并运行 `grok login` 登录，或在设置中手动指定路径。",
       cliNotFoundInstall: (name, loginCmd) =>
         `请先安装官方 ${name} CLI 并运行 \`${loginCmd}\` 登录，或在设置中手动指定路径。`,
       cliNotLoggedInTitle: (name) => `尚未登录 ${name}`,
@@ -325,6 +355,7 @@
       obsidianChecking: "查询中",
       obsidianApiKey: "API Key",
       obsidianApiKeySub: "离线统计运行中",
+      obsidianTeamSub: "团队计划 · 离线统计",
       obsidianNotInstalled: "未安装",
       obsidianNotInstalledSub: "可在设置中配置",
       obsidianDetectedClis: (n) => `已检测到 ${n} 个官方 CLI`,
@@ -345,6 +376,7 @@
       srcCodex: "Codex",
       srcClaude: "Claude",
       srcClaudeFull: "Claude Code",
+      srcGrok: "Grok",
       sessionsCount: (n) => `${n} 个会话`,
       chartMetricTotal: "本地消耗",
       chartMetricBreakdown: "今日构成",
@@ -387,7 +419,7 @@
       helpRefreshRandomHtml: (tierLabel, base, idleMax) =>
         `默认随机抖动（<strong>${tierLabel}</strong> ${base}，秒级分散）；额度无变化时最高放缓至 ${idleMax}（异常时进一步退避），活跃后即恢复。`,
       helpRefreshFixedHtml: (m) =>
-        `按固定低频周期（每 ${m} 分钟）刷新已安装的官方 CLI（<code>agy</code>、<code>codex</code>、<code>claude</code>）。`,
+        `按固定低频周期（每 ${m} 分钟）刷新已安装的官方 CLI（<code>agy</code>、<code>codex</code>、<code>claude</code>、<code>grok</code>）。`,
       helpRefreshManualHtml:
         "手动模式零后台唤醒；仅在你主动点击刷新时调用官方 CLI。",
       settingsTrayProvider: "状态栏显示来源",
@@ -407,7 +439,7 @@
       toastCloseTitle: "关闭提醒",
       trustTitle: "零封号风险 · 合规架构保障",
       trustDesc:
-        "全部 3 款官方 CLI（agy、codex、claude）均在本地直接运行，本应用零凭据读取、零发起 HTTP 请求；Token 统计纯离线扫描本地日志。",
+        "全部 4 款官方 CLI（agy、codex、claude、grok）均在本地直接运行，本应用零凭据读取、零发起 HTTP 请求；Token 统计纯离线扫描本地日志。",
       settingsDisplay: "显示与 CLI 路径",
       trayTitleLabel: "顶部状态栏显示剩余百分比",
       trayTitleSub: "仅 macOS 顶部菜单栏生效",
@@ -441,9 +473,8 @@
       daysAgo: (n) => `${n}d 前`,
       weekdays: ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
       shareScopeAll: "全部",
+      shareRange30d: "30天",
       shareRange90d: "90天",
-      shareRange6m: "半年",
-      shareRange1y: "1年",
       shareThemeDark: "暗夜曜石风格",
       shareThemeLight: "瑞士纸白风格",
       shareCopy: "复制图片",
@@ -506,7 +537,7 @@
     cooldownDeadlines: new Map(),
     cooldownClearTimer: null,
     shareScope: "all", // "all" | "antigravity" | "codex" | "claude"
-    shareRange: "90d", // "90d" | "6m" | "1y"
+    shareRange: "30d", // "30d" | "90d"
     shareRangeLocked: false,
     shareTheme: "obsidian", // "obsidian" | "alabaster"
     heatmapReport: null,
@@ -758,6 +789,13 @@
     return /api\s*key|bedrock|vertex|foundry/i.test(String(snap.plan || ""));
   }
 
+  function isTeamNoPersonalQuota(snap) {
+    if (!snap) return false;
+    const groups = snap.groups || [];
+    if (groups.length > 0) return false;
+    return snap.provider === "grok" && /\bteam\b/i.test(String(snap.plan || ""));
+  }
+
   function getPrimaryGroup(snapshot, providerId = getActiveProvider()) {
     if (!snapshot || !snapshot.groups || !snapshot.groups.length) return null;
     if (providerId === "antigravity") {
@@ -782,6 +820,13 @@
         }) || snapshot.groups[0]
       );
     }
+    if (providerId === "grok") {
+      return (
+        snapshot.groups.find((g) =>
+          (g.name || "").toLowerCase().includes("grok")
+        ) || snapshot.groups[0]
+      );
+    }
     return snapshot.groups[0];
   }
 
@@ -799,6 +844,9 @@
     if (!snap) return null;
     if (isApiKeyMode(snap)) {
       return { text: "API", pct: null, low: false, isApi: true };
+    }
+    if (isTeamNoPersonalQuota(snap)) {
+      return { text: "Team", pct: null, low: false, isApi: true };
     }
     const primary = getPrimaryGroup(snap, pState.provider);
     if (!primary) return null;
@@ -818,7 +866,7 @@
 
   function getScanPathHint() {
     if (state.tokenScope === "all") {
-      return "~/.gemini · ~/.codex · ~/.claude";
+      return "~/.gemini · ~/.codex · ~/.claude · ~/.grok";
     }
     return getProviderMeta(getActiveProvider()).logHint;
   }
@@ -826,7 +874,7 @@
   function getEffectiveTokenSource() {
     if (state.tokenScope === "all") {
       if (
-        ["all", "antigravity", "gemini", "codex", "claude"].includes(
+        ["all", "antigravity", "gemini", "codex", "claude", "grok"].includes(
           state.tokenSource
         )
       ) {
@@ -854,6 +902,7 @@
     if (key === "gemini") return rangeData.gemini || null;
     if (key === "codex") return rangeData.codex || null;
     if (key === "claude") return rangeData.claude || null;
+    if (key === "grok") return rangeData.grok || null;
     return rangeData.totals || null;
   }
 
@@ -867,6 +916,7 @@
     if (s === "gemini") return "Gemini";
     if (s === "codex") return "Codex";
     if (s === "claude") return "Claude";
+    if (s === "grok") return "Grok";
     return s || "";
   }
 
@@ -878,7 +928,8 @@
       .replace(/^CLAUDE AND GPT$/i, "Claude & GPT")
       .replace(/^GEMINI$/i, "Gemini")
       .replace(/^CLAUDE$/i, "Claude")
-      .replace(/^CODEX$/i, "Codex");
+      .replace(/^CODEX$/i, "Codex")
+      .replace(/^GROK$/i, "Grok");
   }
 
   function applyStaticStrings() {
@@ -894,12 +945,10 @@
 
     const shareScopeAllLbl = $("share-scope-all-label");
     if (shareScopeAllLbl) shareScopeAllLbl.textContent = dict.shareScopeAll;
+    const r30 = $("share-range-30d");
+    if (r30) r30.textContent = dict.shareRange30d;
     const r90 = $("share-range-90d");
     if (r90) r90.textContent = dict.shareRange90d;
-    const r6m = $("share-range-6m");
-    if (r6m) r6m.textContent = dict.shareRange6m;
-    const r1y = $("share-range-1y");
-    if (r1y) r1y.textContent = dict.shareRange1y;
     const thObs = $("share-theme-obsidian");
     if (thObs) {
       thObs.title = dict.shareThemeDark;
@@ -984,6 +1033,8 @@
     $("opt-agy-path").placeholder = dict.cliPathPlaceholder("agy");
     $("opt-codex-path").placeholder = dict.cliPathPlaceholder("codex");
     $("opt-claude-path").placeholder = dict.cliPathPlaceholder("claude");
+    const grokPathEl = $("opt-grok-path");
+    if (grokPathEl) grokPathEl.placeholder = dict.cliPathPlaceholder("grok");
     $("btn-save-paths").textContent = dict.saveBtn;
     $("btn-back").textContent = dict.backBtn;
     $("btn-quit").textContent = dict.quitBtn;
@@ -1520,27 +1571,41 @@
     const primary = getPrimaryGroup(snap, activePid);
     const card = $("gauge-card");
 
-    // Case 1: API Key / cloud API billing mode (groups empty, non-subscription plan)
-    if (isApiKeyMode(snap)) {
+    // Case 1: API Key / cloud API billing mode or Team plan without personal quota window
+    if (isApiKeyMode(snap) || isTeamNoPersonalQuota(snap)) {
       state.lastGaugePct = null;
-      const apiPlanLabel = String(snap?.plan || "API Key").trim() || "API Key";
-      const apiTitle = /api\s*key/i.test(apiPlanLabel)
-        ? dict.apiKeyTitle
-        : apiPlanLabel;
+      const isTeam = isTeamNoPersonalQuota(snap);
+      const planLabel =
+        String(snap?.plan || (isTeam ? "Team" : "API Key")).trim() ||
+        (isTeam ? "Team" : "API Key");
+      const stateTitle = isTeam
+        ? dict.teamPlanTitle
+        : /api\s*key/i.test(planLabel)
+          ? dict.apiKeyTitle
+          : planLabel;
+      const stateDesc = isTeam ? dict.teamPlanDesc : dict.apiKeyDesc;
+      const stateIconSvg = isTeam
+        ? `<svg viewBox="0 0 18 18" width="18" height="18" fill="none">
+              <circle cx="7" cy="6.6" r="2.4" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M2.8 14.1c.5-2.1 2-3.2 4.2-3.2s3.7 1.1 4.2 3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+              <circle cx="12.6" cy="7.2" r="1.9" stroke="#FF4522" stroke-width="1.5"/>
+              <path d="M11.8 11.4c1.6.2 2.8 1.1 3.3 2.7" stroke="#FF4522" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>`
+        : `<svg viewBox="0 0 18 18" width="18" height="18" fill="none">
+              <circle cx="6.2" cy="9" r="2.8" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M9 9h6.4M12.8 9v2.2M15 9v1.6" stroke="#FF4522" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>`;
       card.innerHTML = `
         <div class="card-head">
           <h2 class="card-title">${escapeHtml(dict.gaugeTitle)}</h2>
-          <span class="chip-muted">${escapeHtml(apiPlanLabel)}</span>
+          <span class="chip-muted">${escapeHtml(planLabel)}</span>
         </div>
         <div class="gauge-empty">
           <span class="gauge-state-icon" aria-hidden="true">
-            <svg viewBox="0 0 18 18" width="18" height="18" fill="none">
-              <circle cx="6.2" cy="9" r="2.8" stroke="currentColor" stroke-width="1.6"/>
-              <path d="M9 9h6.4M12.8 9v2.2M15 9v1.6" stroke="#FF4522" stroke-width="1.6" stroke-linecap="round"/>
-            </svg>
+            ${stateIconSvg}
           </span>
-          <span class="gauge-state-title">${escapeHtml(apiTitle)}</span>
-          <p class="gauge-empty-sub">${escapeHtml(dict.apiKeyDesc)}</p>
+          <span class="gauge-state-title">${escapeHtml(stateTitle)}</span>
+          <p class="gauge-empty-sub">${escapeHtml(stateDesc)}</p>
           <div class="gauge-state-actions">
             <button type="button" class="pill-btn-light pill-btn-sm" id="btn-inline-check" ${pState?.refreshing ? "disabled" : ""}>
               ${escapeHtml(pState?.refreshing ? dict.checkingBtn(meta.cliName) : dict.recheckBtn)}
@@ -1558,7 +1623,9 @@
       state.lastGaugePct = null;
       const guidance = meta.installCmd
         ? dict.cliNotFoundInstall(meta.name, meta.loginCmd)
-        : dict.cliNotFoundAgy;
+        : activePid === "grok"
+          ? dict.cliNotFoundGrok
+          : dict.cliNotFoundAgy;
       const setupCmd = meta.installCmd
         ? `${meta.installCmd} && ${meta.loginCmd}`
         : meta.loginCmd;
@@ -1595,7 +1662,7 @@
     const needsLogin =
       !primary &&
       !!pState?.detected_path &&
-      /not logged in|not signed in|sign in|auth login|codex login/i.test(
+      /not logged in|not signed in|sign in|auth login|codex login|grok login|authentication required/i.test(
         String(pState?.last_error || "")
       );
     if (needsLogin) {
@@ -1810,6 +1877,8 @@
       badgeText = dict.obsidianChecking;
     } else if (isApiKeyMode(snap)) {
       badgeText = String(snap?.plan || dict.obsidianApiKey).trim() || dict.obsidianApiKey;
+    } else if (isTeamNoPersonalQuota(snap)) {
+      badgeText = String(snap?.plan || "Team").trim() || "Team";
     } else if (!pState?.detected_path) {
       badgeText = dict.obsidianNotInstalled;
     }
@@ -1857,9 +1926,11 @@
       const summaryTooltip = pState?.detected_path || meta.engineBadge;
       const rightNote = isApiKeyMode(snap)
         ? dict.obsidianApiKeySub
-        : !pState?.detected_path
-          ? dict.obsidianNotInstalledSub
-          : dict.obsidianReady;
+        : isTeamNoPersonalQuota(snap)
+          ? dict.obsidianTeamSub
+          : !pState?.detected_path
+            ? dict.obsidianNotInstalledSub
+            : dict.obsidianReady;
       bodyHtml = `
         <div class="obsidian-pools">
           <div class="obsidian-pool-row">
@@ -1969,6 +2040,7 @@
       if (src === "gemini") return d.gemini_tokens || 0;
       if (src === "codex") return d.codex_tokens || 0;
       if (src === "claude") return d.claude_tokens || 0;
+      if (src === "grok") return d.grok_tokens || 0;
       return d.total_tokens || 0;
     };
 
@@ -1978,6 +2050,7 @@
       if (src === "gemini") return d.gemini || null;
       if (src === "codex") return d.codex || null;
       if (src === "claude") return d.claude || null;
+      if (src === "grok") return d.grok || null;
       return d.totals || null;
     };
 
@@ -2020,6 +2093,7 @@
         { label: "Gemini", value: slice.reduce((a, d) => a + (d.gemini_tokens || 0), 0) },
         { label: "Codex", value: slice.reduce((a, d) => a + (d.codex_tokens || 0), 0) },
         { label: "Claude", value: slice.reduce((a, d) => a + (d.claude_tokens || 0), 0) },
+        { label: "Grok", value: slice.reduce((a, d) => a + (d.grok_tokens || 0), 0) },
       ].filter((x) => x.value > 0);
       sums.sort((a, b) => b.value - a.value);
       return sums.length >= 2 ? sums.slice(0, 3) : [];
@@ -2183,6 +2257,7 @@
         { key: "gemini", label: dict.srcGemini },
         { key: "codex", label: dict.srcCodex },
         { key: "claude", label: dict.srcClaude },
+        { key: "grok", label: dict.srcGrok },
       ];
       return `
         <div class="source-tabs" role="tablist">
@@ -2224,7 +2299,9 @@
     const sessCount =
       activePid === "codex"
         ? state.tokenReport?.codex_sessions || 0
-        : state.tokenReport?.claude_sessions || 0;
+        : activePid === "grok"
+          ? state.tokenReport?.grok_sessions || 0
+          : state.tokenReport?.claude_sessions || 0;
     const hintText = sessCount
       ? `${meta.logHint} · ${dict.sessionsCount(sessCount)}`
       : meta.logHint;
@@ -2925,25 +3002,33 @@
       state.lastPoolsRenderKey = poolsRenderKey;
       poolsCard.dataset.provider = activePid;
 
-      if (isApiKeyMode(snap)) {
-        const apiPlanLabel = String(snap?.plan || "API Key").trim() || "API Key";
-        const apiTitle = /api\s*key/i.test(apiPlanLabel)
-          ? dict.apiKeyTitle
-          : apiPlanLabel;
+      if (isApiKeyMode(snap) || isTeamNoPersonalQuota(snap)) {
+        const isTeam = isTeamNoPersonalQuota(snap);
+        const planLabel =
+          String(snap?.plan || (isTeam ? "Team" : "API Key")).trim() ||
+          (isTeam ? "Team" : "API Key");
+        const stateTitle = isTeam
+          ? dict.teamPlanTitle
+          : /api\s*key/i.test(planLabel)
+            ? dict.apiKeyTitle
+            : planLabel;
+        const stateDesc = isTeam ? dict.teamPlanDesc : dict.apiKeyDesc;
         poolsCard.innerHTML = `
           <div class="card-head">
             <h2 class="card-title">${escapeHtml(dict.poolsCardTitle)}</h2>
-            <span class="chip-muted">${escapeHtml(apiPlanLabel)}</span>
+            <span class="chip-muted">${escapeHtml(planLabel)}</span>
           </div>
           <div class="inline-state-box">
-            <span class="gauge-state-title">${escapeHtml(apiTitle)}</span>
-            <span>${escapeHtml(dict.apiKeyDesc)}</span>
+            <span class="gauge-state-title">${escapeHtml(stateTitle)}</span>
+            <span>${escapeHtml(stateDesc)}</span>
           </div>
         `;
       } else if (!groups.length && !pState?.detected_path) {
         const guidance = meta.installCmd
           ? dict.cliNotFoundInstall(meta.name, meta.loginCmd)
-          : dict.cliNotFoundAgy;
+          : activePid === "grok"
+            ? dict.cliNotFoundGrok
+            : dict.cliNotFoundAgy;
         poolsCard.innerHTML = `
           <div class="card-head">
             <h2 class="card-title">${escapeHtml(dict.poolsCardTitle)}</h2>
@@ -4151,11 +4236,13 @@
     const agyVal = $("opt-agy-path").value.trim();
     const codexVal = $("opt-codex-path").value.trim();
     const claudeVal = $("opt-claude-path").value.trim();
+    const grokVal = ($("opt-grok-path")?.value || "").trim();
     state.dirtyPathInputs.clear();
     await saveSettingsPatch({
       custom_agy_path: agyVal || null,
       custom_codex_path: codexVal || null,
       custom_claude_path: claudeVal || null,
+      custom_grok_path: grokVal || null,
     });
   }
 
@@ -4369,7 +4456,7 @@
 
     $("btn-save-paths").addEventListener("click", () => saveAllCustomPaths());
 
-    ["opt-agy-path", "opt-codex-path", "opt-claude-path"].forEach((id) => {
+    ["opt-agy-path", "opt-codex-path", "opt-claude-path", "opt-grok-path"].forEach((id) => {
       const el = $(id);
       if (el) {
         el.addEventListener("input", () => {

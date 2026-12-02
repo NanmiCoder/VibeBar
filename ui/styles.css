@@ -2180,6 +2180,10 @@ input[type="checkbox"]:focus-visible {
   grid-template-columns: repeat(4, 1fr);
 }
 
+.seg-5 {
+  grid-template-columns: repeat(5, 1fr);
+}
+
 .seg-item {
   height: 27px;
   border: none;
@@ -2368,14 +2372,18 @@ input[type="checkbox"]:focus-visible {
 .cli-path-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  flex-shrink: 0;
+  gap: 5px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .cli-path-item {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  flex-shrink: 0;
 }
 
 .cli-path-meta {
@@ -3402,7 +3410,7 @@ input[type="checkbox"]:focus-visible {
   position: relative;
   z-index: 1;
   height: 26px;
-  padding: 0 9px;
+  padding: 0 8px;
   border: none;
   border-radius: var(--radius-pill);
   background: transparent;
@@ -3413,7 +3421,7 @@ input[type="checkbox"]:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;
@@ -3445,7 +3453,8 @@ input[type="checkbox"]:focus-visible {
   flex-shrink: 0;
 }
 
-.share-mini-icon-codex {
+.share-mini-icon-codex,
+.share-mini-icon-grok {
   border-radius: 3px;
 }
 

@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 use crate::pty_quota::{QuotaSnapshot, QuotaWindow};
-use crate::storage::{normalize_provider, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEX};
+use crate::storage::{
+    normalize_provider, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEX, PROVIDER_GROK,
+};
 
 pub const DEFAULT_ALERT_THRESHOLDS: &[u32] = &[10, 5];
 pub const MIN_ALERT_THRESHOLD: u32 = 1;
@@ -109,6 +111,13 @@ pub fn short_group_name_for(provider: &str, name: &str) -> String {
                 "Claude Sonnet".to_string()
             } else if upper.contains("OPUS") {
                 "Claude Opus".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        PROVIDER_GROK => {
+            if upper.is_empty() || upper == "GROK" || upper == "GROK MODELS" {
+                "Grok".to_string()
             } else {
                 trimmed.to_string()
             }
@@ -303,6 +312,7 @@ impl AlertTracker {
         let (group_name, group_short_name, window) = match provider_id {
             PROVIDER_CODEX => ("CODEX", "Codex", QuotaWindowKind::Weekly),
             PROVIDER_CLAUDE => ("CLAUDE MODELS", "Claude Code", QuotaWindowKind::FiveHour),
+            PROVIDER_GROK => ("GROK", "Grok", QuotaWindowKind::Weekly),
             _ => ("GEMINI MODELS", "Gemini", QuotaWindowKind::FiveHour),
         };
 
