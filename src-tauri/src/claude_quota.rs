@@ -430,7 +430,12 @@ struct CommandOutput {
     stderr: String,
 }
 
-fn build_claude_command(claude_path: &Path, sandbox_dir: &Path, args: &[&str]) -> Command {
+fn build_claude_command(
+    claude_path: &Path,
+    sandbox_dir: &Path,
+    args: &[&str],
+    proxy_plan: &crate::cli_proxy::CliProxyPlan,
+) -> Command {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
@@ -482,6 +487,7 @@ fn build_claude_command(claude_path: &Path, sandbox_dir: &Path, args: &[&str]) -
     if !path_env.is_empty() {
         cmd.env("PATH", path_env);
     }
+    proxy_plan.apply_to_std_command(&mut cmd);
 
     cmd
 }
@@ -531,8 +537,9 @@ fn run_claude_command(
     args: &[&str],
     timeout: Duration,
     label: &str,
+    proxy_plan: &crate::cli_proxy::CliProxyPlan,
 ) -> Result<CommandOutput, String> {
-    let mut cmd = build_claude_command(claude_path, sandbox_dir, args);
+    let mut cmd = build_claude_command(claude_path, sandbox_dir, args, proxy_plan);
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to launch official `claude` CLI ({label}): {e}"))?;
@@ -1471,15 +1478,24 @@ pub fn fetch_live_quota(
     };
 
     let overall_deadline = Instant::now() + timeout;
+    let proxy_plan = crate::cli_proxy::resolve_cli_proxy_plan();
 
     // Run `claude --version` concurrently with Step A so it adds zero wall-clock latency.
     let ver_path = claude_path.clone();
     let ver_sandbox = sandbox_dir.clone();
     let ver_timeout = timeout.min(Duration::from_secs(4));
+    let ver_proxy_plan = proxy_plan.clone();
     let version_handle = thread::spawn(move || {
-        run_claude_command(&ver_path, &ver_sandbox, &["--version"], ver_timeout, "--version")
-            .ok()
-            .and_then(|out| parse_cli_version(&out.stdout))
+        run_claude_command(
+            &ver_path,
+            &ver_sandbox,
+            &["--version"],
+            ver_timeout,
+            "--version",
+            &ver_proxy_plan,
+        )
+        .ok()
+        .and_then(|out| parse_cli_version(&out.stdout))
     });
 
     // Step A: `claude auth status` (~0.14s)
@@ -1495,6 +1511,7 @@ pub fn fetch_live_quota(
         &["auth", "status"],
         step_a_timeout,
         "auth status",
+        &proxy_plan,
     )?;
 
     let auth_status = parse_auth_status(&auth_out.stdout)
@@ -1561,6 +1578,7 @@ pub fn fetch_live_quota(
         ],
         step_b_timeout,
         "/usage",
+        &proxy_plan,
     )?;
 
     let cli_version = version_handle.join().ok().flatten();

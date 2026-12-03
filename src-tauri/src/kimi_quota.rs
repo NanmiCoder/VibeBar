@@ -404,6 +404,7 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("NO_COLOR", "0");
+    crate::cli_proxy::resolve_cli_proxy_plan().apply_to_pty_command(&mut cmd);
 
     let child = pair
         .slave

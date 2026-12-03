@@ -21,13 +21,14 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::claude_quota::{self, ProviderTokenRecord as ClaudeTokenRecord};
+use crate::codebuddy_quota::{self, CodebuddyUsageRecord};
 use crate::codex_quota;
 use crate::grok_quota;
 use crate::kimi_quota;
 use crate::minimax_quota::{self, MinimaxDbPaths};
 use crate::storage::{
-    ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEX, PROVIDER_GROK,
-    PROVIDER_KIMI, PROVIDER_MINIMAX,
+    ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEBUDDY, PROVIDER_CODEX,
+    PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX,
 };
 use crate::token_usage::{
     self, AntigravityCandidate, HeatmapUsageReport, LocalTokenUsageReport, TokenTotals, UsageEvent,
@@ -67,6 +68,7 @@ pub fn expected_parser_version(provider: &str) -> u32 {
         PROVIDER_GROK => 1,
         PROVIDER_KIMI => 1,
         PROVIDER_MINIMAX => 1,
+        PROVIDER_CODEBUDDY => 2,
         _ => 1,
     }
 }
@@ -98,6 +100,7 @@ pub struct ScanRoots {
     pub grok_roots: Vec<PathBuf>,
     pub kimi_sessions_dir: Option<PathBuf>,
     pub minimax_dbs: Option<MinimaxDbPaths>,
+    pub codebuddy_projects_dirs: Vec<PathBuf>,
 }
 
 impl ScanRoots {
@@ -109,6 +112,7 @@ impl ScanRoots {
             grok_roots: grok_quota::default_grok_session_roots(),
             kimi_sessions_dir: kimi_quota::default_kimi_sessions_dir(),
             minimax_dbs: minimax_quota::default_minimax_db_paths(),
+            codebuddy_projects_dirs: codebuddy_quota::default_codebuddy_projects_dirs(),
         }
     }
 
@@ -124,6 +128,7 @@ impl ScanRoots {
             ],
             kimi_sessions_dir: Some(home.join(".kimi-code").join("sessions")),
             minimax_dbs: Some(minimax_quota::minimax_db_paths_under(&home.join(".minimax"))),
+            codebuddy_projects_dirs: vec![home.join(".codebuddy").join("projects")],
         }
     }
 }
@@ -212,6 +217,10 @@ pub enum IndexedPayload {
     Minimax {
         daily: Vec<DailyModelTotals>,
         session_dates: Vec<(String, NaiveDate)>,
+    },
+    Codebuddy {
+        path: String,
+        turns: Vec<ClaudeIndexedTurn>,
     },
 }
 
@@ -453,6 +462,13 @@ enum DirtyJobSpec {
     Minimax {
         entry_key: String,
         paths: MinimaxDbPaths,
+        stamp: Vec<Option<FileStamp>>,
+        mtime: (i64, u32),
+        hot: bool,
+    },
+    Codebuddy {
+        entry_key: String,
+        path: PathBuf,
         stamp: Vec<Option<FileStamp>>,
         mtime: (i64, u32),
         hot: bool,
@@ -752,6 +768,46 @@ impl DirtyJob {
                     },
                 )
             }
+            DirtyJobSpec::Codebuddy {
+                entry_key,
+                path,
+                stamp,
+                mtime,
+                hot,
+            } => {
+                let parsed = codebuddy_quota::parse_codebuddy_jsonl_file(path, retention_cutoff_date);
+                let turns = parsed
+                    .into_iter()
+                    .filter(|(_, rec)| rec.total_tokens > 0)
+                    .map(|(msg_id, rec)| ClaudeIndexedTurn {
+                        local_date: rec.local_date,
+                        msg_id,
+                        model: token_usage::pretty_model_name(&rec.model),
+                        totals: TokenTotals {
+                            input_tokens: rec.input_tokens,
+                            cached_input_tokens: rec.cached_input_tokens,
+                            output_tokens: rec.output_tokens,
+                            reasoning_tokens: rec.reasoning_tokens,
+                            total_tokens: rec.total_tokens,
+                            turns: rec.turns,
+                        },
+                    })
+                    .collect();
+                (
+                    self.provider,
+                    entry_key.clone(),
+                    IndexedEntry {
+                        stamp: stamp.clone(),
+                        mtime_secs: mtime.0,
+                        mtime_nanos: mtime.1,
+                        hot_on_last_scan: *hot,
+                        payload: IndexedPayload::Codebuddy {
+                            path: path.to_string_lossy().into_owned(),
+                            turns,
+                        },
+                    },
+                )
+            }
         }
     }
 }
@@ -999,6 +1055,31 @@ fn discover_provider_plan(
                 }
             }
         }
+        PROVIDER_CODEBUDDY => {
+            for path in codebuddy_quota::collect_codebuddy_jsonl_candidates(
+                &roots.codebuddy_projects_dirs,
+                scan_cutoff_sys,
+            ) {
+                let entry_key = path.to_string_lossy().into_owned();
+                let (stamp, mtime, hot) = inspect_composite_paths(&[&path], scan_started);
+                if mtime.0 == i64::MIN {
+                    continue;
+                }
+                seen_keys.insert(entry_key.clone());
+                let existing = existing_section.entries.get(&entry_key);
+                if is_cache_hit(existing, &stamp, hot) {
+                    cached_hits += 1;
+                } else {
+                    dirty_specs.push(DirtyJobSpec::Codebuddy {
+                        entry_key,
+                        path,
+                        stamp,
+                        mtime,
+                        hot,
+                    });
+                }
+            }
+        }
         _ => {}
     }
 
@@ -1213,6 +1294,7 @@ struct ProjectedData {
     grok_sessions: u64,
     kimi_sessions: u64,
     minimax_sessions: u64,
+    codebuddy_sessions: u64,
 }
 
 fn project_from_index(
@@ -1230,6 +1312,7 @@ fn project_from_index(
     let want_grok = filter == "all" || filter == PROVIDER_GROK;
     let want_kimi = filter == "all" || filter == PROVIDER_KIMI;
     let want_minimax = filter == "all" || filter == PROVIDER_MINIMAX;
+    let want_codebuddy = filter == "all" || filter == PROVIDER_CODEBUDDY;
 
     if want_agy {
         if let Some(sec) = index.providers.get(PROVIDER_ANTIGRAVITY) {
@@ -1549,6 +1632,72 @@ fn project_from_index(
         }
     }
 
+    if want_codebuddy {
+        if let Some(sec) = index.providers.get(PROVIDER_CODEBUDDY) {
+            let mut deduped: Vec<CodebuddyUsageRecord> = Vec::new();
+            let mut id_to_idx: HashMap<&str, usize> = HashMap::new();
+            let mut seen_sessions: HashSet<PathBuf> = HashSet::new();
+            for entry in sec.entries.values() {
+                if !entry.modified_since(cutoff_tuple) {
+                    continue;
+                }
+                let IndexedPayload::Codebuddy { path, turns } = &entry.payload else {
+                    continue;
+                };
+                let mut file_has_usage = false;
+                for turn in turns {
+                    if turn.local_date < query_cutoff_date || turn.totals.total_tokens == 0 {
+                        continue;
+                    }
+                    let rec = CodebuddyUsageRecord {
+                        local_date: turn.local_date,
+                        model: turn.model.clone(),
+                        input_tokens: turn.totals.input_tokens,
+                        cached_input_tokens: turn.totals.cached_input_tokens,
+                        output_tokens: turn.totals.output_tokens,
+                        reasoning_tokens: turn.totals.reasoning_tokens,
+                        total_tokens: turn.totals.total_tokens,
+                        turns: turn.totals.turns,
+                    };
+                    if let Some(ref id) = turn.msg_id {
+                        if let Some(&idx) = id_to_idx.get(id.as_str()) {
+                            if codebuddy_quota::codebuddy_record_wins(&rec, &deduped[idx]) {
+                                deduped[idx] = rec;
+                            }
+                        } else {
+                            id_to_idx.insert(id.as_str(), deduped.len());
+                            deduped.push(rec);
+                            file_has_usage = true;
+                        }
+                    } else {
+                        deduped.push(rec);
+                        file_has_usage = true;
+                    }
+                }
+                if file_has_usage {
+                    seen_sessions.insert(codebuddy_quota::codebuddy_session_key(Path::new(path)));
+                }
+            }
+            out.codebuddy_sessions = seen_sessions.len() as u64;
+
+            for rec in deduped {
+                out.events.push(UsageEvent {
+                    local_date: rec.local_date,
+                    source: "codebuddy",
+                    model: rec.model,
+                    totals: TokenTotals {
+                        input_tokens: rec.input_tokens,
+                        cached_input_tokens: rec.cached_input_tokens,
+                        output_tokens: rec.output_tokens,
+                        reasoning_tokens: rec.reasoning_tokens,
+                        total_tokens: rec.total_tokens,
+                        turns: rec.turns,
+                    },
+                });
+            }
+        }
+    }
+
     out
 }
 
@@ -1636,6 +1785,7 @@ impl TokenIndexManager {
             PROVIDER_GROK => vec![PROVIDER_GROK],
             PROVIDER_KIMI => vec![PROVIDER_KIMI],
             PROVIDER_MINIMAX => vec![PROVIDER_MINIMAX],
+            PROVIDER_CODEBUDDY => vec![PROVIDER_CODEBUDDY],
             _ => ALL_PROVIDERS.to_vec(),
         }
     }
@@ -1904,6 +2054,7 @@ impl TokenIndexManager {
             grok_sessions: projected.grok_sessions,
             kimi_sessions: projected.kimi_sessions,
             minimax_sessions: projected.minimax_sessions,
+            codebuddy_sessions: projected.codebuddy_sessions,
             today: token_usage::aggregate_range(&projected.events, today, 1),
             last_7d: token_usage::aggregate_range(&projected.events, today, 7),
             last_30d: token_usage::aggregate_range(&projected.events, today, SCAN_DAYS),
@@ -2224,6 +2375,54 @@ mod tests {
         let (rep, _) = mgr.heatmap_token_usage(true, |_| {});
         assert_eq!(rep.daily.iter().map(|d| d.kimi.total_tokens).sum::<u64>(), 1100);
         assert_eq!(mgr.stats().files_parsed, 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn codebuddy_incremental_index_and_cross_file_dedup() {
+        let root = make_temp_test_dir("inc-codebuddy");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let today_ms = Utc::now().timestamp_millis();
+        let f1 = home.join(".codebuddy/projects/Users-demo-a/sess-1.jsonl");
+        let f2 = home.join(".codebuddy/projects/Users-demo-a/sess-1/subagents/agent-1.jsonl");
+        let line1 = format!(
+            "{{\"id\":\"u1\",\"type\":\"message\",\"role\":\"assistant\",\"timestamp\":{today_ms},\"providerData\":{{\"messageId\":\"cb-dup\",\"requestModelId\":\"glm-5.3\",\"rawUsage\":{{\"prompt_tokens\":5000,\"completion_tokens\":200,\"prompt_tokens_details\":{{\"cached_tokens\":3000}}}}}}}}\n"
+        );
+        let line2 = format!(
+            concat!(
+                "{{\"id\":\"u2\",\"type\":\"message\",\"role\":\"assistant\",\"timestamp\":{ts},\"providerData\":{{\"messageId\":\"cb-dup\",\"requestModelId\":\"glm-5.3\",\"rawUsage\":{{\"prompt_tokens\":5000,\"completion_tokens\":900,\"prompt_tokens_details\":{{\"cached_tokens\":3000}}}}}}}}\n",
+                "{{\"id\":\"u3\",\"type\":\"message\",\"role\":\"assistant\",\"timestamp\":{ts},\"providerData\":{{\"messageId\":\"cb-sub\",\"requestModelId\":\"claude-sonnet-4\",\"rawUsage\":{{\"input_tokens\":400,\"output_tokens\":100,\"cache_read_input_tokens\":1000,\"cache_creation_input_tokens\":200}}}}}}\n"
+            ),
+            ts = today_ms
+        );
+        write_backdated_file(&f1, &line1, 60);
+        write_backdated_file(&f2, &line2, 60);
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        let (rep, _) = mgr.local_token_usage(Some("codebuddy"), true);
+        // cb-dup wins with output=900 (input=2000, cached=3000, output=900, total=5900)
+        // cb-sub: input=400+200=600, cached=1000, output=100, total=1700
+        // f2 is a subagent under sess-1, so both collapse into 1 logical session.
+        assert_eq!(rep.codebuddy_sessions, 1);
+        assert_eq!(rep.today.codebuddy.input_tokens, 2600);
+        assert_eq!(rep.today.codebuddy.cached_input_tokens, 4000);
+        assert_eq!(rep.today.codebuddy.output_tokens, 1000);
+        assert_eq!(rep.today.codebuddy.total_tokens, 7600);
+        assert_eq!(rep.today.codebuddy.turns, 2);
+        assert_eq!(mgr.stats().files_parsed, 2);
+
+        // Warm re-scan with unchanged mtimes hits incremental cache
+        let (rep2, _) = mgr.local_token_usage(Some("codebuddy"), true);
+        assert_eq!(rep2.today.codebuddy.total_tokens, 7600);
+        assert_eq!(mgr.stats().files_parsed, 2);
+        assert!(mgr.stats().files_cached >= 2);
 
         let _ = fs::remove_dir_all(&root);
     }

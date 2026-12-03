@@ -1,8 +1,11 @@
 mod alerts;
 mod claude_quota;
+mod cli_proxy;
+mod codebuddy_quota;
 mod codex_quota;
 mod grok_quota;
 mod kimi_quota;
+mod macos_window;
 mod minimax_quota;
 mod pty_quota;
 mod refresh_policy;
@@ -25,7 +28,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use storage::{
     AppSettings, CachedHeatmapUsage, ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE,
-    PROVIDER_CODEX, PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX,
+    PROVIDER_CODEBUDDY, PROVIDER_CODEX, PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX,
 };
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -126,8 +129,12 @@ struct SharedState {
     last_auto_sweep_utc: Option<DateTime<Utc>>,
     last_blur_hide: Option<Instant>,
     last_show_at: Option<Instant>,
-    /// Last position set programmatically when anchoring to the tray icon.
-    last_anchored_pos: Option<PhysicalPosition<i32>>,
+    /// Monotonic counter bumped on focus gain, explicit reveal, explicit hide, or pin-on
+    /// so stale deferred blur checks never hide a newly focused or newly revealed window.
+    window_focus_epoch: u64,
+    /// Last position set programmatically when anchoring to the tray icon
+    /// (logical points on macOS for mixed-DPI stability; physical pixels on Windows/Linux).
+    last_anchored_pos: Option<(i32, i32)>,
     /// Incremented whenever schedule settings or a completed refresh requires replanning.
     schedule_epoch: u64,
     /// Consecutive auto-refreshes with identical quota percentages (idle gradient backoff).
@@ -193,11 +200,15 @@ fn detect_provider_binary(provider: &str, settings: &AppSettings) -> Option<Stri
         PROVIDER_MINIMAX => {
             minimax_quota::find_mmx_binary(settings.custom_minimax_path.as_deref()).ok()
         }
+        PROVIDER_CODEBUDDY => {
+            codebuddy_quota::find_codebuddy_binary(settings.custom_codebuddy_path.as_deref()).ok()
+        }
         _ => None,
     };
     found.map(|p| p.to_string_lossy().into_owned())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn choose_default_provider(
     settings_exists: bool,
     configured_provider: &str,
@@ -207,6 +218,7 @@ fn choose_default_provider(
     grok_detected: bool,
     kimi_detected: bool,
     minimax_detected: bool,
+    codebuddy_detected: bool,
 ) -> &'static str {
     if settings_exists {
         return storage::normalize_provider(configured_provider);
@@ -223,6 +235,8 @@ fn choose_default_provider(
         PROVIDER_KIMI
     } else if minimax_detected {
         PROVIDER_MINIMAX
+    } else if codebuddy_detected {
+        PROVIDER_CODEBUDDY
     } else {
         PROVIDER_ANTIGRAVITY
     }
@@ -235,6 +249,7 @@ fn provider_display_name(provider: &str) -> &'static str {
         PROVIDER_GROK => "Grok",
         PROVIDER_KIMI => "Kimi Code",
         PROVIDER_MINIMAX => "MiniMax",
+        PROVIDER_CODEBUDDY => "CodeBuddy",
         _ => "Antigravity",
     }
 }
@@ -250,7 +265,8 @@ fn resolve_tray_provider(settings: &AppSettings) -> &'static str {
         | PROVIDER_CLAUDE
         | PROVIDER_GROK
         | PROVIDER_KIMI
-        | PROVIDER_MINIMAX)
+        | PROVIDER_MINIMAX
+        | PROVIDER_CODEBUDDY)
             if !is_provider_hidden(settings, p) =>
         {
             p
@@ -263,7 +279,6 @@ fn resolve_tray_provider(settings: &AppSettings) -> &'static str {
 struct AppStateHandle {
     inner: Arc<(Mutex<SharedState>, Condvar)>,
     settings_io_lock: Arc<Mutex<()>>,
-    toast_window_lock: Arc<Mutex<()>>,
 }
 
 impl AppStateHandle {
@@ -271,7 +286,6 @@ impl AppStateHandle {
         Self {
             inner: Arc::new((Mutex::new(initial), Condvar::new())),
             settings_io_lock: Arc::new(Mutex::new(())),
-            toast_window_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -411,6 +425,13 @@ fn compact_group_tag(provider: &str, group_name: &str) -> String {
         PROVIDER_MINIMAX => {
             if upper.is_empty() || upper == "MINIMAX" || upper == "MINIMAX GENERAL" {
                 "MiniMax".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        PROVIDER_CODEBUDDY => {
+            if upper.is_empty() || upper == "CODEBUDDY" || upper == "CODEBUDDY CLI" {
+                "CodeBuddy".to_string()
             } else {
                 trimmed.to_string()
             }
@@ -913,6 +934,11 @@ fn emit_state(app: &AppHandle, state: &AppStateHandle) -> AppStateSnapshot {
 }
 
 fn position_alert_toast(window: &WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    let monitor = find_monitor_for_cursor(window)
+        .or_else(|| window.primary_monitor().ok().flatten())
+        .or_else(|| window.current_monitor().ok().flatten());
+    #[cfg(not(target_os = "macos"))]
     let monitor = window
         .primary_monitor()
         .ok()
@@ -921,24 +947,36 @@ fn position_alert_toast(window: &WebviewWindow) {
     let Some(m) = monitor else {
         return;
     };
-    let scale = m.scale_factor();
-    let area = m.work_area();
-    let win_w = (TOAST_WIDTH * scale).round() as i32;
-    #[cfg(not(target_os = "macos"))]
-    let win_h = (TOAST_HEIGHT * scale).round() as i32;
-    let margin = (16.0 * scale).round() as i32;
-
-    let min_x = area.position.x + margin;
-    let max_x = area.position.x + area.size.width as i32 - win_w - margin;
-    let x = if max_x >= min_x { max_x } else { min_x };
 
     #[cfg(target_os = "macos")]
-    let y = area.position.y + (12.0 * scale).round() as i32;
-    #[cfg(not(target_os = "macos"))]
-    let y = (area.position.y + area.size.height as i32 - win_h - margin)
-        .max(area.position.y + margin);
+    {
+        let scale = m.scale_factor();
+        let area_pos = m.work_area().position.to_logical::<f64>(scale);
+        let area_size = m.work_area().size.to_logical::<f64>(scale);
+        let margin = 16.0;
+        let min_x = area_pos.x + margin;
+        let max_x = area_pos.x + area_size.width - TOAST_WIDTH - margin;
+        let x = if max_x >= min_x { max_x } else { min_x };
+        let y = area_pos.y + 12.0;
+        let _ = window.set_position(tauri::LogicalPosition::new(x, y));
+    }
 
-    let _ = window.set_position(PhysicalPosition::new(x, y));
+    #[cfg(not(target_os = "macos"))]
+    {
+        let scale = m.scale_factor();
+        let area = m.work_area();
+        let win_w = (TOAST_WIDTH * scale).round() as i32;
+        let win_h = (TOAST_HEIGHT * scale).round() as i32;
+        let margin = (16.0 * scale).round() as i32;
+
+        let min_x = area.position.x + margin;
+        let max_x = area.position.x + area.size.width as i32 - win_w - margin;
+        let x = if max_x >= min_x { max_x } else { min_x };
+        let y = (area.position.y + area.size.height as i32 - win_h - margin)
+            .max(area.position.y + margin);
+
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -946,14 +984,64 @@ struct ToastHidePayload {
     seq: Option<u64>,
 }
 
+fn is_main_window_effectively_visible_here(window: &WebviewWindow) -> bool {
+    let is_visible = window.is_visible().unwrap_or(false);
+    let is_minimized = window.is_minimized().unwrap_or(false);
+    if !macos_window::is_effectively_visible_on_active_space(
+        is_visible,
+        is_minimized,
+        macos_window::is_on_active_space(window),
+    ) {
+        return false;
+    }
+    window
+        .outer_position()
+        .ok()
+        .map(|pos| is_window_visible_on_any_monitor(window, pos))
+        .unwrap_or(true)
+}
+
+/// Serialize all toast window AppKit/Tauri operations on the main UI thread without ever
+/// holding a mutex across main-thread dispatches (prevents MainThread <-> Mutex ABBA deadlocks
+/// and ensures main-thread state re-checks + synchronous `orderFrontRegardless` cannot race).
+fn run_toast_op_on_main_thread<F>(app: &AppHandle, f: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    if macos_window::is_main_thread() {
+        f();
+    } else {
+        let _ = app.run_on_main_thread(f);
+    }
+}
+
+fn hide_toast_window_if_cleared(app: &AppHandle, state: &AppStateHandle) {
+    let app_clone = app.clone();
+    let state_clone = state.clone();
+    run_toast_op_on_main_thread(app, move || {
+        // Re-check on the main thread: do not hide if a newer alert arrived in the meantime.
+        let still_cleared = state_clone
+            .inner
+            .0
+            .lock()
+            .unwrap()
+            .pending_toast_alert
+            .is_none();
+        if !still_cleared {
+            return;
+        }
+        if let Some(toast_win) = app_clone.get_webview_window(TOAST_WINDOW_LABEL) {
+            let _ = toast_win.hide();
+        }
+    });
+}
+
 fn show_desktop_toast_window(
     app: &AppHandle,
     state: &AppStateHandle,
     mut payload: QuotaAlertPayload,
 ) {
-    let _toast_guard = state.toast_window_lock.lock().unwrap();
-
-    {
+    let target_seq = {
         let mut guard = state.inner.0.lock().unwrap();
         // If another provider's alert is currently pending/visible and un-dismissed, merge
         // items so neither alert is permanently lost (AlertTracker has already recorded both).
@@ -965,55 +1053,93 @@ fn show_desktop_toast_window(
         guard.toast_seq = guard.toast_seq.wrapping_add(1).max(1);
         payload.seq = guard.toast_seq;
         guard.pending_toast_alert = Some(payload.clone());
-    }
+        payload.seq
+    };
 
-    if let Some(existing) = app.get_webview_window(TOAST_WINDOW_LABEL) {
-        position_alert_toast(&existing);
-        // Wait for `toast.js` to render & invoke `show_alert_toast_window(seq)` to avoid stale-frame flash.
-        let _ = app.emit_to(TOAST_WINDOW_LABEL, "quota-alert-toast", &payload);
-        return;
-    }
+    let app_clone = app.clone();
+    let state_clone = state.clone();
+    run_toast_op_on_main_thread(app, move || {
+        let still_current = state_clone
+            .inner
+            .0
+            .lock()
+            .unwrap()
+            .pending_toast_alert
+            .as_ref()
+            .is_some_and(|p| p.seq == target_seq);
+        if !still_current {
+            return;
+        }
 
-    // Lazily create a frameless, non-focusable floating toast window (revealed after first paint).
-    let builder = WebviewWindowBuilder::new(
-        app,
-        TOAST_WINDOW_LABEL,
-        WebviewUrl::App("toast.html".into()),
-    )
-    .title("VibeBar Alert")
-    .inner_size(TOAST_WIDTH, TOAST_HEIGHT)
-    .resizable(false)
-    .decorations(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .focused(false)
-    .focusable(false)
-    .visible(false)
-    .shadow(true)
-    .background_color(Color(19, 20, 22, 255));
-
-    if let Ok(win) = builder.build() {
-        position_alert_toast(&win);
-        let win_clone = win.clone();
-        let app_clone = app.clone();
-        let state_clone = state.clone();
-        win.on_window_event(move |event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _toast_guard = state_clone.toast_window_lock.lock().unwrap();
-                let seq = {
-                    let mut guard = state_clone.inner.0.lock().unwrap();
-                    guard.pending_toast_alert.take().map(|p| p.seq)
-                };
-                let _ = app_clone.emit_to(
-                    TOAST_WINDOW_LABEL,
-                    "quota-alert-toast-hide",
-                    ToastHidePayload { seq },
-                );
-                let _ = win_clone.hide();
+        // If the main popover became visible on the active Space/monitor before this ran,
+        // route the alert in-app instead of flashing a desktop toast.
+        let main_visible = app_clone
+            .get_webview_window("main")
+            .map(|w| is_main_window_effectively_visible_here(&w))
+            .unwrap_or(false);
+        if main_visible {
+            let mut guard = state_clone.inner.0.lock().unwrap();
+            if guard
+                .pending_toast_alert
+                .as_ref()
+                .is_some_and(|p| p.seq == target_seq)
+            {
+                guard.pending_toast_alert = None;
             }
-        });
-    }
+            drop(guard);
+            let _ = app_clone.emit_to("main", "quota-alert", &payload);
+            return;
+        }
+
+        if let Some(existing) = app_clone.get_webview_window(TOAST_WINDOW_LABEL) {
+            macos_window::configure_toast_window(&existing);
+            position_alert_toast(&existing);
+            // Wait for `toast.js` to render & invoke `show_alert_toast_window(seq)` to avoid stale-frame flash.
+            let _ = app_clone.emit_to(TOAST_WINDOW_LABEL, "quota-alert-toast", &payload);
+            return;
+        }
+
+        // Lazily create a frameless, non-focusable floating toast window (revealed after first paint).
+        let builder = WebviewWindowBuilder::new(
+            &app_clone,
+            TOAST_WINDOW_LABEL,
+            WebviewUrl::App("toast.html".into()),
+        )
+        .title("VibeBar Alert")
+        .inner_size(TOAST_WIDTH, TOAST_HEIGHT)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .focusable(false)
+        .visible(false)
+        .shadow(true)
+        .background_color(Color(19, 20, 22, 255));
+
+        if let Ok(win) = builder.build() {
+            macos_window::configure_toast_window(&win);
+            position_alert_toast(&win);
+            let win_clone = win.clone();
+            let app_for_close = app_clone.clone();
+            let state_for_close = state_clone.clone();
+            win.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let seq = {
+                        let mut guard = state_for_close.inner.0.lock().unwrap();
+                        guard.pending_toast_alert.take().map(|p| p.seq)
+                    };
+                    let _ = app_for_close.emit_to(
+                        TOAST_WINDOW_LABEL,
+                        "quota-alert-toast-hide",
+                        ToastHidePayload { seq },
+                    );
+                    let _ = win_clone.hide();
+                }
+            });
+        }
+    });
 }
 
 fn dispatch_quota_alert(app: &AppHandle, state: &AppStateHandle, payload: QuotaAlertPayload) {
@@ -1022,7 +1148,7 @@ fn dispatch_quota_alert(app: &AppHandle, state: &AppStateHandle, payload: QuotaA
     }
     let main_visible = app
         .get_webview_window("main")
-        .and_then(|w| w.is_visible().ok())
+        .map(|w| is_main_window_effectively_visible_here(&w))
         .unwrap_or(false);
 
     if main_visible {
@@ -1110,6 +1236,7 @@ fn trigger_refresh_provider(app: AppHandle, state: AppStateHandle, provider: &st
             PROVIDER_GROK => guard.settings.custom_grok_path.clone(),
             PROVIDER_KIMI => guard.settings.custom_kimi_path.clone(),
             PROVIDER_MINIMAX => guard.settings.custom_minimax_path.clone(),
+            PROVIDER_CODEBUDDY => guard.settings.custom_codebuddy_path.clone(),
             _ => guard.settings.custom_agy_path.clone(),
         };
         let entry = guard
@@ -1166,6 +1293,9 @@ fn trigger_refresh_provider(app: AppHandle, state: AppStateHandle, provider: &st
             PROVIDER_GROK => grok_quota::fetch_grok_quota(custom_path.as_deref(), timeout),
             PROVIDER_KIMI => kimi_quota::fetch_kimi_quota(custom_path.as_deref(), timeout),
             PROVIDER_MINIMAX => minimax_quota::fetch_minimax_quota(custom_path.as_deref(), timeout),
+            PROVIDER_CODEBUDDY => {
+                codebuddy_quota::fetch_codebuddy_quota(custom_path.as_deref(), timeout)
+            }
             _ => pty_quota::fetch_live_quota(custom_path.as_deref(), timeout),
         };
 
@@ -1360,158 +1490,324 @@ fn trigger_refresh_all_detected(app: AppHandle, state: AppStateHandle, force: bo
     detected.len()
 }
 
+#[cfg(target_os = "macos")]
+fn monitor_to_logical(m: &tauri::Monitor) -> macos_window::LogicalMonitor {
+    let scale = m.scale_factor();
+    let pos = m.position().to_logical::<f64>(scale);
+    let size = m.size().to_logical::<f64>(scale);
+    let wa_pos = m.work_area().position.to_logical::<f64>(scale);
+    let wa_size = m.work_area().size.to_logical::<f64>(scale);
+    macos_window::LogicalMonitor {
+        bounds: macos_window::LogicalRect {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+        },
+        work_area: macos_window::LogicalRect {
+            x: wa_pos.x,
+            y: wa_pos.y,
+            width: wa_size.width,
+            height: wa_size.height,
+        },
+        scale_factor: scale,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn find_monitor_for_cursor(window: &WebviewWindow) -> Option<tauri::Monitor> {
+    let cursor = macos_window::mouse_location_logical(window)?;
+    let monitors = window.available_monitors().ok()?;
+    let logical: Vec<_> = monitors.iter().map(monitor_to_logical).collect();
+    let idx = macos_window::select_monitor_index_for_cursor_logical(&logical, cursor)?;
+    monitors.into_iter().nth(idx)
+}
+
 fn find_monitor_for_tray(
     window: &WebviewWindow,
     tray_rect: &tauri::Rect,
 ) -> Option<tauri::Monitor> {
-    if let Ok(monitors) = window.available_monitors() {
-        for m in monitors {
-            let scale = m.scale_factor();
-            let pos = tray_rect.position.to_physical::<i32>(scale);
-            let m_pos = m.position();
-            let m_size = m.size();
-            let in_x = pos.x >= m_pos.x && pos.x < m_pos.x + m_size.width as i32;
-            let in_y = pos.y >= m_pos.y && pos.y < m_pos.y + m_size.height as i32;
-            if in_x && in_y {
-                return Some(m);
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(monitors) = window.available_monitors() {
+            let logical: Vec<_> = monitors.iter().map(monitor_to_logical).collect();
+            let raw_pos = tray_rect.position.to_physical::<f64>(1.0);
+            let raw_size = tray_rect.size.to_physical::<f64>(1.0);
+            let cursor = macos_window::mouse_location_logical(window);
+            if let Some(idx) = macos_window::select_monitor_index_for_tray_logical(
+                &logical,
+                (raw_pos.x, raw_pos.y),
+                (raw_size.width, raw_size.height),
+                cursor,
+            ) {
+                if let Some(m) = monitors.into_iter().nth(idx) {
+                    return Some(m);
+                }
             }
         }
+        find_monitor_for_cursor(window)
+            .or_else(|| window.current_monitor().ok().flatten())
+            .or_else(|| window.primary_monitor().ok().flatten())
     }
-    window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten())
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Ok(monitors) = window.available_monitors() {
+            for m in monitors {
+                let scale = m.scale_factor();
+                let pos = tray_rect.position.to_physical::<i32>(scale);
+                let m_pos = m.position();
+                let m_size = m.size();
+                let in_x = pos.x >= m_pos.x && pos.x < m_pos.x + m_size.width as i32;
+                let in_y = pos.y >= m_pos.y && pos.y < m_pos.y + m_size.height as i32;
+                if in_x && in_y {
+                    return Some(m);
+                }
+            }
+        }
+        window
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| window.primary_monitor().ok().flatten())
+    }
 }
 
 fn ensure_popover_fits_work_area(window: &WebviewWindow, monitor: &tauri::Monitor) {
     let Ok(win_size) = window.outer_size() else {
         return;
     };
-    let area = monitor.work_area();
-    let max_w = ((area.size.width as f64) * 0.94).floor() as u32;
-    let max_h = ((area.size.height as f64) * 0.92).floor() as u32;
-    if max_w < 320 || max_h < 240 {
-        return;
+
+    #[cfg(target_os = "macos")]
+    {
+        let win_scale = window.scale_factor().unwrap_or(1.0);
+        let win_logical = win_size.to_logical::<f64>(win_scale);
+        let m_scale = monitor.scale_factor();
+        let area_logical = monitor.work_area().size.to_logical::<f64>(m_scale);
+        if let Some((target_w, target_h)) = macos_window::compute_logical_fit_size(
+            (win_logical.width, win_logical.height),
+            (area_logical.width, area_logical.height),
+        ) {
+            let _ = window.set_size(tauri::LogicalSize::new(target_w, target_h));
+        }
     }
-    if win_size.width > max_w || win_size.height > max_h {
-        let target_w = win_size.width.min(max_w);
-        let target_h = win_size.height.min(max_h);
-        let _ = window.set_size(tauri::PhysicalSize::new(target_w, target_h));
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let area = monitor.work_area();
+        let max_w = ((area.size.width as f64) * 0.94).floor() as u32;
+        let max_h = ((area.size.height as f64) * 0.92).floor() as u32;
+        if max_w < 320 || max_h < 240 {
+            return;
+        }
+        if win_size.width > max_w || win_size.height > max_h {
+            let target_w = win_size.width.min(max_w);
+            let target_h = win_size.height.min(max_h);
+            let _ = window.set_size(tauri::PhysicalSize::new(target_w, target_h));
+        }
     }
 }
 
 fn position_popover_near_tray(
     window: &WebviewWindow,
     tray_rect: &tauri::Rect,
-) -> Option<PhysicalPosition<i32>> {
+) -> Option<(i32, i32)> {
     let monitor = find_monitor_for_tray(window, tray_rect);
     if let Some(ref m) = monitor {
         ensure_popover_fits_work_area(window, m);
     }
-    let scale = monitor
-        .as_ref()
-        .map(|m| m.scale_factor())
-        .or_else(|| window.scale_factor().ok())
-        .unwrap_or(1.0);
 
-    let tray_pos = tray_rect.position.to_physical::<i32>(scale);
-    let tray_size = tray_rect.size.to_physical::<u32>(scale);
-
-    // Reject degenerate tray geometry (e.g. Linux ksni or hidden Windows overflow drawer).
-    if tray_size.width == 0 || tray_size.height == 0 {
-        return None;
-    }
-
-    let Ok(win_size) = window.outer_size() else {
-        return None;
-    };
-    let current_scale = window.scale_factor().unwrap_or(scale);
-    let ratio = if current_scale > 0.0 {
-        scale / current_scale
-    } else {
-        1.0
-    };
-    let win_w = (win_size.width as f64 * ratio).round() as i32;
-    let win_h = (win_size.height as f64 * ratio).round() as i32;
-    let gap = (8.0 * scale).round() as i32;
-
-    let mut x = tray_pos.x + (tray_size.width as i32 / 2) - (win_w / 2);
-    let mut y = tray_pos.y + tray_size.height as i32 + gap;
-
-    if let Some(m) = monitor {
-        let area = m.work_area();
-        let area_left = area.position.x;
-        let area_top = area.position.y;
-        let area_right = area.position.x + area.size.width as i32;
-        let area_bottom = area.position.y + area.size.height as i32;
-
-        let min_x = area_left + gap;
-        let max_x = area_right - win_w - gap;
-        if max_x >= min_x {
-            x = x.clamp(min_x, max_x);
-        } else {
-            x = min_x;
+    #[cfg(target_os = "macos")]
+    {
+        let scale = monitor
+            .as_ref()
+            .map(|m| m.scale_factor())
+            .or_else(|| window.scale_factor().ok())
+            .unwrap_or(1.0);
+        let tray_pos = tray_rect.position.to_logical::<f64>(scale);
+        let tray_size = tray_rect.size.to_logical::<f64>(scale);
+        if tray_size.width <= 0.0 || tray_size.height <= 0.0 {
+            return None;
         }
 
-        let min_y = area_top + gap;
-        let max_y = area_bottom - win_h - gap;
-        // If tray sits at the bottom (Windows taskbar / bottom Linux panel), open upward.
-        if y > max_y {
-            y = (tray_pos.y - win_h - gap).min(max_y).max(min_y);
-        } else {
-            y = y.max(min_y);
+        let win_scale = window.scale_factor().unwrap_or(scale);
+        let Ok(raw_win_size) = window.outer_size() else {
+            return None;
+        };
+        let win_size = raw_win_size.to_logical::<f64>(win_scale);
+        let work_area = monitor.as_ref().map(|m| monitor_to_logical(m).work_area);
+
+        let (x, y) = macos_window::compute_popover_logical_position(
+            macos_window::LogicalRect {
+                x: tray_pos.x,
+                y: tray_pos.y,
+                width: tray_size.width,
+                height: tray_size.height,
+            },
+            (win_size.width, win_size.height),
+            work_area,
+            8.0,
+        );
+
+        let target_logical = tauri::LogicalPosition::new(x, y);
+        let current_logical = window
+            .outer_position()
+            .ok()
+            .map(|p| p.to_logical::<f64>(win_scale));
+        let needs_move = current_logical.is_none_or(|cur| {
+            (cur.x - target_logical.x).abs() > 0.5 || (cur.y - target_logical.y).abs() > 0.5
+        });
+        if needs_move {
+            let _ = window.set_position(target_logical);
         }
+        Some((x.round() as i32, y.round() as i32))
     }
 
-    let target = PhysicalPosition::new(x, y);
-    if window.outer_position().ok() != Some(target) {
-        let _ = window.set_position(target);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let scale = monitor
+            .as_ref()
+            .map(|m| m.scale_factor())
+            .or_else(|| window.scale_factor().ok())
+            .unwrap_or(1.0);
+
+        let tray_pos = tray_rect.position.to_physical::<i32>(scale);
+        let tray_size = tray_rect.size.to_physical::<u32>(scale);
+
+        // Reject degenerate tray geometry (e.g. Linux ksni or hidden Windows overflow drawer).
+        if tray_size.width == 0 || tray_size.height == 0 {
+            return None;
+        }
+
+        let Ok(win_size) = window.outer_size() else {
+            return None;
+        };
+        let current_scale = window.scale_factor().unwrap_or(scale);
+        let ratio = if current_scale > 0.0 {
+            scale / current_scale
+        } else {
+            1.0
+        };
+        let win_w = (win_size.width as f64 * ratio).round() as i32;
+        let win_h = (win_size.height as f64 * ratio).round() as i32;
+        let gap = (8.0 * scale).round() as i32;
+
+        let mut x = tray_pos.x + (tray_size.width as i32 / 2) - (win_w / 2);
+        let mut y = tray_pos.y + tray_size.height as i32 + gap;
+
+        if let Some(m) = monitor {
+            let area = m.work_area();
+            let area_left = area.position.x;
+            let area_top = area.position.y;
+            let area_right = area.position.x + area.size.width as i32;
+            let area_bottom = area.position.y + area.size.height as i32;
+
+            let min_x = area_left + gap;
+            let max_x = area_right - win_w - gap;
+            if max_x >= min_x {
+                x = x.clamp(min_x, max_x);
+            } else {
+                x = min_x;
+            }
+
+            let min_y = area_top + gap;
+            let max_y = area_bottom - win_h - gap;
+            // If tray sits at the bottom (Windows taskbar / bottom Linux panel), open upward.
+            if y > max_y {
+                y = (tray_pos.y - win_h - gap).min(max_y).max(min_y);
+            } else {
+                y = y.max(min_y);
+            }
+        }
+
+        let target = PhysicalPosition::new(x, y);
+        if window.outer_position().ok() != Some(target) {
+            let _ = window.set_position(target);
+        }
+        Some((target.x, target.y))
     }
-    Some(target)
 }
 
 /// Platform-native corner fallback when tray rect is unavailable (e.g. first launch before
 /// OS exposes tray geometry, Windows hidden overflow drawer, or Linux ksni):
 /// - macOS: top-right directly beneath the menu bar.
 /// - Windows / Linux: bottom-right directly above the taskbar.
-fn position_popover_fallback(window: &WebviewWindow) -> Option<PhysicalPosition<i32>> {
-    let monitor = window
-        .primary_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.current_monitor().ok().flatten())?;
-    ensure_popover_fits_work_area(window, &monitor);
-    let win_size = window.outer_size().ok()?;
-    let scale = monitor.scale_factor();
-    let current_scale = window.scale_factor().unwrap_or(scale);
-    let ratio = if current_scale > 0.0 {
-        scale / current_scale
-    } else {
-        1.0
-    };
-    let win_w = (win_size.width as f64 * ratio).round() as i32;
-    #[cfg(not(target_os = "macos"))]
-    let win_h = (win_size.height as f64 * ratio).round() as i32;
-    let margin = (10.0 * scale).round() as i32;
-    let area = monitor.work_area();
-
-    let min_x = area.position.x + margin;
-    let max_x = area.position.x + area.size.width as i32 - win_w - margin;
-    let x = if max_x >= min_x { max_x } else { min_x };
-
+fn position_popover_fallback(window: &WebviewWindow) -> Option<(i32, i32)> {
     #[cfg(target_os = "macos")]
-    let y = area.position.y + margin;
+    {
+        let monitor = find_monitor_for_cursor(window)
+            .or_else(|| window.primary_monitor().ok().flatten())
+            .or_else(|| window.current_monitor().ok().flatten())?;
+        ensure_popover_fits_work_area(window, &monitor);
+        let win_scale = window.scale_factor().unwrap_or(1.0);
+        let win_size = window.outer_size().ok()?.to_logical::<f64>(win_scale);
+        let area = monitor_to_logical(&monitor).work_area;
+        let margin = 10.0;
+        let min_x = area.x + margin;
+        let max_x = area.x + area.width - win_size.width - margin;
+        let x = (if max_x >= min_x { max_x } else { min_x }).round();
+        let y = (area.y + margin).round();
+        let target_logical = tauri::LogicalPosition::new(x, y);
+        let current_logical = window
+            .outer_position()
+            .ok()
+            .map(|p| p.to_logical::<f64>(win_scale));
+        let needs_move = current_logical.is_none_or(|cur| {
+            (cur.x - target_logical.x).abs() > 0.5 || (cur.y - target_logical.y).abs() > 0.5
+        });
+        if needs_move {
+            let _ = window.set_position(target_logical);
+        }
+        Some((x as i32, y as i32))
+    }
 
     #[cfg(not(target_os = "macos"))]
-    let y = (area.position.y + area.size.height as i32 - win_h - margin)
-        .max(area.position.y + margin);
+    {
+        let monitor = window
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| window.current_monitor().ok().flatten())?;
+        ensure_popover_fits_work_area(window, &monitor);
+        let win_size = window.outer_size().ok()?;
+        let scale = monitor.scale_factor();
+        let current_scale = window.scale_factor().unwrap_or(scale);
+        let ratio = if current_scale > 0.0 {
+            scale / current_scale
+        } else {
+            1.0
+        };
+        let win_w = (win_size.width as f64 * ratio).round() as i32;
+        let win_h = (win_size.height as f64 * ratio).round() as i32;
+        let margin = (10.0 * scale).round() as i32;
+        let area = monitor.work_area();
 
-    let target = PhysicalPosition::new(x, y);
-    if window.outer_position().ok() != Some(target) {
-        let _ = window.set_position(target);
+        let min_x = area.position.x + margin;
+        let max_x = area.position.x + area.size.width as i32 - win_w - margin;
+        let x = if max_x >= min_x { max_x } else { min_x };
+        let y = (area.position.y + area.size.height as i32 - win_h - margin)
+            .max(area.position.y + margin);
+
+        let target = PhysicalPosition::new(x, y);
+        if window.outer_position().ok() != Some(target) {
+            let _ = window.set_position(target);
+        }
+        Some((target.x, target.y))
     }
-    Some(target)
+}
+
+fn current_anchor_point(window: &WebviewWindow) -> Option<(i32, i32)> {
+    let pos = window.outer_position().ok()?;
+    #[cfg(target_os = "macos")]
+    {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let logical = pos.to_logical::<f64>(scale);
+        Some((logical.x.round() as i32, logical.y.round() as i32))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Some((pos.x, pos.y))
+    }
 }
 
 fn is_window_visible_on_any_monitor(
@@ -1524,20 +1820,46 @@ fn is_window_visible_on_any_monitor(
     let Ok(monitors) = window.available_monitors() else {
         return true;
     };
-    let w_left = pos.x;
-    let w_top = pos.y;
-    let w_right = pos.x + win_size.width as i32;
-    let w_bottom = pos.y + win_size.height as i32;
-    monitors.into_iter().any(|m| {
-        let area = m.work_area();
-        let a_left = area.position.x;
-        let a_top = area.position.y;
-        let a_right = area.position.x + area.size.width as i32;
-        let a_bottom = area.position.y + area.size.height as i32;
-        let overlap_x = (w_right.min(a_right) - w_left.max(a_left)).max(0);
-        let overlap_y = (w_bottom.min(a_bottom) - w_top.max(a_top)).max(0);
-        overlap_x >= 120 && overlap_y >= 80
-    })
+
+    #[cfg(target_os = "macos")]
+    {
+        let win_scale = window.scale_factor().unwrap_or(1.0);
+        let lpos = pos.to_logical::<f64>(win_scale);
+        let lsize = win_size.to_logical::<f64>(win_scale);
+        let work_areas: Vec<_> = monitors
+            .iter()
+            .map(|m| monitor_to_logical(m).work_area)
+            .collect();
+        macos_window::is_logical_rect_visible_on_any_area(
+            macos_window::LogicalRect {
+                x: lpos.x,
+                y: lpos.y,
+                width: lsize.width,
+                height: lsize.height,
+            },
+            &work_areas,
+            120.0,
+            80.0,
+        )
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let w_left = pos.x;
+        let w_top = pos.y;
+        let w_right = pos.x + win_size.width as i32;
+        let w_bottom = pos.y + win_size.height as i32;
+        monitors.into_iter().any(|m| {
+            let area = m.work_area();
+            let a_left = area.position.x;
+            let a_top = area.position.y;
+            let a_right = area.position.x + area.size.width as i32;
+            let a_bottom = area.position.y + area.size.height as i32;
+            let overlap_x = (w_right.min(a_right) - w_left.max(a_left)).max(0);
+            let overlap_y = (w_bottom.min(a_bottom) - w_top.max(a_top)).max(0);
+            overlap_x >= 120 && overlap_y >= 80
+        })
+    }
 }
 
 /// Anchor the popover window near the tray icon across all entry points (startup, tray click,
@@ -1555,9 +1877,14 @@ fn anchor_popover_to_tray(
     };
 
     if pinned {
-        if let (Some(prev), Ok(cur)) = (last_anchored, window.outer_position()) {
-            let moved_by_user = (cur.x - prev.x).abs() > 6 || (cur.y - prev.y).abs() > 6;
-            if moved_by_user && is_window_visible_on_any_monitor(window, cur) {
+        if let (Some(prev), Some(cur_anchor), Ok(cur_phys)) = (
+            last_anchored,
+            current_anchor_point(window),
+            window.outer_position(),
+        ) {
+            let moved_by_user =
+                (cur_anchor.0 - prev.0).abs() > 6 || (cur_anchor.1 - prev.1).abs() > 6;
+            if moved_by_user && is_window_visible_on_any_monitor(window, cur_phys) {
                 return;
             }
         }
@@ -1573,59 +1900,80 @@ fn anchor_popover_to_tray(
         .and_then(|r| position_popover_near_tray(window, r))
         .or_else(|| position_popover_fallback(window));
 
-    if let Some(pos) = target.or_else(|| window.outer_position().ok()) {
+    if let Some(pos) = target.or_else(|| current_anchor_point(window)) {
         state.inner.0.lock().unwrap().last_anchored_pos = Some(pos);
     }
 }
 
 fn reveal_window(window: &WebviewWindow, state: &AppStateHandle) {
-    let hidden_seq = {
-        let _toast_guard = state.toast_window_lock.lock().unwrap();
-        let seq = {
-            let mut guard = state.inner.0.lock().unwrap();
-            guard.last_show_at = Some(Instant::now());
-            guard.last_blur_hide = None;
-            guard.pending_toast_alert.take().map(|p| p.seq)
-        };
-        let app = window.app_handle();
-        if let Some(toast_win) = app.get_webview_window(TOAST_WINDOW_LABEL) {
-            let _ = app.emit_to(
-                TOAST_WINDOW_LABEL,
-                "quota-alert-toast-hide",
-                ToastHidePayload { seq },
-            );
-            let _ = toast_win.hide();
-        }
-        seq
+    let seq = {
+        let mut guard = state.inner.0.lock().unwrap();
+        guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
+        guard.last_show_at = Some(Instant::now());
+        guard.last_blur_hide = None;
+        guard.pending_toast_alert.take().map(|p| p.seq)
     };
-    let _ = hidden_seq;
-    let _ = window.show();
-    let _ = window.set_focus();
+    let app = window.app_handle();
+    if app.get_webview_window(TOAST_WINDOW_LABEL).is_some() {
+        let _ = app.emit_to(
+            TOAST_WINDOW_LABEL,
+            "quota-alert-toast-hide",
+            ToastHidePayload { seq },
+        );
+        hide_toast_window_if_cleared(app, state);
+    }
+    macos_window::reveal_popover_window(window);
+    state.inner.0.lock().unwrap().last_show_at = Some(Instant::now());
 }
 
 fn toggle_popover(app: &AppHandle, state: &AppStateHandle, tray_rect: Option<tauri::Rect>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    let visible = window.is_visible().unwrap_or(false);
-    if visible {
-        let _ = window.hide();
-        return;
-    }
+    let is_visible = window.is_visible().unwrap_or(false);
+    let is_minimized = window.is_minimized().unwrap_or(false);
+    let is_on_active_space = macos_window::is_on_active_space(&window);
+    let is_on_any_monitor = if is_visible && !is_minimized {
+        window
+            .outer_position()
+            .ok()
+            .map(|pos| is_window_visible_on_any_monitor(&window, pos))
+            .unwrap_or(true)
+    } else {
+        true
+    };
 
-    // Prevent blur→click race: if clicking the tray icon just blurred & hid the unpinned
-    // popover milliseconds ago, treat this click as "close" instead of immediately re-opening.
-    {
+    let recent_blur_hide_ms = {
         let mut guard = state.inner.0.lock().unwrap();
-        if let Some(ts) = guard.last_blur_hide.take() {
-            if ts.elapsed() < Duration::from_millis(BLUR_TOGGLE_SUPPRESS_MS) {
-                return;
+        guard
+            .last_blur_hide
+            .take()
+            .map(|ts| ts.elapsed().as_millis().min(u64::MAX as u128) as u64)
+    };
+
+    match macos_window::decide_popover_toggle(
+        is_visible,
+        is_minimized,
+        is_on_active_space,
+        is_on_any_monitor,
+        recent_blur_hide_ms,
+        BLUR_TOGGLE_SUPPRESS_MS,
+    ) {
+        macos_window::PopoverToggleAction::Hide => {
+            {
+                let mut guard = state.inner.0.lock().unwrap();
+                guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
+                guard.last_blur_hide = None;
             }
+            let _ = window.hide();
+        }
+        macos_window::PopoverToggleAction::SuppressRecentBlur => {}
+        macos_window::PopoverToggleAction::Reveal => {
+            macos_window::prepare_popover_for_active_space(&window);
+            anchor_popover_to_tray(app, &window, state, tray_rect);
+            reveal_window(&window, state);
         }
     }
-
-    anchor_popover_to_tray(app, &window, state, tray_rect);
-    reveal_window(&window, state);
 }
 
 /// Resolve the wall-clock anchor for the low-frequency auto-refresh scheduler.
@@ -1897,6 +2245,7 @@ fn update_settings(
     custom_grok_path: Option<String>,
     custom_kimi_path: Option<String>,
     custom_minimax_path: Option<String>,
+    custom_codebuddy_path: Option<String>,
     show_tray_title: Option<bool>,
     show_tray_tokens: Option<bool>,
     pinned: Option<bool>,
@@ -1960,6 +2309,11 @@ fn update_settings(
             } else {
                 custom_minimax_path.or(current.custom_minimax_path)
             },
+            custom_codebuddy_path: if is_full_flat_payload {
+                custom_codebuddy_path
+            } else {
+                custom_codebuddy_path.or(current.custom_codebuddy_path)
+            },
             show_tray_title: show_tray_title.unwrap_or(current.show_tray_title),
             show_tray_tokens: show_tray_tokens.unwrap_or(current.show_tray_tokens),
             tray_provider: tray_provider.unwrap_or(current.tray_provider),
@@ -2003,6 +2357,8 @@ fn update_settings(
         let kimi_path_changed = guard.settings.custom_kimi_path != clean.custom_kimi_path;
         let minimax_path_changed =
             guard.settings.custom_minimax_path != clean.custom_minimax_path;
+        let codebuddy_path_changed =
+            guard.settings.custom_codebuddy_path != clean.custom_codebuddy_path;
         let lang_changed = guard.settings.language != clean.language;
         let pinned_changed = guard.settings.pinned != clean.pinned;
         let alert_changed = guard.settings.low_quota_alert_enabled
@@ -2017,6 +2373,7 @@ fn update_settings(
             (PROVIDER_GROK, grok_path_changed),
             (PROVIDER_KIMI, kimi_path_changed),
             (PROVIDER_MINIMAX, minimax_path_changed),
+            (PROVIDER_CODEBUDDY, codebuddy_path_changed),
         ] {
             if let Some(entry) = guard.providers.get_mut(provider_id) {
                 entry.cooldown_until = None;
@@ -2059,8 +2416,13 @@ fn update_settings(
     }
 
     if pinned_changed {
+        if pinned_val {
+            let mut guard = state.inner.0.lock().unwrap();
+            guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
+        }
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.set_always_on_top(pinned_val);
+            macos_window::configure_main_popover_window(&window);
         }
     }
 
@@ -2495,38 +2857,35 @@ fn show_alert_toast_window(
     state: State<'_, AppStateHandle>,
     seq: Option<u64>,
 ) {
-    let _toast_guard = state.toast_window_lock.lock().unwrap();
-    let main_visible = app
-        .get_webview_window("main")
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false);
-    if main_visible {
-        return;
-    }
-
-    let is_current = {
-        let guard = state.inner.0.lock().unwrap();
-        match (&guard.pending_toast_alert, seq) {
-            (Some(pending), Some(s)) => pending.seq == s,
-            (Some(_), None) => true,
-            (None, _) => false,
+    let app_clone = app.clone();
+    let state_clone = state.inner().clone();
+    run_toast_op_on_main_thread(&app, move || {
+        let main_visible = app_clone
+            .get_webview_window("main")
+            .map(|w| is_main_window_effectively_visible_here(&w))
+            .unwrap_or(false);
+        let pending_seq = state_clone
+            .inner
+            .0
+            .lock()
+            .unwrap()
+            .pending_toast_alert
+            .as_ref()
+            .map(|p| p.seq);
+        if !macos_window::should_reveal_toast(pending_seq, seq, main_visible) {
+            return;
         }
-    };
-    if !is_current {
-        return;
-    }
 
-    if let Some(win) = app.get_webview_window(TOAST_WINDOW_LABEL) {
-        position_alert_toast(&win);
-        if !win.is_visible().unwrap_or(false) {
-            let _ = win.show();
+        if let Some(win) = app_clone.get_webview_window(TOAST_WINDOW_LABEL) {
+            macos_window::configure_toast_window(&win);
+            position_alert_toast(&win);
+            macos_window::reveal_toast_window(&win);
         }
-    }
+    });
 }
 
 #[tauri::command]
 fn dismiss_alert_toast(app: AppHandle, state: State<'_, AppStateHandle>, seq: Option<u64>) {
-    let _toast_guard = state.toast_window_lock.lock().unwrap();
     let hidden_seq = {
         let mut guard = state.inner.0.lock().unwrap();
         match (&guard.pending_toast_alert, seq) {
@@ -2539,13 +2898,13 @@ fn dismiss_alert_toast(app: AppHandle, state: State<'_, AppStateHandle>, seq: Op
             (None, _) => seq,
         }
     };
-    if let Some(win) = app.get_webview_window(TOAST_WINDOW_LABEL) {
+    if app.get_webview_window(TOAST_WINDOW_LABEL).is_some() {
         let _ = app.emit_to(
             TOAST_WINDOW_LABEL,
             "quota-alert-toast-hide",
             ToastHidePayload { seq: hidden_seq },
         );
-        let _ = win.hide();
+        hide_toast_window_if_cleared(&app, state.inner());
     }
 }
 
@@ -2579,19 +2938,19 @@ fn open_main_from_toast(app: AppHandle, state: State<'_, AppStateHandle>) {
         }
     }
     if let Some(main_win) = app.get_webview_window("main") {
+        macos_window::prepare_popover_for_active_space(&main_win);
         anchor_popover_to_tray(&app, &main_win, state.inner(), None);
         reveal_window(&main_win, state.inner());
         let _ = app.emit_to("main", "navigate-view", "models");
     } else {
-        let _toast_guard = state.toast_window_lock.lock().unwrap();
         let seq = state.inner.0.lock().unwrap().pending_toast_alert.take().map(|p| p.seq);
-        if let Some(win) = app.get_webview_window(TOAST_WINDOW_LABEL) {
+        if app.get_webview_window(TOAST_WINDOW_LABEL).is_some() {
             let _ = app.emit_to(
                 TOAST_WINDOW_LABEL,
                 "quota-alert-toast-hide",
                 ToastHidePayload { seq },
             );
-            let _ = win.hide();
+            hide_toast_window_if_cleared(&app, state.inner());
         }
     }
 }
@@ -2599,7 +2958,8 @@ fn open_main_from_toast(app: AppHandle, state: State<'_, AppStateHandle>) {
 #[tauri::command]
 fn show_main_window(app: AppHandle, state: State<'_, AppStateHandle>) {
     if let Some(window) = app.get_webview_window("main") {
-        if !window.is_visible().unwrap_or(false) {
+        if !is_main_window_effectively_visible_here(&window) {
+            macos_window::prepare_popover_for_active_space(&window);
             anchor_popover_to_tray(&app, &window, state.inner(), None);
             reveal_window(&window, state.inner());
         }
@@ -2607,8 +2967,13 @@ fn show_main_window(app: AppHandle, state: State<'_, AppStateHandle>) {
 }
 
 #[tauri::command]
-fn hide_window(app: AppHandle) {
+fn hide_window(app: AppHandle, state: State<'_, AppStateHandle>) {
     if let Some(window) = app.get_webview_window("main") {
+        {
+            let mut guard = state.inner.0.lock().unwrap();
+            guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
+            guard.last_blur_hide = None;
+        }
         let _ = window.hide();
     }
 }
@@ -2634,6 +2999,8 @@ pub fn run() {
         let kimi_detected = detect_provider_binary(PROVIDER_KIMI, &initial_settings).is_some();
         let minimax_detected =
             detect_provider_binary(PROVIDER_MINIMAX, &initial_settings).is_some();
+        let codebuddy_detected =
+            detect_provider_binary(PROVIDER_CODEBUDDY, &initial_settings).is_some();
         initial_settings.active_provider = choose_default_provider(
             false,
             &initial_settings.active_provider,
@@ -2643,6 +3010,7 @@ pub fn run() {
             grok_detected,
             kimi_detected,
             minimax_detected,
+            codebuddy_detected,
         )
         .to_string();
     }
@@ -2692,6 +3060,7 @@ pub fn run() {
         last_auto_sweep_utc: None,
         last_blur_hide: None,
         last_show_at: None,
+        window_focus_epoch: 0,
         last_anchored_pos: None,
         schedule_epoch: 0,
         idle_streak: 0,
@@ -2723,66 +3092,100 @@ pub fn run() {
 
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_always_on_top(initial_pinned);
+                macos_window::configure_main_popover_window(&window);
                 let state_for_blur = shared.clone();
                 let win_clone = window.clone();
                 window.on_window_event(move |event| match event {
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
+                        {
+                            let mut guard = state_for_blur.inner.0.lock().unwrap();
+                            guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
+                            guard.last_blur_hide = None;
+                        }
                         let _ = win_clone.hide();
                     }
+                    WindowEvent::Focused(true) => {
+                        let mut guard = state_for_blur.inner.0.lock().unwrap();
+                        guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
+                    }
                     WindowEvent::Focused(false) => {
-                        if !win_clone.is_visible().unwrap_or(false) {
-                            return;
-                        }
-                        let should_hide = {
+                        let is_visible = win_clone.is_visible().unwrap_or(false);
+                        let blur_epoch = {
                             let guard = state_for_blur.inner.0.lock().unwrap();
-                            if guard.settings.pinned {
-                                false
-                            } else if let Some(shown) = guard.last_show_at {
-                                shown.elapsed() >= Duration::from_millis(SHOW_BLUR_GRACE_MS)
-                            } else {
-                                true
+                            let elapsed_since_show_ms = guard
+                                .last_show_at
+                                .map(|t| t.elapsed().as_millis().min(u64::MAX as u128) as u64);
+                            if !macos_window::should_start_blur_hide(
+                                is_visible,
+                                guard.settings.pinned,
+                                elapsed_since_show_ms,
+                                SHOW_BLUR_GRACE_MS,
+                            ) {
+                                return;
                             }
+                            guard.window_focus_epoch
                         };
-                        if !should_hide {
-                            return;
-                        }
 
-                        #[cfg(target_os = "windows")]
+                        #[cfg(any(target_os = "windows", target_os = "macos"))]
                         {
-                            // Windows WebView2 COM LostFocus can fire transiently during taskbar /
-                            // overflow handoff; verify focus stays lost before auto-hiding.
+                            // Deferred focus-loss confirmation absorbs transient blur events:
+                            // - macOS: Space transitions, status-bar updates, or CLI/Keychain spawns
+                            //   during quota refresh (`windowDidResignKey:` flicker).
+                            // - Windows: WebView2 COM LostFocus during taskbar / overflow handoff.
+                            // Confirm & hide on the main thread so `toggle_popover` cannot race
+                            // with `last_blur_hide`, and only record `last_blur_hide` when hidden.
+                            #[cfg(target_os = "macos")]
+                            let confirm_delay_ms = macos_window::MACOS_BLUR_CONFIRM_DELAY_MS;
+                            #[cfg(target_os = "windows")]
+                            let confirm_delay_ms = macos_window::WINDOWS_BLUR_CONFIRM_DELAY_MS;
+
                             let win_deferred = win_clone.clone();
                             let state_deferred = state_for_blur.clone();
                             thread::spawn(move || {
-                                thread::sleep(Duration::from_millis(90));
-                                if !win_deferred.is_visible().unwrap_or(false)
-                                    || win_deferred.is_focused().unwrap_or(false)
-                                {
-                                    return;
-                                }
-                                let mut guard = state_deferred.inner.0.lock().unwrap();
-                                if guard.settings.pinned {
-                                    return;
-                                }
-                                if let Some(shown) = guard.last_show_at {
-                                    if shown.elapsed() < Duration::from_millis(SHOW_BLUR_GRACE_MS) {
+                                thread::sleep(Duration::from_millis(confirm_delay_ms));
+                                let win_main = win_deferred.clone();
+                                let _ = win_deferred.run_on_main_thread(move || {
+                                    let is_visible = win_main.is_visible().unwrap_or(false);
+                                    let is_focused = win_main.is_focused().unwrap_or(false);
+                                    let confirmed = {
+                                        let guard = state_deferred.inner.0.lock().unwrap();
+                                        let elapsed_since_show_ms = guard.last_show_at.map(|t| {
+                                            t.elapsed().as_millis().min(u64::MAX as u128) as u64
+                                        });
+                                        macos_window::should_confirm_blur_hide(
+                                            is_visible,
+                                            is_focused,
+                                            guard.settings.pinned,
+                                            guard.window_focus_epoch == blur_epoch,
+                                            elapsed_since_show_ms,
+                                            SHOW_BLUR_GRACE_MS,
+                                        )
+                                    };
+                                    if !confirmed {
                                         return;
                                     }
-                                }
-                                guard.last_blur_hide = Some(Instant::now());
-                                drop(guard);
-                                let _ = win_deferred.hide();
+                                    if win_main.hide().is_ok() {
+                                        let mut guard = state_deferred.inner.0.lock().unwrap();
+                                        if guard.window_focus_epoch == blur_epoch {
+                                            guard.last_blur_hide = Some(Instant::now());
+                                        }
+                                    }
+                                });
                             });
                         }
 
-                        #[cfg(not(target_os = "windows"))]
+                        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                         {
-                            let mut guard = state_for_blur.inner.0.lock().unwrap();
-                            if !guard.settings.pinned {
-                                guard.last_blur_hide = Some(Instant::now());
-                                drop(guard);
-                                let _ = win_clone.hide();
+                            let confirmed = {
+                                let guard = state_for_blur.inner.0.lock().unwrap();
+                                !guard.settings.pinned && guard.window_focus_epoch == blur_epoch
+                            };
+                            if confirmed && win_clone.hide().is_ok() {
+                                let mut guard = state_for_blur.inner.0.lock().unwrap();
+                                if guard.window_focus_epoch == blur_epoch {
+                                    guard.last_blur_hide = Some(Instant::now());
+                                }
                             }
                         }
                     }
@@ -2999,45 +3402,53 @@ mod tests {
     #[test]
     fn smart_startup_provider_selection() {
         assert_eq!(
-            choose_default_provider(false, "antigravity", true, true, true, true, true, true),
+            choose_default_provider(false, "antigravity", true, true, true, true, true, true, true),
             PROVIDER_ANTIGRAVITY
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, true, true, true, true, true),
+            choose_default_provider(false, "antigravity", false, true, true, true, true, true, true),
             PROVIDER_CODEX
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, true, true, true, true),
+            choose_default_provider(false, "antigravity", false, false, true, true, true, true, true),
             PROVIDER_CLAUDE
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, false, true, true, true),
+            choose_default_provider(false, "antigravity", false, false, false, true, true, true, true),
             PROVIDER_GROK
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, false, false, true, true),
+            choose_default_provider(false, "antigravity", false, false, false, false, true, true, true),
             PROVIDER_KIMI
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, false, false, false, true),
+            choose_default_provider(false, "antigravity", false, false, false, false, false, true, true),
             PROVIDER_MINIMAX
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, false, false, false, false),
+            choose_default_provider(false, "antigravity", false, false, false, false, false, false, true),
+            PROVIDER_CODEBUDDY
+        );
+        assert_eq!(
+            choose_default_provider(false, "antigravity", false, false, false, false, false, false, false),
             PROVIDER_ANTIGRAVITY
         );
         // Existing settings always respected even if CLI isn't detected
         assert_eq!(
-            choose_default_provider(true, "claude", true, true, false, false, false, false),
+            choose_default_provider(true, "claude", true, true, false, false, false, false, false),
             PROVIDER_CLAUDE
         );
         assert_eq!(
-            choose_default_provider(true, "kimi", true, true, true, true, false, false),
+            choose_default_provider(true, "kimi", true, true, true, true, false, false, false),
             PROVIDER_KIMI
         );
         assert_eq!(
-            choose_default_provider(true, "minimax", true, true, true, true, true, false),
+            choose_default_provider(true, "minimax", true, true, true, true, true, false, false),
             PROVIDER_MINIMAX
+        );
+        assert_eq!(
+            choose_default_provider(true, "codebuddy", true, true, true, true, true, true, false),
+            PROVIDER_CODEBUDDY
         );
     }
 

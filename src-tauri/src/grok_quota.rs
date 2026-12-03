@@ -301,6 +301,7 @@ fn build_grok_command(grok_path: &Path, sandbox_dir: &Path) -> Command {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    crate::cli_proxy::resolve_cli_proxy_plan().apply_to_std_command(&mut cmd);
     cmd
 }
 

@@ -19,6 +19,7 @@
     grok: "Grok",
     kimi: "Kimi Code",
     minimax: "MiniMax",
+    codebuddy: "CodeBuddy",
   };
 
   const TEXT = {

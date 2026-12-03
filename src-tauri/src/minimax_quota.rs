@@ -197,6 +197,7 @@ fn run_mmx_command(
     binary: &Path,
     args: &[&str],
     timeout: Duration,
+    proxy_plan: &crate::cli_proxy::CliProxyPlan,
 ) -> Result<(i32, String, String), String> {
     let mut cmd = Command::new(binary);
     cmd.args(args)
@@ -205,6 +206,7 @@ fn run_mmx_command(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    proxy_plan.apply_to_std_command(&mut cmd);
 
     #[cfg(windows)]
     {
@@ -458,8 +460,9 @@ pub fn fetch_minimax_quota(
     timeout: Duration,
 ) -> Result<QuotaSnapshot, String> {
     let binary = find_mmx_binary(custom_path)?;
+    let proxy_plan = crate::cli_proxy::resolve_cli_proxy_plan();
 
-    let cli_version = run_mmx_command(&binary, &["--version"], Duration::from_secs(4))
+    let cli_version = run_mmx_command(&binary, &["--version"], Duration::from_secs(4), &proxy_plan)
         .ok()
         .filter(|(code, _, _)| *code == 0)
         .and_then(|(_, out, _)| {
@@ -475,6 +478,7 @@ pub fn fetch_minimax_quota(
         &binary,
         &["auth", "status", "--output", "json", "--quiet", "--non-interactive"],
         Duration::from_secs(5),
+        &proxy_plan,
     )
     .ok()
     .filter(|(code, _, _)| *code == 0)
@@ -492,6 +496,7 @@ pub fn fetch_minimax_quota(
         &binary,
         &["quota", "show", "--output", "json", "--quiet", "--non-interactive"],
         timeout,
+        &proxy_plan,
     )?;
 
     if code == 3 {

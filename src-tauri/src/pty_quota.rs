@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 const PTY_ROWS: u16 = 55;
 const PTY_COLS: u16 = 180;
+const USAGE_AUTOCOMPLETE_RETRY_MS: u64 = 1800;
 const STATUSLINE_CAPTURE_FLAG: &str = "--capture-statusline";
 static CAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -397,6 +398,7 @@ fn build_agy_command(
     if !path_env.is_empty() {
         cmd.env("PATH", path_env);
     }
+    crate::cli_proxy::resolve_cli_proxy_plan().apply_to_pty_command(&mut cmd);
     cmd
 }
 
@@ -573,6 +575,49 @@ fn quota_output_ready(screen_text: &str) -> bool {
         return false;
     }
     re.pct_only.find_iter(tail).count() >= 2
+}
+
+fn looks_like_usage_autocomplete_open(screen_text: &str) -> bool {
+    if screen_text.contains("Models & Quota") {
+        return false;
+    }
+    let lower = screen_text.to_ascii_lowercase();
+    if lower.contains("loading quota") {
+        return false;
+    }
+    let has_nav_hint = screen_text.contains("↑/↓ Navigate")
+        || (lower.contains("enter select") && lower.contains("tab complete"));
+    has_nav_hint && lower.contains("/usage")
+}
+
+fn format_usage_timeout_error(screen_text: &str) -> String {
+    let lower = screen_text.to_ascii_lowercase();
+    if (lower.contains("not signed in") || lower.contains("sign in to"))
+        && !lower.contains("signing in")
+    {
+        return "`agy` is not signed in. Open Terminal and run `agy` to complete official sign-in."
+            .to_string();
+    }
+    if lower.contains("loading quota") {
+        return "Sent `/usage` to `agy`, but timed out while `agy` was stuck on 'Loading quota summary...'. Check network or proxy settings."
+            .to_string();
+    }
+    if looks_like_usage_autocomplete_open(screen_text) {
+        return "Sent `/usage` to `agy`, but timed out with the `/usage` command menu still open. Try running `agy` and `/usage` in Terminal once."
+            .to_string();
+    }
+    if screen_text.contains("Models & Quota") {
+        return "Opened `agy` 'Models & Quota' view, but timed out waiting for complete quota data. Check network or proxy settings."
+            .to_string();
+    }
+    if screen_text.contains("? for shortcuts")
+        || (screen_text.contains("Antigravity CLI") && screen_text.contains("────────"))
+    {
+        return "Sent `/usage` to `agy`, but timed out while `agy` remained at the prompt. Try running `agy` and `/usage` in Terminal once."
+            .to_string();
+    }
+    "Sent `/usage` to `agy`, but timed out waiting for quota data. Check network or proxy settings."
+        .to_string()
 }
 
 fn check_dsr_and_reply(chunk: &[u8], dsr_tail: &mut Vec<u8>, writer: &mut dyn Write) {
@@ -943,19 +988,35 @@ fn fetch_live_quota_once(
 
         // Guarantee at least 8s for `/usage` even if first-run trust dialog ate into overall budget.
         let usage_deadline = overall_deadline.max(Instant::now() + Duration::from_secs(8));
-        let loaded = pump_vt_until(
+        let retry_deadline =
+            (Instant::now() + Duration::from_millis(USAGE_AUTOCOMPLETE_RETRY_MS)).min(usage_deadline);
+        let mut loaded = pump_vt_until(
             &rx,
             writer.as_mut(),
             &mut vt,
             &mut dsr_tail,
-            usage_deadline,
+            retry_deadline,
             quota_output_ready,
         );
-        if !loaded {
-            return Err(
-                "Sent `/usage` to `agy`, but timed out waiting for quota data. Check network or proxy settings."
-                    .to_string(),
+        if !loaded && Instant::now() < usage_deadline {
+            // If the first `\r` was absorbed by `/usage` autocomplete, send one safe retry `\r`.
+            let mid_screen = vt.screen().contents();
+            if looks_like_usage_autocomplete_open(&mid_screen) {
+                let _ = writer.write_all(b"\r");
+                let _ = writer.flush();
+            }
+            loaded = pump_vt_until(
+                &rx,
+                writer.as_mut(),
+                &mut vt,
+                &mut dsr_tail,
+                usage_deadline,
+                quota_output_ready,
             );
+        }
+        if !loaded {
+            let timeout_screen = vt.screen().contents();
+            return Err(format_usage_timeout_error(&timeout_screen));
         }
 
         // Capture a known-good snapshot before the short tail drain so a mid-frame redraw cannot break parsing.
@@ -1223,6 +1284,66 @@ Within each group,
             stripped,
             r#""C:\Users\John Doe (R&D)\AppData\Roaming\npm\claude.cmd" -p /usage --output-format json --setting-sources """#
         );
+    }
+
+    #[test]
+    fn detects_usage_autocomplete_popup_only_when_models_and_loading_absent() {
+        let popup = "\
+Antigravity CLI 1.5.21
+────────────────────────────────
+> /usage
+  /usage   View model quota and limits
+↑/↓ Navigate · enter Select · tab Complete
+";
+        assert!(looks_like_usage_autocomplete_open(popup));
+
+        let loading = "\
+Antigravity CLI 1.5.21
+Loading quota summary...
+↑/↓ Navigate · enter Select · tab Complete
+/usage
+";
+        assert!(!looks_like_usage_autocomplete_open(loading));
+
+        let models_open = "\
+Models & Quota
+/usage
+↑/↓ Navigate · enter Select · tab Complete
+";
+        assert!(!looks_like_usage_autocomplete_open(models_open));
+
+        let idle_prompt = "\
+Antigravity CLI 1.5.21
+────────────────────────────────
+? for shortcuts
+";
+        assert!(!looks_like_usage_autocomplete_open(idle_prompt));
+    }
+
+    #[test]
+    fn timeout_diagnostics_distinguish_loading_network_vs_autocomplete_vs_prompt() {
+        let loading_err = format_usage_timeout_error(
+            "Antigravity CLI 1.5.21\nModels & Quota\nLoading quota summary...\n",
+        );
+        assert!(loading_err.contains("Loading quota summary..."));
+        assert!(loading_err.contains("network or proxy"));
+
+        let autocomplete_err = format_usage_timeout_error(
+            "> /usage\n↑/↓ Navigate · enter Select · tab Complete\n",
+        );
+        assert!(autocomplete_err.contains("command menu still open"));
+        assert!(!autocomplete_err.contains("Loading quota summary"));
+
+        let prompt_err = format_usage_timeout_error(
+            "Antigravity CLI 1.5.21\n────────────────\n? for shortcuts\n",
+        );
+        assert!(prompt_err.contains("remained at the prompt"));
+
+        let signed_out_err = format_usage_timeout_error("You are currently not signed in.");
+        assert!(signed_out_err.contains("not signed in"));
+
+        let generic_err = format_usage_timeout_error("");
+        assert!(generic_err.contains("Check network or proxy settings"));
     }
 
     #[test]

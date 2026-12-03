@@ -2,7 +2,15 @@
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
 
-  const PROVIDERS = ["antigravity", "codex", "claude", "grok", "kimi", "minimax"];
+  const PROVIDERS = [
+    "antigravity",
+    "codex",
+    "claude",
+    "grok",
+    "kimi",
+    "minimax",
+    "codebuddy",
+  ];
 
   const PROVIDER_META = {
     antigravity: {
@@ -107,6 +115,23 @@
       dotId: "cli-dot-minimax",
       statusId: "cli-status-minimax",
     },
+    codebuddy: {
+      id: "codebuddy",
+      name: "CodeBuddy",
+      shortName: "Buddy",
+      cliName: "codebuddy",
+      engineBadge: "Official codebuddy CLI",
+      engineBadgeZh: "官方 codebuddy CLI",
+      poolsBadge: "Local Logs",
+      poolsBadgeZh: "本地日志",
+      logHint: "~/.codebuddy/projects",
+      installCmd: "npm i -g @tencent-ai/codebuddy-code",
+      loginCmd: "codebuddy",
+      customPathKey: "custom_codebuddy_path",
+      inputId: "opt-codebuddy-path",
+      dotId: "cli-dot-codebuddy",
+      statusId: "cli-status-codebuddy",
+    },
   };
 
   const I18N = {
@@ -168,6 +193,7 @@
         grok: "Session",
         kimi: "5-Hour Limit",
         minimax: "5-Hour Pool",
+        codebuddy: "Local Logs",
       },
       kpiWeekly: "Weekly Pool",
       kpiTokens: (rangeLabel) => `Tokens (${rangeLabel})`,
@@ -190,6 +216,9 @@
       teamPlanTitle: "Team Plan",
       teamPlanDesc:
         "Team workspaces do not expose a personal quota window — offline local token analytics remain active.",
+      localOnlyTitle: "Local Token Analytics",
+      localOnlyDesc:
+        "Tracked purely offline from ~/.codebuddy/projects (aligned with `/cost`) — input, output & cache breakdown on the right.",
       recheckBtn: "Re-check",
       cliNotFoundTitle: (name) => `${name} CLI not found`,
       cliNotFoundAgy:
@@ -200,6 +229,8 @@
         "Install official Kimi Code CLI and run `kimi` to sign in, or set its path in Settings.",
       cliNotFoundMinimax:
         "Install official MiniMax CLI (`mmx`) and run `mmx auth login`, or set its path in Settings.",
+      cliNotFoundCodebuddy:
+        "Install official CodeBuddy CLI (`npm i -g @tencent-ai/codebuddy-code`) and run `codebuddy`, or set its path in Settings.",
       cliNotFoundInstall: (name, loginCmd) =>
         `Install official ${name} CLI and run \`${loginCmd}\` to sign in, or set a custom path in Settings.`,
       cliNotLoggedInTitle: (name) => `Sign in to ${name}`,
@@ -220,6 +251,8 @@
       obsidianApiKey: "API Key",
       obsidianApiKeySub: "Offline logs active",
       obsidianTeamSub: "Team plan · offline logs",
+      obsidianLocalOnly: "Local",
+      obsidianLocalOnlySub: "Offline logs · /cost",
       obsidianNotInstalled: "Not installed",
       obsidianNotInstalledSub: "Set up in Settings",
       obsidianDetectedClis: (n) =>
@@ -244,8 +277,10 @@
       srcGrok: "Grok",
       srcKimi: "Kimi",
       srcMinimax: "MiniMax",
+      srcCodebuddy: "CodeBuddy",
       sessionsCount: (n) => (n === 1 ? "1 session" : `${n} sessions`),
       chartMetricTotal: "Local Tokens",
+      planLocalTokens: "Local Tokens",
       chartMetricBreakdown: "Today Breakdown",
       turnsCount: (n) => `${n} turns`,
       avgPrefix: (v) => `avg ${v}`,
@@ -286,7 +321,7 @@
       helpRefreshRandomHtml: (tierLabel, base, idleMax) =>
         `Random jitter (<strong>${tierLabel}</strong> ${base}) with irregular seconds. Auto-steps up to ${idleMax} when idle (further on errors), and resets when active.`,
       helpRefreshFixedHtml: (m) =>
-        `Runs detected official CLIs (<code>agy</code>, <code>codex</code>, <code>claude</code>, <code>grok</code>, <code>kimi</code>, <code>mmx</code>) on a fixed low-frequency interval (every ${m}m).`,
+        `Runs detected official CLIs (<code>agy</code>, <code>codex</code>, <code>claude</code>, <code>grok</code>, <code>kimi</code>, <code>mmx</code>, <code>codebuddy</code>) on a fixed low-frequency interval (every ${m}m).`,
       helpRefreshManualHtml:
         "Manual-only mode keeps 0 background wakeups. Runs official CLIs only when you click refresh.",
       settingsTrayDisplay: "Menu Bar Display",
@@ -318,7 +353,7 @@
       toastCloseTitle: "Dismiss",
       trustTitle: "Zero-OAuth Compliance Guarantee",
       trustDesc:
-        "All 6 official CLIs (agy, codex, claude, grok, kimi, mmx) run locally with zero credential reading and zero AI API calls from this app. Optional update checks only contact GitHub Releases.",
+        "All 7 official CLIs (agy, codex, claude, grok, kimi, mmx, codebuddy) run locally with zero credential reading and zero AI API calls from this app. Optional update checks only contact GitHub Releases.",
       settingsDisplay: "Privacy & CLI Paths",
       maskAccountLabel: "Privacy mode (mask email)",
       maskAccountSub: "Hide account address for screenshots & demos",
@@ -433,6 +468,7 @@
         grok: "当前会话",
         kimi: "5小时限额",
         minimax: "5小时额度",
+        codebuddy: "本地统计",
       },
       kpiWeekly: "每周总额度",
       kpiTokens: (rangeLabel) => `${rangeLabel} 消耗`,
@@ -455,6 +491,9 @@
       teamPlanTitle: "Team 团队计划",
       teamPlanDesc:
         "团队空间不提供个人订阅额度窗口；右侧本地离线 Token 统计继续正常运行。",
+      localOnlyTitle: "本地 Token 用量模式",
+      localOnlyDesc:
+        "纯离线解析 ~/.codebuddy/projects 会话日志（对齐 `/cost` 口径），按天与模型汇总输入、输出及缓存用量。",
       recheckBtn: "重新检查",
       cliNotFoundTitle: (name) => `未检测到 ${name} CLI`,
       cliNotFoundAgy:
@@ -465,6 +504,8 @@
         "请先安装官方 Kimi Code CLI 并运行 `kimi` 登录，或在设置中手动指定路径。",
       cliNotFoundMinimax:
         "请先安装官方 MiniMax CLI（`mmx`）并运行 `mmx auth login` 登录，或在设置中手动指定路径。",
+      cliNotFoundCodebuddy:
+        "请先安装官方 CodeBuddy CLI（`npm i -g @tencent-ai/codebuddy-code`），或在设置中手动指定路径。",
       cliNotFoundInstall: (name, loginCmd) =>
         `请先安装官方 ${name} CLI 并运行 \`${loginCmd}\` 登录，或在设置中手动指定路径。`,
       cliNotLoggedInTitle: (name) => `尚未登录 ${name}`,
@@ -485,6 +526,8 @@
       obsidianApiKey: "API Key",
       obsidianApiKeySub: "离线统计运行中",
       obsidianTeamSub: "团队计划 · 离线统计",
+      obsidianLocalOnly: "纯离线",
+      obsidianLocalOnlySub: "本地日志 · 对齐 /cost",
       obsidianNotInstalled: "未安装",
       obsidianNotInstalledSub: "可在设置中配置",
       obsidianDetectedClis: (n) => `已检测到 ${n} 个官方 CLI`,
@@ -508,8 +551,10 @@
       srcGrok: "Grok",
       srcKimi: "Kimi",
       srcMinimax: "MiniMax",
+      srcCodebuddy: "CodeBuddy",
       sessionsCount: (n) => `${n} 个会话`,
       chartMetricTotal: "本地消耗",
+      planLocalTokens: "本地 Token",
       chartMetricBreakdown: "今日构成",
       turnsCount: (n) => `${n} 轮对话`,
       avgPrefix: (v) => `均 ${v}`,
@@ -550,7 +595,7 @@
       helpRefreshRandomHtml: (tierLabel, base, idleMax) =>
         `默认随机抖动（<strong>${tierLabel}</strong> ${base}，秒级分散）；额度无变化时最高放缓至 ${idleMax}（异常时进一步退避），活跃后即恢复。`,
       helpRefreshFixedHtml: (m) =>
-        `按固定低频周期（每 ${m} 分钟）刷新已安装的官方 CLI（<code>agy</code>、<code>codex</code>、<code>claude</code>、<code>grok</code>、<code>kimi</code>、<code>mmx</code>）。`,
+        `按固定低频周期（每 ${m} 分钟）刷新已安装的官方 CLI（<code>agy</code>、<code>codex</code>、<code>claude</code>、<code>grok</code>、<code>kimi</code>、<code>mmx</code>、<code>codebuddy</code>）。`,
       helpRefreshManualHtml:
         "手动模式零后台唤醒；仅在你主动点击刷新时调用官方 CLI。",
       settingsTrayDisplay: "顶部状态栏显示",
@@ -582,7 +627,7 @@
       toastCloseTitle: "关闭提醒",
       trustTitle: "零封号风险 · 合规架构保障",
       trustDesc:
-        "全部 6 款官方 CLI（agy、codex、claude、grok、kimi、mmx）均在本地直接运行，零凭据读取、绝不请求 AI 厂商接口；仅软件在线更新访问 GitHub Releases。",
+        "全部 7 款官方 CLI（agy、codex、claude、grok、kimi、mmx、codebuddy）均在本地直接运行，零凭据读取、绝不请求 AI 厂商接口；仅软件在线更新访问 GitHub Releases。",
       settingsDisplay: "隐私与 CLI 路径",
       maskAccountLabel: "隐私模式（遮罩邮箱）",
       maskAccountSub: "截图或录屏时自动隐藏真实邮箱",
@@ -705,7 +750,7 @@
     dirtyPathInputs: new Set(),
     cooldownDeadlines: new Map(),
     cooldownClearTimer: null,
-    shareScope: "all", // "all" | "antigravity" | "codex" | "claude" | "grok" | "kimi" | "minimax"
+    shareScope: "all", // "all" | "antigravity" | "codex" | "claude" | "grok" | "kimi" | "minimax" | "codebuddy"
     shareRange: "30d", // "30d" | "90d"
     shareRangeLocked: false,
     shareTheme: loadPersistedShareTheme(), // "alabaster" | "obsidian"
@@ -994,6 +1039,16 @@
     return snap.provider === "grok" && /\bteam\b/i.test(String(snap.plan || ""));
   }
 
+  function isLocalTokenOnlyMode(snap) {
+    if (!snap) return false;
+    const groups = snap.groups || [];
+    if (groups.length > 0) return false;
+    return (
+      snap.source === "official_codebuddy_cli_local" ||
+      snap.provider === "codebuddy"
+    );
+  }
+
   function getPrimaryGroup(snapshot, providerId = getActiveProvider()) {
     if (!snapshot || !snapshot.groups || !snapshot.groups.length) return null;
     if (providerId === "antigravity") {
@@ -1060,6 +1115,9 @@
     if (isTeamNoPersonalQuota(snap)) {
       return { text: "Team", pct: null, low: false, isApi: true };
     }
+    if (isLocalTokenOnlyMode(snap)) {
+      return { text: "Local", pct: null, low: false, isApi: true };
+    }
     const primary = getPrimaryGroup(snap, pState.provider);
     if (!primary) return null;
     // Weekly remaining quota is primary across the top bar and sidebar agent cards;
@@ -1078,7 +1136,7 @@
 
   function getScanPathHint() {
     if (state.tokenScope === "all") {
-      return "~/.gemini · ~/.codex · ~/.claude · ~/.grok · ~/.kimi-code · ~/.minimax";
+      return "~/.gemini · ~/.codex · ~/.claude · ~/.grok · ~/.kimi-code · ~/.minimax · ~/.codebuddy";
     }
     return getProviderMeta(getActiveProvider()).logHint;
   }
@@ -1086,9 +1144,17 @@
   function getEffectiveTokenSource() {
     if (state.tokenScope === "all") {
       if (
-        ["all", "antigravity", "gemini", "codex", "claude", "grok", "kimi", "minimax"].includes(
-          state.tokenSource
-        )
+        [
+          "all",
+          "antigravity",
+          "gemini",
+          "codex",
+          "claude",
+          "grok",
+          "kimi",
+          "minimax",
+          "codebuddy",
+        ].includes(state.tokenSource)
       ) {
         return state.tokenSource;
       }
@@ -1117,6 +1183,7 @@
     if (key === "grok") return rangeData.grok || null;
     if (key === "kimi") return rangeData.kimi || null;
     if (key === "minimax") return rangeData.minimax || null;
+    if (key === "codebuddy") return rangeData.codebuddy || null;
     return rangeData.totals || null;
   }
 
@@ -1133,6 +1200,7 @@
     if (s === "grok") return "Grok";
     if (s === "kimi") return "Kimi";
     if (s === "minimax") return "MMX";
+    if (s === "codebuddy") return "Buddy";
     return s || "";
   }
 
@@ -1268,6 +1336,8 @@
     if (kimiPathEl) kimiPathEl.placeholder = dict.cliPathPlaceholder("kimi");
     const minimaxPathEl = $("opt-minimax-path");
     if (minimaxPathEl) minimaxPathEl.placeholder = dict.cliPathPlaceholder("mmx");
+    const codebuddyPathEl = $("opt-codebuddy-path");
+    if (codebuddyPathEl) codebuddyPathEl.placeholder = dict.cliPathPlaceholder("codebuddy");
     $("btn-save-paths").textContent = dict.saveBtn;
     $("btn-back").textContent = dict.backBtn;
     $("btn-quit").textContent = dict.quitBtn;
@@ -1610,6 +1680,15 @@
       };
     }
 
+    if (/^local\s+tokens$/i.test(lower)) {
+      return {
+        label: t().planLocalTokens || label,
+        raw,
+        tierClass: "tier-basic",
+        icon: "",
+      };
+    }
+
     return {
       label,
       raw,
@@ -1641,15 +1720,20 @@
       accountEl.disabled = !rawEmail;
       accountEl.setAttribute("aria-pressed", String(rawEmail ? mask : false));
       accountEl.title = rawEmail ? dict.maskAccountClickHint : "";
+      const fallbackAccountLabel = isLocalTokenOnlyMode(snap)
+        ? snap?.cli_version
+          ? `${meta.cliName} v${snap.cli_version}`
+          : meta.logHint
+        : dict.accountUnchecked;
       accountEl.setAttribute(
         "aria-label",
-        rawEmail ? dict.maskAccountClickHint : dict.accountUnchecked
+        rawEmail ? dict.maskAccountClickHint : fallbackAccountLabel
       );
       const shownEmail = rawEmail
         ? mask
           ? maskEmail(rawEmail)
           : rawEmail
-        : dict.accountUnchecked;
+        : fallbackAccountLabel;
       accountEl.innerHTML = `<span class="tag-text">${escapeHtml(shownEmail)}</span>`;
     }
 
@@ -1836,27 +1920,42 @@
     const primary = getPrimaryGroup(snap, activePid);
     const card = $("gauge-card");
 
-    // Case 1: API Key / cloud API billing mode or Team plan without personal quota window
-    if (isApiKeyMode(snap) || isTeamNoPersonalQuota(snap)) {
+    // Case 1: API Key / cloud API billing mode, Team plan without personal quota window, or Local Token mode (e.g. CodeBuddy)
+    if (isApiKeyMode(snap) || isTeamNoPersonalQuota(snap) || isLocalTokenOnlyMode(snap)) {
       state.lastGaugePct = null;
       const isTeam = isTeamNoPersonalQuota(snap);
-      const planLabel =
-        String(snap?.plan || (isTeam ? "Team" : "API Key")).trim() ||
-        (isTeam ? "Team" : "API Key");
-      const stateTitle = isTeam
-        ? dict.teamPlanTitle
-        : /api\s*key/i.test(planLabel)
-          ? dict.apiKeyTitle
-          : planLabel;
-      const stateDesc = isTeam ? dict.teamPlanDesc : dict.apiKeyDesc;
-      const stateIconSvg = isTeam
+      const isLocalOnly = isLocalTokenOnlyMode(snap);
+      const planLabel = isLocalOnly
+        ? snap?.cli_version
+          ? `v${snap.cli_version}`
+          : dict.obsidianLocalOnly
+        : String(snap?.plan || (isTeam ? "Team" : "API Key")).trim() ||
+          (isTeam ? "Team" : "API Key");
+      const stateTitle = isLocalOnly
+        ? dict.localOnlyTitle
+        : isTeam
+          ? dict.teamPlanTitle
+          : /api\s*key/i.test(planLabel)
+            ? dict.apiKeyTitle
+            : planLabel;
+      const stateDesc = isLocalOnly
+        ? dict.localOnlyDesc
+        : isTeam
+          ? dict.teamPlanDesc
+          : dict.apiKeyDesc;
+      const stateIconSvg = isLocalOnly
         ? `<svg viewBox="0 0 18 18" width="18" height="18" fill="none">
+              <rect x="2.6" y="3.2" width="12.8" height="11.6" rx="2.6" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M5.6 11.4V8.8M9 11.4V6.4M12.4 11.4V7.8" stroke="#00BC90" stroke-width="1.7" stroke-linecap="round"/>
+            </svg>`
+        : isTeam
+          ? `<svg viewBox="0 0 18 18" width="18" height="18" fill="none">
               <circle cx="7" cy="6.6" r="2.4" stroke="currentColor" stroke-width="1.5"/>
               <path d="M2.8 14.1c.5-2.1 2-3.2 4.2-3.2s3.7 1.1 4.2 3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
               <circle cx="12.6" cy="7.2" r="1.9" stroke="#FF4522" stroke-width="1.5"/>
               <path d="M11.8 11.4c1.6.2 2.8 1.1 3.3 2.7" stroke="#FF4522" stroke-width="1.5" stroke-linecap="round"/>
             </svg>`
-        : `<svg viewBox="0 0 18 18" width="18" height="18" fill="none">
+          : `<svg viewBox="0 0 18 18" width="18" height="18" fill="none">
               <circle cx="6.2" cy="9" r="2.8" stroke="currentColor" stroke-width="1.6"/>
               <path d="M9 9h6.4M12.8 9v2.2M15 9v1.6" stroke="#FF4522" stroke-width="1.6" stroke-linecap="round"/>
             </svg>`;
@@ -1894,7 +1993,9 @@
             ? dict.cliNotFoundKimi
             : activePid === "minimax"
               ? dict.cliNotFoundMinimax
-              : dict.cliNotFoundAgy;
+              : activePid === "codebuddy"
+                ? dict.cliNotFoundCodebuddy
+                : dict.cliNotFoundAgy;
       const setupCmd = meta.installCmd
         ? `${meta.installCmd} && ${meta.loginCmd}`
         : meta.loginCmd;
@@ -2149,6 +2250,8 @@
       badgeText = String(snap?.plan || dict.obsidianApiKey).trim() || dict.obsidianApiKey;
     } else if (isTeamNoPersonalQuota(snap)) {
       badgeText = String(snap?.plan || "Team").trim() || "Team";
+    } else if (isLocalTokenOnlyMode(snap)) {
+      badgeText = dict.obsidianLocalOnly;
     } else if (!pState?.detected_path) {
       badgeText = dict.obsidianNotInstalled;
     }
@@ -2198,9 +2301,11 @@
         ? dict.obsidianApiKeySub
         : isTeamNoPersonalQuota(snap)
           ? dict.obsidianTeamSub
-          : !pState?.detected_path
-            ? dict.obsidianNotInstalledSub
-            : dict.obsidianReady;
+          : isLocalTokenOnlyMode(snap)
+            ? dict.obsidianLocalOnlySub
+            : !pState?.detected_path
+              ? dict.obsidianNotInstalledSub
+              : dict.obsidianReady;
       bodyHtml = `
         <div class="obsidian-pools">
           <div class="obsidian-pool-row">
@@ -2313,6 +2418,7 @@
       if (src === "grok") return d.grok_tokens || 0;
       if (src === "kimi") return d.kimi_tokens || 0;
       if (src === "minimax") return d.minimax_tokens || 0;
+      if (src === "codebuddy") return d.codebuddy_tokens || 0;
       return d.total_tokens || 0;
     };
 
@@ -2325,6 +2431,7 @@
       if (src === "grok") return d.grok || null;
       if (src === "kimi") return d.kimi || null;
       if (src === "minimax") return d.minimax || null;
+      if (src === "codebuddy") return d.codebuddy || null;
       return d.totals || null;
     };
 
@@ -2370,6 +2477,7 @@
         { label: "Grok", value: slice.reduce((a, d) => a + (d.grok_tokens || 0), 0) },
         { label: "Kimi", value: slice.reduce((a, d) => a + (d.kimi_tokens || 0), 0) },
         { label: "MMX", value: slice.reduce((a, d) => a + (d.minimax_tokens || 0), 0) },
+        { label: "Buddy", value: slice.reduce((a, d) => a + (d.codebuddy_tokens || 0), 0) },
       ].filter((x) => x.value > 0);
       sums.sort((a, b) => b.value - a.value);
       return sums.length >= 2 ? sums.slice(0, 3) : [];
@@ -2536,6 +2644,7 @@
         { key: "grok", label: dict.srcGrok },
         { key: "kimi", label: dict.srcKimi },
         { key: "minimax", label: dict.srcMinimax },
+        { key: "codebuddy", label: dict.srcCodebuddy },
       ];
       return `
         <div class="source-tabs" role="tablist">
@@ -2583,7 +2692,9 @@
             ? state.tokenReport?.kimi_sessions || 0
             : activePid === "minimax"
               ? state.tokenReport?.minimax_sessions || 0
-              : state.tokenReport?.claude_sessions || 0;
+              : activePid === "codebuddy"
+                ? state.tokenReport?.codebuddy_sessions || 0
+                : state.tokenReport?.claude_sessions || 0;
     const hintText = sessCount
       ? `${meta.logHint} · ${dict.sessionsCount(sessCount)}`
       : meta.logHint;
@@ -3284,17 +3395,27 @@
       state.lastPoolsRenderKey = poolsRenderKey;
       poolsCard.dataset.provider = activePid;
 
-      if (isApiKeyMode(snap) || isTeamNoPersonalQuota(snap)) {
+      if (isApiKeyMode(snap) || isTeamNoPersonalQuota(snap) || isLocalTokenOnlyMode(snap)) {
         const isTeam = isTeamNoPersonalQuota(snap);
-        const planLabel =
-          String(snap?.plan || (isTeam ? "Team" : "API Key")).trim() ||
-          (isTeam ? "Team" : "API Key");
-        const stateTitle = isTeam
-          ? dict.teamPlanTitle
-          : /api\s*key/i.test(planLabel)
-            ? dict.apiKeyTitle
-            : planLabel;
-        const stateDesc = isTeam ? dict.teamPlanDesc : dict.apiKeyDesc;
+        const isLocalOnly = isLocalTokenOnlyMode(snap);
+        const planLabel = isLocalOnly
+          ? snap?.cli_version
+            ? `v${snap.cli_version}`
+            : dict.obsidianLocalOnly
+          : String(snap?.plan || (isTeam ? "Team" : "API Key")).trim() ||
+            (isTeam ? "Team" : "API Key");
+        const stateTitle = isLocalOnly
+          ? dict.localOnlyTitle
+          : isTeam
+            ? dict.teamPlanTitle
+            : /api\s*key/i.test(planLabel)
+              ? dict.apiKeyTitle
+              : planLabel;
+        const stateDesc = isLocalOnly
+          ? dict.localOnlyDesc
+          : isTeam
+            ? dict.teamPlanDesc
+            : dict.apiKeyDesc;
         poolsCard.innerHTML = `
           <div class="card-head">
             <h2 class="card-title">${escapeHtml(dict.poolsCardTitle)}</h2>
@@ -3314,7 +3435,9 @@
               ? dict.cliNotFoundKimi
               : activePid === "minimax"
                 ? dict.cliNotFoundMinimax
-                : dict.cliNotFoundAgy;
+                : activePid === "codebuddy"
+                  ? dict.cliNotFoundCodebuddy
+                  : dict.cliNotFoundAgy;
         poolsCard.innerHTML = `
           <div class="card-head">
             <h2 class="card-title">${escapeHtml(dict.poolsCardTitle)}</h2>
@@ -4109,7 +4232,7 @@
     const s = view?.settings || {};
     const u = state.updateStatus;
 
-    const curVer = u?.current_version || "0.1.7";
+    const curVer = u?.current_version || "0.1.8";
     const versionBadge = $("badge-update-version");
     const hasUpdate = u?.status === "available" && !!u?.available_version;
     const isBusy =
@@ -4978,6 +5101,7 @@
     const grokVal = ($("opt-grok-path")?.value || "").trim();
     const kimiVal = ($("opt-kimi-path")?.value || "").trim();
     const minimaxVal = ($("opt-minimax-path")?.value || "").trim();
+    const codebuddyVal = ($("opt-codebuddy-path")?.value || "").trim();
     state.dirtyPathInputs.clear();
     await saveSettingsPatch({
       custom_agy_path: agyVal || null,
@@ -4986,6 +5110,7 @@
       custom_grok_path: grokVal || null,
       custom_kimi_path: kimiVal || null,
       custom_minimax_path: minimaxVal || null,
+      custom_codebuddy_path: codebuddyVal || null,
     });
   }
 
@@ -5371,6 +5496,7 @@
       "opt-grok-path",
       "opt-kimi-path",
       "opt-minimax-path",
+      "opt-codebuddy-path",
     ].forEach((id) => {
       const el = $(id);
       if (el) {

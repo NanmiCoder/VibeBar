@@ -7,7 +7,15 @@
     '-apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Helvetica Neue", sans-serif';
   const FONT_MONO = '"SF Mono", ui-monospace, Menlo, Consolas, monospace';
 
-  const ALL_AGENT_IDS = ["antigravity", "codex", "claude", "grok", "kimi", "minimax"];
+  const ALL_AGENT_IDS = [
+    "antigravity",
+    "codex",
+    "claude",
+    "grok",
+    "kimi",
+    "minimax",
+    "codebuddy",
+  ];
 
   const THEMES = {
     alabaster: {
@@ -52,6 +60,7 @@
         grok: "#1F2937",
         kimi: "#1783FF",
         minimax: "#E2167E",
+        codebuddy: "#00BC90",
       },
       watermarkAlpha: 0.56,
     },
@@ -103,6 +112,7 @@
         grok: "#CBD5E1",
         kimi: "#38BDF8",
         minimax: "#F43F8E",
+        codebuddy: "#10D9A8",
       },
       watermarkAlpha: 0.52,
     },
@@ -131,6 +141,7 @@
     grok: { name: "Grok", short: "Grok", icon: "./icons/grok-color.svg" },
     kimi: { name: "Kimi Code", short: "Kimi", icon: "./icons/kimi-color.svg" },
     minimax: { name: "MiniMax", short: "MiniMax", icon: "./icons/minimax-color.svg" },
+    codebuddy: { name: "CodeBuddy", short: "CodeBuddy", icon: "./icons/codebuddy-color.svg" },
   };
 
   const SOURCE_SHORT = {
@@ -141,6 +152,7 @@
     grok: "Grok",
     kimi: "Kimi",
     minimax: "MiniMax",
+    codebuddy: "Buddy",
   };
 
   const iconCache = new Map();
@@ -262,6 +274,7 @@
     if (scope === "grok") return addTotals(emptyTotals(), dayPoint.grok);
     if (scope === "kimi") return addTotals(emptyTotals(), dayPoint.kimi);
     if (scope === "minimax") return addTotals(emptyTotals(), dayPoint.minimax);
+    if (scope === "codebuddy") return addTotals(emptyTotals(), dayPoint.codebuddy);
     return addTotals(emptyTotals(), dayPoint.totals);
   }
 
@@ -354,6 +367,7 @@
       grok: 0,
       kimi: 0,
       minimax: 0,
+      codebuddy: 0,
     };
 
     const cells = [];
@@ -382,6 +396,7 @@
           agentTotals.grok += Number(pt.grok?.total_tokens) || 0;
           agentTotals.kimi += Number(pt.kimi?.total_tokens) || 0;
           agentTotals.minimax += Number(pt.minimax?.total_tokens) || 0;
+          agentTotals.codebuddy += Number(pt.codebuddy?.total_tokens) || 0;
         }
 
         const val = dayTot.total_tokens;
@@ -420,6 +435,7 @@
             agentTotals.grok += Number(pt.grok?.total_tokens) || 0;
             agentTotals.kimi += Number(pt.kimi?.total_tokens) || 0;
             agentTotals.minimax += Number(pt.minimax?.total_tokens) || 0;
+            agentTotals.codebuddy += Number(pt.codebuddy?.total_tokens) || 0;
           }
 
           const val = dayTot.total_tokens;
@@ -469,6 +485,7 @@
       { id: "grok", tokens: agentTotals.grok },
       { id: "kimi", tokens: agentTotals.kimi },
       { id: "minimax", tokens: agentTotals.minimax },
+      { id: "codebuddy", tokens: agentTotals.codebuddy },
     ]
       .filter((a) => a.tokens > 0)
       .sort((a, b) => b.tokens - a.tokens);

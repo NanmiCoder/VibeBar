@@ -147,6 +147,26 @@
               <div class="prov-mini-fill" id="prov-bar-minimax" style="width:0%"></div>
             </div>
           </button>
+
+          <button type="button" class="provider-nav-item" id="prov-codebuddy" data-provider="codebuddy" role="tab" aria-selected="false">
+            <span class="prov-hide-btn" data-hide-provider="codebuddy" role="button" tabindex="-1" aria-label="Hide CodeBuddy">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
+            <div class="prov-nav-top">
+              <span class="prov-logo-well">
+                <img class="prov-logo" src="./icons/codebuddy-color.svg" width="17" height="17" alt="" />
+                <span class="prov-dot" id="prov-dot-codebuddy"></span>
+              </span>
+              <div class="prov-nav-meta">
+                <span class="prov-name">CodeBuddy</span>
+                <span class="prov-sub" id="prov-sub-codebuddy">--</span>
+              </div>
+              <span class="prov-pct hidden" id="prov-pct-codebuddy"></span>
+            </div>
+            <div class="prov-mini-track" aria-hidden="true">
+              <div class="prov-mini-fill" id="prov-bar-codebuddy" style="width:0%"></div>
+            </div>
+          </button>
         </div>
 
         <div class="sidebar-footer">
@@ -296,6 +316,10 @@
                 <img class="share-mini-icon" src="./icons/minimax-color.svg" width="13" height="13" alt="" />
                 <span class="share-seg-label">MiniMax</span>
               </button>
+              <button type="button" class="share-seg-btn" data-share-scope="codebuddy" title="CodeBuddy" aria-label="CodeBuddy" role="radio" aria-checked="false">
+                <img class="share-mini-icon" src="./icons/codebuddy-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">Buddy</span>
+              </button>
             </div>
 
             <div class="share-seg share-seg-range" id="share-range-seg" role="radiogroup" aria-label="Time Window">
@@ -432,7 +456,7 @@
             <div class="card-head">
               <div class="alert-head-left">
                 <h2 class="card-title" id="lbl-updates"></h2>
-                <span class="chip-muted" id="badge-update-version">v0.1.7</span>
+                <span class="chip-muted" id="badge-update-version">v0.1.8</span>
               </div>
               <label class="mini-switch" for="opt-auto-updates" id="lbl-auto-updates-wrap">
                 <input type="checkbox" id="opt-auto-updates" />
@@ -506,6 +530,10 @@
               <button type="button" class="prov-vis-chip active" data-vis-provider="minimax" aria-pressed="true">
                 <img class="cli-mini-logo" src="./icons/minimax-color.svg" width="12" height="12" alt="" />
                 <span>MiniMax</span>
+              </button>
+              <button type="button" class="prov-vis-chip active" data-vis-provider="codebuddy" aria-pressed="true">
+                <img class="cli-mini-logo" src="./icons/codebuddy-color.svg" width="12" height="12" alt="" />
+                <span>CodeBuddy</span>
               </button>
             </div>
 
@@ -623,6 +651,18 @@
                   <span class="cli-path-detected" id="cli-status-minimax"></span>
                 </div>
                 <input type="text" class="cli-path-input" id="opt-minimax-path" spellcheck="false" autocomplete="off" />
+              </div>
+
+              <div class="cli-path-item">
+                <div class="cli-path-meta">
+                  <span class="cli-path-name">
+                    <img class="cli-mini-logo" src="./icons/codebuddy-color.svg" width="13" height="13" alt="" />
+                    <span class="prov-dot" id="cli-dot-codebuddy"></span>
+                    <span>codebuddy</span>
+                  </span>
+                  <span class="cli-path-detected" id="cli-status-codebuddy"></span>
+                </div>
+                <input type="text" class="cli-path-input" id="opt-codebuddy-path" spellcheck="false" autocomplete="off" />
               </div>
             </div>
 

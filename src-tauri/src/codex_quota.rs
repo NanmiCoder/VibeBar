@@ -372,6 +372,7 @@ fn build_codex_command(codex_path: &Path, sandbox_dir: &Path) -> Command {
     if !path_env.is_empty() {
         cmd.env("PATH", path_env);
     }
+    crate::cli_proxy::resolve_cli_proxy_plan().apply_to_std_command(&mut cmd);
 
     cmd
 }

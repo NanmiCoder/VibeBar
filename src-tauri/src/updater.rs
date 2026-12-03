@@ -249,7 +249,7 @@ pub fn parse_windows_proxy_server(raw: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn detect_system_proxy() -> Option<String> {
+pub fn detect_os_system_proxy() -> Option<String> {
     if let Ok(out) = std::process::Command::new("/usr/sbin/scutil")
         .arg("--proxy")
         .output()
@@ -261,11 +261,11 @@ pub fn detect_system_proxy() -> Option<String> {
             }
         }
     }
-    detect_env_proxy()
+    None
 }
 
 #[cfg(target_os = "windows")]
-pub fn detect_system_proxy() -> Option<String> {
+pub fn detect_os_system_proxy() -> Option<String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -303,12 +303,16 @@ pub fn detect_system_proxy() -> Option<String> {
             }
         }
     }
-    detect_env_proxy()
+    None
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
+pub fn detect_os_system_proxy() -> Option<String> {
+    None
+}
+
 pub fn detect_system_proxy() -> Option<String> {
-    detect_env_proxy()
+    detect_os_system_proxy().or_else(detect_env_proxy)
 }
 
 fn resolve_proxy_choice(
