@@ -406,7 +406,6 @@ pub fn resolve_cli_proxy_plan() -> CliProxyPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
     use std::ffi::OsStr;
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -816,10 +815,10 @@ mod tests {
         // Sanitize removes only dead keys and preserves live keys.
         let mut sanitize_cmd = CommandBuilder::new("agy");
         sanitize_cmd.env("HTTPS_PROXY", "http://127.0.0.1:7897");
-        sanitize_cmd.env("https_proxy", "http://127.0.0.1:59718");
+        sanitize_cmd.env("HTTP_PROXY", "http://127.0.0.1:59718");
         CliProxyPlan {
             action: CliProxyAction::SanitizeProxyEnv {
-                remove_keys: vec!["https_proxy".to_string()],
+                remove_keys: vec!["HTTP_PROXY".to_string()],
             },
         }
         .apply_to_pty_command(&mut sanitize_cmd);
@@ -827,7 +826,27 @@ mod tests {
             sanitize_cmd.get_env("HTTPS_PROXY"),
             Some(OsStr::new("http://127.0.0.1:7897"))
         );
-        assert!(sanitize_cmd.get_env("https_proxy").is_none());
+        assert!(sanitize_cmd.get_env("HTTP_PROXY").is_none());
+
+        // On case-sensitive environments (Unix), removing a dead lowercase key must preserve
+        // a live uppercase sibling.
+        #[cfg(not(windows))]
+        {
+            let mut case_cmd = CommandBuilder::new("agy");
+            case_cmd.env("HTTPS_PROXY", "http://127.0.0.1:7897");
+            case_cmd.env("https_proxy", "http://127.0.0.1:59718");
+            CliProxyPlan {
+                action: CliProxyAction::SanitizeProxyEnv {
+                    remove_keys: vec!["https_proxy".to_string()],
+                },
+            }
+            .apply_to_pty_command(&mut case_cmd);
+            assert_eq!(
+                case_cmd.get_env("HTTPS_PROXY"),
+                Some(OsStr::new("http://127.0.0.1:7897"))
+            );
+            assert!(case_cmd.get_env("https_proxy").is_none());
+        }
 
         // Inject sets all proxy vars + default NO_PROXY when requested.
         let mut inject_cmd = CommandBuilder::new("agy");
@@ -873,6 +892,16 @@ mod tests {
         );
     }
 
+    fn std_cmd_env_entry<'a>(cmd: &'a Command, key: &str) -> Option<Option<&'a OsStr>> {
+        cmd.get_envs().find_map(|(k, v)| {
+            #[cfg(windows)]
+            let matches = k.to_string_lossy().eq_ignore_ascii_case(key);
+            #[cfg(not(windows))]
+            let matches = k == OsStr::new(key);
+            matches.then_some(v)
+        })
+    }
+
     #[test]
     fn applies_clear_sanitize_and_inject_plans_to_std_command() {
         let mut clear_cmd = Command::new("codex");
@@ -880,11 +909,10 @@ mod tests {
             action: CliProxyAction::ClearProxyEnv,
         }
         .apply_to_std_command(&mut clear_cmd);
-        let clear_map: HashMap<&OsStr, Option<&OsStr>> = clear_cmd.get_envs().collect();
         for key in PROXY_ENV_KEYS {
             assert_eq!(
-                clear_map.get(OsStr::new(key)),
-                Some(&None),
+                std_cmd_env_entry(&clear_cmd, key),
+                Some(None),
                 "expected std Command to explicitly remove {key}"
             );
         }
@@ -896,9 +924,8 @@ mod tests {
             },
         }
         .apply_to_std_command(&mut sanitize_cmd);
-        let sanitize_map: HashMap<&OsStr, Option<&OsStr>> = sanitize_cmd.get_envs().collect();
-        assert_eq!(sanitize_map.get(OsStr::new("HTTPS_PROXY")), Some(&None));
-        assert_eq!(sanitize_map.len(), 1);
+        assert_eq!(std_cmd_env_entry(&sanitize_cmd, "HTTPS_PROXY"), Some(None));
+        assert_eq!(sanitize_cmd.get_envs().count(), 1);
 
         let mut inject_http_cmd = Command::new("codex");
         CliProxyPlan {
@@ -908,21 +935,20 @@ mod tests {
             },
         }
         .apply_to_std_command(&mut inject_http_cmd);
-        let inject_http_map: HashMap<&OsStr, Option<&OsStr>> = inject_http_cmd.get_envs().collect();
         for key in PROXY_ENV_KEYS {
             assert_eq!(
-                inject_http_map.get(OsStr::new(key)),
-                Some(&Some(OsStr::new("http://127.0.0.1:7897"))),
+                std_cmd_env_entry(&inject_http_cmd, key),
+                Some(Some(OsStr::new("http://127.0.0.1:7897"))),
                 "expected std Command to inject {key}"
             );
         }
         assert_eq!(
-            inject_http_map.get(OsStr::new("NO_PROXY")),
-            Some(&Some(OsStr::new(DEFAULT_NO_PROXY)))
+            std_cmd_env_entry(&inject_http_cmd, "NO_PROXY"),
+            Some(Some(OsStr::new(DEFAULT_NO_PROXY)))
         );
         assert_eq!(
-            inject_http_map.get(OsStr::new("no_proxy")),
-            Some(&Some(OsStr::new(DEFAULT_NO_PROXY)))
+            std_cmd_env_entry(&inject_http_cmd, "no_proxy"),
+            Some(Some(OsStr::new(DEFAULT_NO_PROXY)))
         );
 
         // Defense in depth: even if a SOCKS URL reaches InjectProxy directly, it must never
@@ -935,18 +961,16 @@ mod tests {
             },
         }
         .apply_to_std_command(&mut inject_socks_cmd);
-        let inject_socks_map: HashMap<&OsStr, Option<&OsStr>> =
-            inject_socks_cmd.get_envs().collect();
         for key in HTTP_ONLY_PROXY_ENV_KEYS {
             assert_eq!(
-                inject_socks_map.get(OsStr::new(key)),
-                Some(&None),
+                std_cmd_env_entry(&inject_socks_cmd, key),
+                Some(None),
                 "expected {key} to be removed for SOCKS proxy"
             );
         }
         assert_eq!(
-            inject_socks_map.get(OsStr::new("ALL_PROXY")),
-            Some(&Some(OsStr::new("socks5h://127.0.0.1:1080")))
+            std_cmd_env_entry(&inject_socks_cmd, "ALL_PROXY"),
+            Some(Some(OsStr::new("socks5h://127.0.0.1:1080")))
         );
 
         let mut keep_cmd = Command::new("codex");
