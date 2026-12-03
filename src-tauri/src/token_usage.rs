@@ -1,4 +1,4 @@
-use chrono::{DateTime, Datelike, Duration as ChronoDuration, Local, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, Local, NaiveDate, TimeZone, Utc};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -7,11 +7,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-const SCAN_DAYS: i64 = 30;
+pub(crate) const SCAN_DAYS: i64 = 30;
 /// 14 full ISO weeks (98 days) cleanly covers both 30D (5 ISO weeks) and 90D (13 ISO weeks)
 /// in the Share Studio while keeping full-history disk scans fast.
 pub const HEATMAP_SCAN_DAYS: i64 = 98;
-pub const HEATMAP_SCHEMA_VERSION: u32 = 4;
+pub const HEATMAP_SCHEMA_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TokenTotals {
@@ -24,7 +24,7 @@ pub struct TokenTotals {
 }
 
 impl TokenTotals {
-    fn add(&mut self, other: &TokenTotals) {
+    pub(crate) fn add(&mut self, other: &TokenTotals) {
         self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
         self.cached_input_tokens = self
             .cached_input_tokens
@@ -54,6 +54,10 @@ pub struct DailyUsagePoint {
     #[serde(default)]
     pub grok_tokens: u64,
     #[serde(default)]
+    pub kimi_tokens: u64,
+    #[serde(default)]
+    pub minimax_tokens: u64,
+    #[serde(default)]
     pub totals: TokenTotals,
     #[serde(default)]
     pub antigravity: TokenTotals,
@@ -65,6 +69,10 @@ pub struct DailyUsagePoint {
     pub claude: TokenTotals,
     #[serde(default)]
     pub grok: TokenTotals,
+    #[serde(default)]
+    pub kimi: TokenTotals,
+    #[serde(default)]
+    pub minimax: TokenTotals,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +84,10 @@ pub struct RangeUsageSummary {
     pub claude: TokenTotals,
     #[serde(default)]
     pub grok: TokenTotals,
+    #[serde(default)]
+    pub kimi: TokenTotals,
+    #[serde(default)]
+    pub minimax: TokenTotals,
     pub models: Vec<ModelUsageRow>,
     pub daily: Vec<DailyUsagePoint>,
 }
@@ -91,6 +103,10 @@ pub struct LocalTokenUsageReport {
     pub claude_sessions: u64,
     #[serde(default)]
     pub grok_sessions: u64,
+    #[serde(default)]
+    pub kimi_sessions: u64,
+    #[serde(default)]
+    pub minimax_sessions: u64,
     pub today: RangeUsageSummary,
     pub last_7d: RangeUsageSummary,
     pub last_30d: RangeUsageSummary,
@@ -106,6 +122,10 @@ pub struct HeatmapDayPoint {
     pub claude: TokenTotals,
     #[serde(default)]
     pub grok: TokenTotals,
+    #[serde(default)]
+    pub kimi: TokenTotals,
+    #[serde(default)]
+    pub minimax: TokenTotals,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -123,11 +143,12 @@ pub struct HeatmapUsageReport {
     pub models_90d: Vec<ModelUsageRow>,
 }
 
-struct UsageEvent {
-    local_date: NaiveDate,
-    source: &'static str,
-    model: String,
-    totals: TokenTotals,
+#[derive(Debug, Clone)]
+pub(crate) struct UsageEvent {
+    pub local_date: NaiveDate,
+    pub source: &'static str,
+    pub model: String,
+    pub totals: TokenTotals,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -442,34 +463,36 @@ fn open_antigravity_db(db_path: &Path) -> Option<Connection> {
         return None;
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+
+    // Fast, side-effect-free path: when no non-empty WAL exists, open with `immutable=1`
+    // first so SQLite NEVER creates/touches/deletes `-wal` or `-shm` files on read
+    // (preserving file mtime stamps for incremental indexing & avoiding disk writes).
+    if !has_nonempty_wal(db_path) {
+        let abs = if db_path.is_absolute() {
+            db_path.to_path_buf()
+        } else {
+            std::env::current_dir().ok()?.join(db_path)
+        };
+        if let Some(uri) = encode_sqlite_file_uri(&abs) {
+            if let Ok(conn) = Connection::open_with_flags(&uri, flags | OpenFlags::SQLITE_OPEN_URI) {
+                let _ = conn.busy_timeout(Duration::ZERO);
+                if conn.prepare("SELECT 1 FROM sqlite_master LIMIT 1").is_ok() {
+                    return Some(conn);
+                }
+            }
+        }
+    }
+
     match Connection::open_with_flags(db_path, flags) {
         Ok(conn) => {
             let _ = conn.busy_timeout(Duration::from_millis(100));
             match conn.prepare("SELECT 1 FROM sqlite_master LIMIT 1").err() {
-                None => return Some(conn),
-                Some(rusqlite::Error::SqliteFailure(err, _))
-                    if err.code == rusqlite::ErrorCode::CannotOpen => {}
-                Some(_) => return None,
+                None => Some(conn),
+                Some(_) => None,
             }
         }
-        Err(rusqlite::Error::SqliteFailure(err, _))
-            if err.code == rusqlite::ErrorCode::CannotOpen => {}
-        Err(_) => return None,
+        Err(_) => None,
     }
-
-    if has_nonempty_wal(db_path) {
-        return None;
-    }
-    let abs = if db_path.is_absolute() {
-        db_path.to_path_buf()
-    } else {
-        std::env::current_dir().ok()?.join(db_path)
-    };
-    let uri = encode_sqlite_file_uri(&abs)?;
-    let conn = Connection::open_with_flags(&uri, flags | OpenFlags::SQLITE_OPEN_URI).ok()?;
-    let _ = conn.busy_timeout(Duration::ZERO);
-    conn.prepare("SELECT 1 FROM sqlite_master LIMIT 1").ok()?;
-    Some(conn)
 }
 
 fn parse_proto_timestamp_local_date(ts_bytes: &[u8]) -> Option<NaiveDate> {
@@ -593,7 +616,7 @@ fn read_antigravity_gen_metadata(
     (gen_models, step_map)
 }
 
-fn pretty_model_name(raw: &str) -> String {
+pub(crate) fn pretty_model_name(raw: &str) -> String {
     let s = raw.trim();
     if s.is_empty() {
         return "Unknown".to_string();
@@ -665,7 +688,107 @@ fn collect_antigravity_roots(home: &Path) -> Vec<PathBuf> {
     roots
 }
 
-fn scan_single_antigravity_session(
+#[derive(Debug, Clone)]
+pub(crate) struct AntigravityCandidate {
+    pub uuid: String,
+    pub key: String,
+    pub db_path: PathBuf,
+    pub wal_path: PathBuf,
+    pub transcript_full: PathBuf,
+    pub transcript_compact: PathBuf,
+}
+
+pub(crate) fn collect_antigravity_candidates(
+    home: &Path,
+    cutoff_sys: SystemTime,
+) -> Vec<AntigravityCandidate> {
+    let mut seen_sessions: HashSet<String> = HashSet::new();
+    let mut worklist: Vec<AntigravityCandidate> = Vec::new();
+
+    for base_dir in collect_antigravity_roots(home) {
+        let conv_dir = base_dir.join("conversations");
+        let brain_dir = base_dir.join("brain");
+
+        // Collect all session UUIDs present in conversations/*.db or brain/<uuid>.
+        let mut uuids: Vec<String> = Vec::new();
+        let mut local_seen: HashSet<String> = HashSet::new();
+
+        if let Ok(entries) = fs::read_dir(&conv_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_db = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("db"));
+                if is_db && path.is_file() {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        let key = stem.to_ascii_lowercase();
+                        if local_seen.insert(key) {
+                            uuids.push(stem.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(entries) = fs::read_dir(&brain_dir) {
+            for entry in entries.flatten() {
+                if let Ok(ft) = entry.file_type() {
+                    if ft.is_dir() {
+                        if let Some(name) = entry.file_name().to_str() {
+                            let key = name.to_ascii_lowercase();
+                            if local_seen.insert(key) {
+                                uuids.push(name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        uuids.sort_by_cached_key(|u| u.to_ascii_lowercase());
+
+        for uuid in uuids {
+            let db_path = conv_dir.join(format!("{uuid}.db"));
+            let mut wal_os = db_path.as_os_str().to_os_string();
+            wal_os.push("-wal");
+            let wal_path = PathBuf::from(wal_os);
+            let logs_dir = brain_dir.join(&uuid).join(".system_generated").join("logs");
+            let transcript_full = logs_dir.join("transcript_full.jsonl");
+            let transcript_compact = logs_dir.join("transcript.jsonl");
+
+            if !any_recently_modified(
+                &[
+                    db_path.clone(),
+                    wal_path.clone(),
+                    transcript_full.clone(),
+                    transcript_compact.clone(),
+                ],
+                cutoff_sys,
+            ) {
+                continue;
+            }
+
+            let uuid_key = uuid.to_ascii_lowercase();
+            if !seen_sessions.insert(uuid_key.clone()) {
+                continue;
+            }
+
+            worklist.push(AntigravityCandidate {
+                uuid,
+                key: uuid_key,
+                db_path,
+                wal_path,
+                transcript_full,
+                transcript_compact,
+            });
+        }
+    }
+
+    worklist
+}
+
+pub(crate) fn scan_single_antigravity_session(
     uuid: &str,
     db_path: &Path,
     transcript_full: &Path,
@@ -778,92 +901,25 @@ fn scan_antigravity_sessions(
     cutoff_sys: SystemTime,
     events: &mut Vec<UsageEvent>,
 ) -> u64 {
-    let mut seen_sessions: HashSet<String> = HashSet::new();
-    let mut worklist: Vec<(String, PathBuf, PathBuf, PathBuf)> = Vec::new();
-
-    for base_dir in collect_antigravity_roots(home) {
-        let conv_dir = base_dir.join("conversations");
-        let brain_dir = base_dir.join("brain");
-
-        // Collect all session UUIDs present in conversations/*.db or brain/<uuid>.
-        let mut uuids: Vec<String> = Vec::new();
-        let mut local_seen: HashSet<String> = HashSet::new();
-
-        if let Ok(entries) = fs::read_dir(&conv_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let is_db = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("db"));
-                if is_db && path.is_file() {
-                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                        let key = stem.to_ascii_lowercase();
-                        if local_seen.insert(key) {
-                            uuids.push(stem.to_string());
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Ok(entries) = fs::read_dir(&brain_dir) {
-            for entry in entries.flatten() {
-                if let Ok(ft) = entry.file_type() {
-                    if ft.is_dir() {
-                        if let Some(name) = entry.file_name().to_str() {
-                            let key = name.to_ascii_lowercase();
-                            if local_seen.insert(key) {
-                                uuids.push(name.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        for uuid in uuids {
-            let db_path = conv_dir.join(format!("{uuid}.db"));
-            let mut wal_os = db_path.as_os_str().to_os_string();
-            wal_os.push("-wal");
-            let wal_path = PathBuf::from(wal_os);
-            let logs_dir = brain_dir.join(&uuid).join(".system_generated").join("logs");
-            let transcript_full = logs_dir.join("transcript_full.jsonl");
-            let transcript_compact = logs_dir.join("transcript.jsonl");
-
-            if !any_recently_modified(
-                &[
-                    db_path.clone(),
-                    wal_path,
-                    transcript_full.clone(),
-                    transcript_compact.clone(),
-                ],
-                cutoff_sys,
-            ) {
-                continue;
-            }
-
-            let uuid_key = uuid.to_ascii_lowercase();
-            if !seen_sessions.insert(uuid_key) {
-                continue;
-            }
-
-            worklist.push((uuid, db_path, transcript_full, transcript_compact));
-        }
-    }
+    let worklist = collect_antigravity_candidates(home, cutoff_sys);
 
     let worker_count = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
-        .clamp(1, 6)
+        .clamp(1, 4)
         .min(worklist.len().max(1));
 
     let mut sessions_counted: u64 = 0;
 
     if worker_count <= 1 || worklist.len() < 8 {
-        for (uuid, db_path, t_full, t_compact) in &worklist {
-            let evs =
-                scan_single_antigravity_session(uuid, db_path, t_full, t_compact, cutoff_date);
+        for cand in &worklist {
+            let evs = scan_single_antigravity_session(
+                &cand.uuid,
+                &cand.db_path,
+                &cand.transcript_full,
+                &cand.transcript_compact,
+                cutoff_date,
+            );
             if !evs.is_empty() {
                 sessions_counted += 1;
                 events.extend(evs);
@@ -878,12 +934,12 @@ fn scan_antigravity_sessions(
                     s.spawn(move || {
                         let mut local_sessions = 0u64;
                         let mut local_events = Vec::new();
-                        for (uuid, db_path, t_full, t_compact) in chunk {
+                        for cand in chunk {
                             let evs = scan_single_antigravity_session(
-                                uuid,
-                                db_path,
-                                t_full,
-                                t_compact,
+                                &cand.uuid,
+                                &cand.db_path,
+                                &cand.transcript_full,
+                                &cand.transcript_compact,
                                 cutoff_date,
                             );
                             if !evs.is_empty() {
@@ -1006,20 +1062,20 @@ fn parse_gemini_session_document(data: &str) -> Option<Value> {
     Some(Value::Object(metadata))
 }
 
-fn scan_gemini_cli_sessions(
-    home: &Path,
-    cutoff_date: NaiveDate,
-    cutoff_sys: SystemTime,
-    events: &mut Vec<UsageEvent>,
-) -> u64 {
+#[derive(Debug, Clone)]
+pub(crate) struct GeminiParsedTurn {
+    pub local_date: NaiveDate,
+    pub msg_id: Option<String>,
+    pub model: String,
+    pub totals: TokenTotals,
+}
+
+pub(crate) fn collect_gemini_candidates(home: &Path, cutoff_sys: SystemTime) -> Vec<PathBuf> {
     let tmp_dir = home.join(".gemini").join("tmp");
     let Ok(projects) = fs::read_dir(&tmp_dir) else {
-        return 0;
+        return Vec::new();
     };
-
-    let mut sessions_counted: u64 = 0;
-    let mut seen_msg_keys: HashSet<(String, String)> = HashSet::new();
-
+    let mut out = Vec::new();
     for proj in projects.flatten() {
         let chats_dir = proj.path().join("chats");
         let Ok(files) = fs::read_dir(&chats_dir) else {
@@ -1027,114 +1083,145 @@ fn scan_gemini_cli_sessions(
         };
         for file in files.flatten() {
             let path = file.path();
-            if !path.is_file()
-                || !is_gemini_session_file(&path)
-                || !file_recently_modified(&path, cutoff_sys)
+            if path.is_file()
+                && is_gemini_session_file(&path)
+                && file_recently_modified(&path, cutoff_sys)
             {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+pub(crate) fn parse_gemini_candidate_file(
+    path: &Path,
+    cutoff_date: NaiveDate,
+) -> (String, Vec<GeminiParsedTurn>) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return (String::new(), Vec::new());
+    };
+    let Some(root) = parse_gemini_session_document(&raw) else {
+        return (String::new(), Vec::new());
+    };
+    let session_id = root
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let Some(messages) = root.get("messages").and_then(Value::as_array) else {
+        return (session_id, Vec::new());
+    };
+
+    let mut turns = Vec::new();
+    let mut last_model = String::from("gemini");
+
+    for msg in messages {
+        if let Some(msg_type) = msg.get("type").and_then(Value::as_str) {
+            if msg_type != "gemini" {
                 continue;
             }
+        }
+        if let Some(m) = msg.get("model").and_then(Value::as_str) {
+            if !m.trim().is_empty() {
+                last_model = pretty_model_name(m);
+            }
+        }
+        let Some(tok) = msg.get("tokens").filter(|v| v.is_object()) else {
+            continue;
+        };
+        let msg_id = msg
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let Some(ts) = msg.get("timestamp").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(local_date) = parse_rfc3339_local_date(ts) else {
+            continue;
+        };
+        if local_date < cutoff_date {
+            continue;
+        }
 
-            let Ok(raw) = fs::read_to_string(&path) else {
-                continue;
-            };
-            let Some(root) = parse_gemini_session_document(&raw) else {
-                continue;
-            };
-            let session_id = root
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("")
-                .to_string();
-            let Some(messages) = root.get("messages").and_then(Value::as_array) else {
-                continue;
-            };
+        let raw_input = val_u64(tok, "input");
+        let cached = val_u64(tok, "cached").min(raw_input);
+        let uncached_input = raw_input.saturating_sub(cached);
+        let output = val_u64(tok, "output");
+        let reasoning = val_u64(tok, "thoughts");
+        let computed_total = uncached_input
+            .saturating_add(cached)
+            .saturating_add(output)
+            .saturating_add(reasoning);
+        let total = if computed_total > 0 {
+            computed_total
+        } else {
+            val_u64(tok, "total")
+        };
+        if total == 0 {
+            continue;
+        }
 
-            let mut session_has_event = false;
-            let mut last_model = String::from("gemini");
+        turns.push(GeminiParsedTurn {
+            local_date,
+            msg_id,
+            model: last_model.clone(),
+            totals: TokenTotals {
+                input_tokens: uncached_input,
+                cached_input_tokens: cached,
+                output_tokens: output,
+                reasoning_tokens: reasoning,
+                total_tokens: total,
+                turns: 1,
+            },
+        });
+    }
 
-            for msg in messages {
-                if let Some(msg_type) = msg.get("type").and_then(Value::as_str) {
-                    if msg_type != "gemini" {
-                        continue;
-                    }
-                }
-                if let Some(m) = msg.get("model").and_then(Value::as_str) {
-                    if !m.trim().is_empty() {
-                        last_model = pretty_model_name(m);
-                    }
-                }
-                let Some(tok) = msg.get("tokens").filter(|v| v.is_object()) else {
-                    continue;
-                };
-                if let Some(msg_id) = msg
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+    (session_id, turns)
+}
+
+fn scan_gemini_cli_sessions(
+    home: &Path,
+    cutoff_date: NaiveDate,
+    cutoff_sys: SystemTime,
+    events: &mut Vec<UsageEvent>,
+) -> u64 {
+    let files = collect_gemini_candidates(home, cutoff_sys);
+    let mut sessions_counted: u64 = 0;
+    let mut seen_msg_keys: HashSet<(String, String)> = HashSet::new();
+
+    for path in files {
+        let (session_id, turns) = parse_gemini_candidate_file(&path, cutoff_date);
+        let mut session_has_event = false;
+        for turn in turns {
+            if let Some(msg_id) = turn.msg_id {
+                if !session_id.is_empty()
+                    && !seen_msg_keys.insert((session_id.clone(), msg_id))
                 {
-                    if !session_id.is_empty()
-                        && !seen_msg_keys.insert((session_id.clone(), msg_id.to_string()))
-                    {
-                        continue;
-                    }
-                }
-                let Some(ts) = msg.get("timestamp").and_then(Value::as_str) else {
-                    continue;
-                };
-                let Some(local_date) = parse_rfc3339_local_date(ts) else {
-                    continue;
-                };
-                if local_date < cutoff_date {
                     continue;
                 }
-
-                let raw_input = val_u64(tok, "input");
-                // Gemini CLI reports total prompt input in `input` including `cached`
-                let cached = val_u64(tok, "cached").min(raw_input);
-                let uncached_input = raw_input.saturating_sub(cached);
-                // `tok.tool` is input-side tool-use prompt overhead, not generated output.
-                let output = val_u64(tok, "output");
-                let reasoning = val_u64(tok, "thoughts");
-                let computed_total = uncached_input
-                    .saturating_add(cached)
-                    .saturating_add(output)
-                    .saturating_add(reasoning);
-                let total = if computed_total > 0 {
-                    computed_total
-                } else {
-                    val_u64(tok, "total")
-                };
-                if total == 0 {
-                    continue;
-                }
-
-                session_has_event = true;
-                events.push(UsageEvent {
-                    local_date,
-                    source: "gemini",
-                    model: last_model.clone(),
-                    totals: TokenTotals {
-                        input_tokens: uncached_input,
-                        cached_input_tokens: cached,
-                        output_tokens: output,
-                        reasoning_tokens: reasoning,
-                        total_tokens: total,
-                        turns: 1,
-                    },
-                });
             }
-
-            if session_has_event {
-                sessions_counted += 1;
-            }
+            session_has_event = true;
+            events.push(UsageEvent {
+                local_date: turn.local_date,
+                source: "gemini",
+                model: turn.model,
+                totals: turn.totals,
+            });
+        }
+        if session_has_event {
+            sessions_counted += 1;
         }
     }
 
     sessions_counted
 }
 
-fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64) -> RangeUsageSummary {
+pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64) -> RangeUsageSummary {
     let start_date = today - ChronoDuration::days(days - 1);
     let mut totals = TokenTotals::default();
     let mut antigravity = TokenTotals::default();
@@ -1142,14 +1229,18 @@ fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64) -> RangeU
     let mut codex = TokenTotals::default();
     let mut claude = TokenTotals::default();
     let mut grok = TokenTotals::default();
+    let mut kimi = TokenTotals::default();
+    let mut minimax = TokenTotals::default();
     let mut by_model: HashMap<(String, String), TokenTotals> = HashMap::new();
-    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 5]> = BTreeMap::new();
+    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 7]> = BTreeMap::new();
 
     for d in 0..days {
         let day = start_date + ChronoDuration::days(d);
         by_day.insert(
             day,
             [
+                TokenTotals::default(),
+                TokenTotals::default(),
                 TokenTotals::default(),
                 TokenTotals::default(),
                 TokenTotals::default(),
@@ -1170,6 +1261,8 @@ fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64) -> RangeU
             "codex" => codex.add(&ev.totals),
             "claude" => claude.add(&ev.totals),
             "grok" => grok.add(&ev.totals),
+            "kimi" => kimi.add(&ev.totals),
+            "minimax" => minimax.add(&ev.totals),
             _ => {}
         }
         by_model
@@ -1184,6 +1277,8 @@ fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64) -> RangeU
                 "codex" => entry[2].add(&ev.totals),
                 "claude" => entry[3].add(&ev.totals),
                 "grok" => entry[4].add(&ev.totals),
+                "kimi" => entry[5].add(&ev.totals),
+                "minimax" => entry[6].add(&ev.totals),
                 _ => {}
             }
         }
@@ -1222,29 +1317,37 @@ fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64) -> RangeU
 
     let daily = by_day
         .into_iter()
-        .map(|(d, [agy_tot, gem_tot, codex_tot, claude_tot, grok_tot])| {
-            let mut day_totals = TokenTotals::default();
-            day_totals.add(&agy_tot);
-            day_totals.add(&gem_tot);
-            day_totals.add(&codex_tot);
-            day_totals.add(&claude_tot);
-            day_totals.add(&grok_tot);
-            DailyUsagePoint {
-                date: d.format("%Y-%m-%d").to_string(),
-                total_tokens: day_totals.total_tokens,
-                antigravity_tokens: agy_tot.total_tokens,
-                gemini_tokens: gem_tot.total_tokens,
-                codex_tokens: codex_tot.total_tokens,
-                claude_tokens: claude_tot.total_tokens,
-                grok_tokens: grok_tot.total_tokens,
-                totals: day_totals,
-                antigravity: agy_tot,
-                gemini: gem_tot,
-                codex: codex_tot,
-                claude: claude_tot,
-                grok: grok_tot,
-            }
-        })
+        .map(
+            |(d, [agy_tot, gem_tot, codex_tot, claude_tot, grok_tot, kimi_tot, minimax_tot])| {
+                let mut day_totals = TokenTotals::default();
+                day_totals.add(&agy_tot);
+                day_totals.add(&gem_tot);
+                day_totals.add(&codex_tot);
+                day_totals.add(&claude_tot);
+                day_totals.add(&grok_tot);
+                day_totals.add(&kimi_tot);
+                day_totals.add(&minimax_tot);
+                DailyUsagePoint {
+                    date: d.format("%Y-%m-%d").to_string(),
+                    total_tokens: day_totals.total_tokens,
+                    antigravity_tokens: agy_tot.total_tokens,
+                    gemini_tokens: gem_tot.total_tokens,
+                    codex_tokens: codex_tot.total_tokens,
+                    claude_tokens: claude_tot.total_tokens,
+                    grok_tokens: grok_tot.total_tokens,
+                    kimi_tokens: kimi_tot.total_tokens,
+                    minimax_tokens: minimax_tot.total_tokens,
+                    totals: day_totals,
+                    antigravity: agy_tot,
+                    gemini: gem_tot,
+                    codex: codex_tot,
+                    claude: claude_tot,
+                    grok: grok_tot,
+                    kimi: kimi_tot,
+                    minimax: minimax_tot,
+                }
+            },
+        )
         .collect();
 
     RangeUsageSummary {
@@ -1254,12 +1357,14 @@ fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64) -> RangeU
         codex,
         claude,
         grok,
+        kimi,
+        minimax,
         models,
         daily,
     }
 }
 
-fn normalize_provider_filter(provider_filter: Option<&str>) -> &'static str {
+pub(crate) fn normalize_provider_filter(provider_filter: Option<&str>) -> &'static str {
     match provider_filter
         .map(|s| s.trim().to_ascii_lowercase())
         .as_deref()
@@ -1268,12 +1373,15 @@ fn normalize_provider_filter(provider_filter: Option<&str>) -> &'static str {
         Some("codex") => "codex",
         Some("claude") => "claude",
         Some("grok") => "grok",
+        Some("kimi") => "kimi",
+        Some("minimax") | Some("mmx") => "minimax",
         _ => "all",
     }
 }
 
 /// Pure offline scan of local CLI logs (Antigravity, Gemini, Codex, Claude Code, Grok) —
 /// zero network, zero credentials.
+#[allow(dead_code)]
 pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUsageReport {
     let started = std::time::Instant::now();
     let filter = normalize_provider_filter(provider_filter);
@@ -1289,11 +1397,15 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
     let mut codex_sessions = 0;
     let mut claude_sessions = 0;
     let mut grok_sessions = 0;
+    let mut kimi_sessions = 0;
+    let mut minimax_sessions = 0;
 
     let want_agy = filter == "all" || filter == "antigravity";
     let want_codex = filter == "all" || filter == "codex";
     let want_claude = filter == "all" || filter == "claude";
     let want_grok = filter == "all" || filter == "grok";
+    let want_kimi = filter == "all" || filter == "kimi";
+    let want_minimax = filter == "all" || filter == "minimax";
 
     std::thread::scope(|s| {
         let agy_handle = want_agy.then(|| {
@@ -1314,6 +1426,11 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
             .then(|| s.spawn(move || crate::claude_quota::scan_local_usage(cutoff_date, cutoff_sys)));
         let grok_handle = want_grok
             .then(|| s.spawn(move || crate::grok_quota::scan_local_usage(cutoff_date, cutoff_sys)));
+        let kimi_handle = want_kimi
+            .then(|| s.spawn(move || crate::kimi_quota::scan_local_usage(cutoff_date, cutoff_sys)));
+        let minimax_handle = want_minimax.then(|| {
+            s.spawn(move || crate::minimax_quota::scan_local_usage(cutoff_date, cutoff_sys))
+        });
 
         if let Some(h) = agy_handle {
             if let Ok((a, g, evs)) = h.join() {
@@ -1391,6 +1508,52 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
                 }
             }
         }
+        if let Some(h) = kimi_handle {
+            if let Ok((sessions, records)) = h.join() {
+                kimi_sessions = sessions;
+                for rec in records {
+                    if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                        continue;
+                    }
+                    events.push(UsageEvent {
+                        local_date: rec.local_date,
+                        source: "kimi",
+                        model: pretty_model_name(&rec.model),
+                        totals: TokenTotals {
+                            input_tokens: rec.input_tokens,
+                            cached_input_tokens: rec.cached_input_tokens,
+                            output_tokens: rec.output_tokens,
+                            reasoning_tokens: rec.reasoning_tokens,
+                            total_tokens: rec.total_tokens,
+                            turns: rec.turns,
+                        },
+                    });
+                }
+            }
+        }
+        if let Some(h) = minimax_handle {
+            if let Ok((sessions, records)) = h.join() {
+                minimax_sessions = sessions;
+                for rec in records {
+                    if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                        continue;
+                    }
+                    events.push(UsageEvent {
+                        local_date: rec.local_date,
+                        source: "minimax",
+                        model: pretty_model_name(&rec.model),
+                        totals: TokenTotals {
+                            input_tokens: rec.input_tokens,
+                            cached_input_tokens: rec.cached_input_tokens,
+                            output_tokens: rec.output_tokens,
+                            reasoning_tokens: rec.reasoning_tokens,
+                            total_tokens: rec.total_tokens,
+                            turns: rec.turns,
+                        },
+                    });
+                }
+            }
+        }
     });
 
     LocalTokenUsageReport {
@@ -1402,6 +1565,8 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
         codex_sessions,
         claude_sessions,
         grok_sessions,
+        kimi_sessions,
+        minimax_sessions,
         today: aggregate_range(&events, today, 1),
         last_7d: aggregate_range(&events, today, 7),
         last_30d: aggregate_range(&events, today, SCAN_DAYS),
@@ -1414,15 +1579,114 @@ pub fn scan_local_token_usage() -> LocalTokenUsageReport {
     scan_local_token_usage_for(None)
 }
 
-fn aggregate_heatmap_daily(events: &[UsageEvent], today: NaiveDate, days: i64) -> Vec<HeatmapDayPoint> {
+pub(crate) fn today_cutoff_system_time(today: NaiveDate) -> SystemTime {
+    let midnight_utc = today
+        .and_hms_opt(0, 0, 0)
+        .and_then(|naive| Local.from_local_datetime(&naive).earliest())
+        .map(|dt| dt.with_timezone(&Utc));
+    match midnight_utc {
+        Some(utc) => {
+            // Subtract a 1-hour safety buffer for DST transitions and filesystem mtime skew.
+            let secs = utc.timestamp().saturating_sub(3600).max(0) as u64;
+            SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
+        }
+        None => SystemTime::now()
+            .checked_sub(Duration::from_secs(26 * 3600))
+            .unwrap_or(SystemTime::UNIX_EPOCH),
+    }
+}
+
+/// Lightweight offline scan of today's total local tokens across all CLIs
+/// (Antigravity, Gemini CLI, Codex, Claude Code, Grok).
+/// Uses the exact same parsers and aggregation semantics as `scan_local_token_usage_for(None).today`
+/// while pruning files unmodified since local midnight for millisecond-level background refresh.
+#[allow(dead_code)]
+pub fn scan_today_total_tokens() -> (String, u64) {
+    let today = Local::now().date_naive();
+    let cutoff_date = today;
+    let cutoff_sys = today_cutoff_system_time(today);
+    let mut total_tokens: u64 = 0;
+
+    std::thread::scope(|s| {
+        let agy_handle = s.spawn(move || {
+            let mut evs = Vec::new();
+            if let Some(home) = dirs::home_dir() {
+                let _ = scan_antigravity_sessions(&home, cutoff_date, cutoff_sys, &mut evs);
+                let _ = scan_gemini_cli_sessions(&home, cutoff_date, cutoff_sys, &mut evs);
+            }
+            evs.into_iter()
+                .filter(|ev| ev.local_date == today)
+                .fold(0u64, |acc, ev| acc.saturating_add(ev.totals.total_tokens))
+        });
+        let codex_handle =
+            s.spawn(move || crate::codex_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let claude_handle =
+            s.spawn(move || crate::claude_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let grok_handle =
+            s.spawn(move || crate::grok_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let kimi_handle =
+            s.spawn(move || crate::kimi_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let minimax_handle =
+            s.spawn(move || crate::minimax_quota::scan_local_usage(cutoff_date, cutoff_sys));
+
+        if let Ok(sum) = agy_handle.join() {
+            total_tokens = total_tokens.saturating_add(sum);
+        }
+        if let Ok((_, records)) = codex_handle.join() {
+            for rec in records {
+                if rec.local_date == today {
+                    total_tokens = total_tokens.saturating_add(rec.total_tokens);
+                }
+            }
+        }
+        if let Ok((_, records)) = claude_handle.join() {
+            for rec in records {
+                if rec.local_date == today {
+                    total_tokens = total_tokens.saturating_add(rec.total_tokens);
+                }
+            }
+        }
+        if let Ok((_, records)) = grok_handle.join() {
+            for rec in records {
+                if rec.local_date == today {
+                    total_tokens = total_tokens.saturating_add(rec.total_tokens);
+                }
+            }
+        }
+        if let Ok((_, records)) = kimi_handle.join() {
+            for rec in records {
+                if rec.local_date == today {
+                    total_tokens = total_tokens.saturating_add(rec.total_tokens);
+                }
+            }
+        }
+        if let Ok((_, records)) = minimax_handle.join() {
+            for rec in records {
+                if rec.local_date == today {
+                    total_tokens = total_tokens.saturating_add(rec.total_tokens);
+                }
+            }
+        }
+    });
+
+    (today.format("%Y-%m-%d").to_string(), total_tokens)
+}
+
+pub(crate) fn aggregate_heatmap_daily(
+    events: &[UsageEvent],
+    today: NaiveDate,
+    days: i64,
+) -> Vec<HeatmapDayPoint> {
     let start_date = today - ChronoDuration::days(days - 1);
-    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 5]> = BTreeMap::new();
+    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 7]> = BTreeMap::new();
 
     for d in 0..days {
         let day = start_date + ChronoDuration::days(d);
         by_day.insert(
             day,
             [
+                TokenTotals::default(),
+                TokenTotals::default(),
                 TokenTotals::default(),
                 TokenTotals::default(),
                 TokenTotals::default(),
@@ -1443,6 +1707,8 @@ fn aggregate_heatmap_daily(events: &[UsageEvent], today: NaiveDate, days: i64) -
                 "codex" => entry[2].add(&ev.totals),
                 "claude" => entry[3].add(&ev.totals),
                 "grok" => entry[4].add(&ev.totals),
+                "kimi" => entry[5].add(&ev.totals),
+                "minimax" => entry[6].add(&ev.totals),
                 _ => {}
             }
         }
@@ -1450,32 +1716,38 @@ fn aggregate_heatmap_daily(events: &[UsageEvent], today: NaiveDate, days: i64) -
 
     by_day
         .into_iter()
-        .map(|(d, [agy_tot, gem_tot, codex_tot, claude_tot, grok_tot])| {
-            let mut day_totals = TokenTotals::default();
-            day_totals.add(&agy_tot);
-            day_totals.add(&gem_tot);
-            day_totals.add(&codex_tot);
-            day_totals.add(&claude_tot);
-            day_totals.add(&grok_tot);
-            HeatmapDayPoint {
-                date: d.format("%Y-%m-%d").to_string(),
-                totals: day_totals,
-                antigravity: agy_tot,
-                gemini: gem_tot,
-                codex: codex_tot,
-                claude: claude_tot,
-                grok: grok_tot,
-            }
-        })
+        .map(
+            |(d, [agy_tot, gem_tot, codex_tot, claude_tot, grok_tot, kimi_tot, minimax_tot])| {
+                let mut day_totals = TokenTotals::default();
+                day_totals.add(&agy_tot);
+                day_totals.add(&gem_tot);
+                day_totals.add(&codex_tot);
+                day_totals.add(&claude_tot);
+                day_totals.add(&grok_tot);
+                day_totals.add(&kimi_tot);
+                day_totals.add(&minimax_tot);
+                HeatmapDayPoint {
+                    date: d.format("%Y-%m-%d").to_string(),
+                    totals: day_totals,
+                    antigravity: agy_tot,
+                    gemini: gem_tot,
+                    codex: codex_tot,
+                    claude: claude_tot,
+                    grok: grok_tot,
+                    kimi: kimi_tot,
+                    minimax: minimax_tot,
+                }
+            },
+        )
         .collect()
 }
 
-fn iso_weeks_start_date(today: NaiveDate, weeks: i64) -> NaiveDate {
+pub(crate) fn iso_weeks_start_date(today: NaiveDate, weeks: i64) -> NaiveDate {
     let dow = i64::from(today.weekday().num_days_from_monday());
     today - ChronoDuration::days((weeks - 1) * 7 + dow)
 }
 
-fn aggregate_top_models(
+pub(crate) fn aggregate_top_models(
     events: &[UsageEvent],
     start_date: NaiveDate,
     today: NaiveDate,
@@ -1527,6 +1799,7 @@ fn aggregate_top_models(
 /// Pure offline scan across all 4 local CLI log sources for 14 full ISO weeks (98 days)
 /// to power the Share Studio 30D & 90D calendar heatmap and Top Models leaderboard —
 /// zero network, zero credentials.
+#[allow(dead_code)]
 pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
     let started = std::time::Instant::now();
     let today = Local::now().date_naive();
@@ -1552,6 +1825,10 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
             s.spawn(move || crate::claude_quota::scan_local_usage(cutoff_date, cutoff_sys));
         let grok_handle =
             s.spawn(move || crate::grok_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let kimi_handle =
+            s.spawn(move || crate::kimi_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let minimax_handle =
+            s.spawn(move || crate::minimax_quota::scan_local_usage(cutoff_date, cutoff_sys));
 
         if let Ok(evs) = agy_handle.join() {
             events.extend(evs);
@@ -1604,6 +1881,46 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
                 events.push(UsageEvent {
                     local_date: rec.local_date,
                     source: "grok",
+                    model: pretty_model_name(&rec.model),
+                    totals: TokenTotals {
+                        input_tokens: rec.input_tokens,
+                        cached_input_tokens: rec.cached_input_tokens,
+                        output_tokens: rec.output_tokens,
+                        reasoning_tokens: rec.reasoning_tokens,
+                        total_tokens: rec.total_tokens,
+                        turns: rec.turns,
+                    },
+                });
+            }
+        }
+        if let Ok((_, kimi_records)) = kimi_handle.join() {
+            for rec in kimi_records {
+                if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                    continue;
+                }
+                events.push(UsageEvent {
+                    local_date: rec.local_date,
+                    source: "kimi",
+                    model: pretty_model_name(&rec.model),
+                    totals: TokenTotals {
+                        input_tokens: rec.input_tokens,
+                        cached_input_tokens: rec.cached_input_tokens,
+                        output_tokens: rec.output_tokens,
+                        reasoning_tokens: rec.reasoning_tokens,
+                        total_tokens: rec.total_tokens,
+                        turns: rec.turns,
+                    },
+                });
+            }
+        }
+        if let Ok((_, minimax_records)) = minimax_handle.join() {
+            for rec in minimax_records {
+                if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                    continue;
+                }
+                events.push(UsageEvent {
+                    local_date: rec.local_date,
+                    source: "minimax",
                     model: pretty_model_name(&rec.model),
                     totals: TokenTotals {
                         input_tokens: rec.input_tokens,
@@ -2021,5 +2338,16 @@ mod tests {
             hm.models_30d.len(),
             hm.models_90d.len()
         );
+
+        let today_started = std::time::Instant::now();
+        let (today_ymd, today_fast) = scan_today_total_tokens();
+        let today_ms = today_started.elapsed().as_millis();
+        println!(
+            "TODAY FAST SCAN ({today_ms}ms): date={today_ymd} fast={today_fast} full_today={}",
+            rep.today.totals.total_tokens
+        );
+        // Re-scan if live logs grew during the test; fast scan should be >= earlier full scan
+        // and equal to a back-to-back full scan when no new turn landed in between.
+        assert!(today_fast >= rep.today.totals.total_tokens);
     }
 }

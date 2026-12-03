@@ -2,7 +2,7 @@
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
 
-  const PROVIDERS = ["antigravity", "codex", "claude", "grok"];
+  const PROVIDERS = ["antigravity", "codex", "claude", "grok", "kimi", "minimax"];
 
   const PROVIDER_META = {
     antigravity: {
@@ -73,6 +73,40 @@
       dotId: "cli-dot-grok",
       statusId: "cli-status-grok",
     },
+    kimi: {
+      id: "kimi",
+      name: "Kimi Code",
+      shortName: "Kimi",
+      cliName: "kimi",
+      engineBadge: "Official kimi CLI",
+      engineBadgeZh: "官方 kimi CLI",
+      poolsBadge: "Local PTY",
+      poolsBadgeZh: "本地 PTY",
+      logHint: "~/.kimi-code/sessions",
+      installCmd: null,
+      loginCmd: "kimi",
+      customPathKey: "custom_kimi_path",
+      inputId: "opt-kimi-path",
+      dotId: "cli-dot-kimi",
+      statusId: "cli-status-kimi",
+    },
+    minimax: {
+      id: "minimax",
+      name: "MiniMax",
+      shortName: "MMX",
+      cliName: "mmx",
+      engineBadge: "Official mmx CLI",
+      engineBadgeZh: "官方 mmx CLI",
+      poolsBadge: "CLI JSON",
+      poolsBadgeZh: "CLI JSON",
+      logHint: "~/.minimax",
+      installCmd: "npm i -g mmx-cli",
+      loginCmd: "mmx auth login",
+      customPathKey: "custom_minimax_path",
+      inputId: "opt-minimax-path",
+      dotId: "cli-dot-minimax",
+      statusId: "cli-status-minimax",
+    },
   };
 
   const I18N = {
@@ -83,6 +117,37 @@
       navShare: "Share",
       navSettings: "Settings",
       sidebarProviders: "CLI Providers",
+      sidebarHiddenBadge: (n) => `+${n} hidden`,
+      sidebarManageTitle: "Restore hidden CLI providers in Settings",
+      hideProviderTitle: (name) => `Hide ${name} from sidebar`,
+      settingsVisibleProviders: "Visible CLI Providers",
+      hideUninstalledBtn: "Hide Uninstalled",
+      showAllProvidersBtn: "Show All",
+      settingsUpdates: "Software Updates",
+      autoUpdateTitle: "Auto-check GitHub Releases for new versions",
+      updateCheckBtn: "Check Now",
+      updateCheckingBtn: "Checking…",
+      updateInstallBtn: (v) => `Update v${v}`,
+      updateDownloadingBtn: "Updating…",
+      updateReleaseBtn: "Release",
+      updateStatusIdle: "GitHub Releases · Signed updates",
+      updateStatusChecking: "Checking GitHub Releases…",
+      updateStatusUpToDate: (v) => `Up to date (v${v})`,
+      updateStatusAvailable: (v) => `v${v} available`,
+      updateStatusManualOnly: (v) => `v${v} available (open Release)`,
+      updateStatusDownloading: "Downloading signed package…",
+      updateStatusInstalling: "Installing & restarting…",
+      updateStatusError: (e) => `Check failed: ${e}`,
+      updateProxySystem: "System Proxy",
+      updateProxyCustom: "Custom",
+      updateProxyDirect: "Direct",
+      updateHelpSystem: (p) =>
+        p
+          ? `Detected OS proxy: ${p} (auto-falls back to direct if unreachable).`
+          : "No OS proxy detected — connects directly (auto-detects macOS/Windows proxy).",
+      updateHelpCustom:
+        "HTTP/HTTPS/SOCKS5 proxy URL (e.g. http://127.0.0.1:7897) for GitHub updates.",
+      updateHelpDirect: "Connects directly to GitHub Releases without using any proxy.",
       sidebarWeeklySub: "Weekly left",
       sidebarFiveHourSub: "5H left",
       sidebarUncheckedSub: "Not checked",
@@ -101,6 +166,8 @@
         codex: "5-Hour Limit",
         claude: "Session (5H)",
         grok: "Session",
+        kimi: "5-Hour Limit",
+        minimax: "5-Hour Pool",
       },
       kpiWeekly: "Weekly Pool",
       kpiTokens: (rangeLabel) => `Tokens (${rangeLabel})`,
@@ -129,6 +196,10 @@
         "Install official Antigravity CLI (antigravity.google) & run `agy` to sign in, or set its path in Settings.",
       cliNotFoundGrok:
         "Install official Grok Build CLI and run `grok login` to sign in, or set its path in Settings.",
+      cliNotFoundKimi:
+        "Install official Kimi Code CLI and run `kimi` to sign in, or set its path in Settings.",
+      cliNotFoundMinimax:
+        "Install official MiniMax CLI (`mmx`) and run `mmx auth login`, or set its path in Settings.",
       cliNotFoundInstall: (name, loginCmd) =>
         `Install official ${name} CLI and run \`${loginCmd}\` to sign in, or set a custom path in Settings.`,
       cliNotLoggedInTitle: (name) => `Sign in to ${name}`,
@@ -171,6 +242,8 @@
       srcClaude: "Claude",
       srcClaudeFull: "Claude Code",
       srcGrok: "Grok",
+      srcKimi: "Kimi",
+      srcMinimax: "MiniMax",
       sessionsCount: (n) => (n === 1 ? "1 session" : `${n} sessions`),
       chartMetricTotal: "Local Tokens",
       chartMetricBreakdown: "Today Breakdown",
@@ -213,12 +286,24 @@
       helpRefreshRandomHtml: (tierLabel, base, idleMax) =>
         `Random jitter (<strong>${tierLabel}</strong> ${base}) with irregular seconds. Auto-steps up to ${idleMax} when idle (further on errors), and resets when active.`,
       helpRefreshFixedHtml: (m) =>
-        `Runs detected official CLIs (<code>agy</code>, <code>codex</code>, <code>claude</code>, <code>grok</code>) on a fixed low-frequency interval (every ${m}m).`,
+        `Runs detected official CLIs (<code>agy</code>, <code>codex</code>, <code>claude</code>, <code>grok</code>, <code>kimi</code>, <code>mmx</code>) on a fixed low-frequency interval (every ${m}m).`,
       helpRefreshManualHtml:
         "Manual-only mode keeps 0 background wakeups. Runs official CLIs only when you click refresh.",
-      settingsTrayProvider: "Menu Bar Provider",
+      settingsTrayDisplay: "Menu Bar Display",
+      trayModeOff: "Off",
+      trayModeQuota: "Quota",
+      trayModeTokens: "Tokens",
+      trayModeBoth: "Both",
+      trayBadgeOff: "Icon Only",
+      trayBadgeQuota: (src) => `Quota · ${src}`,
+      trayBadgeTokens: "Today's Tokens",
+      trayBadgeBoth: (src) => `Quota + Tokens · ${src}`,
+      trayHelpOff: "Icon only in the macOS menu bar, with 0 background token scans.",
+      trayHelpQuota: "macOS menu bar only. Shows remaining quota for the active CLI or a pinned provider.",
+      trayHelpTokens:
+        "macOS menu bar only. Sums today's local tokens across all CLIs (matches All → Today), refreshed offline every 60s.",
       trayProviderActive: "Active",
-      trayProviderFollows: "Follows Active",
+      trayProviderFollows: "Active",
       settingsAlert: "Low-Quota Alert",
       alertBadgeOff: "Off",
       alertBadgeOn: (list) => list.map((v) => `≤${v}%`).join(" · "),
@@ -233,10 +318,8 @@
       toastCloseTitle: "Dismiss",
       trustTitle: "Zero-OAuth Compliance Guarantee",
       trustDesc:
-        "All 4 official CLIs (agy, codex, claude, grok) run locally with zero credential reading and zero HTTP calls from this app. Token analytics reads local logs offline.",
-      settingsDisplay: "Display & CLI Paths",
-      trayTitleLabel: "Menu bar percentage",
-      trayTitleSub: "macOS top menu bar only",
+        "All 6 official CLIs (agy, codex, claude, grok, kimi, mmx) run locally with zero credential reading and zero AI API calls from this app. Optional update checks only contact GitHub Releases.",
+      settingsDisplay: "Privacy & CLI Paths",
       maskAccountLabel: "Privacy mode (mask email)",
       maskAccountSub: "Hide account address for screenshots & demos",
       cliPathsTitle: "Custom CLI binary paths",
@@ -273,9 +356,18 @@
       shareThemeLight: "Alabaster light card",
       shareCopy: "Copy Image",
       shareCopied: "Copied",
+      shareScanningBtn: "Scanning…",
       shareSave: "Save PNG",
       shareStatusHint: (sc) => `1920×1200 PNG · Offline Canvas · ${sc}`,
       shareScanning: "Scanning local CLI logs for heatmap…",
+      shareScanningTitle: "Scanning local CLI logs…",
+      shareScanningProviderReady: (name) => `Analyzing logs · ${name} ready`,
+      shareScanningStatus: (done, total, name) =>
+        name
+          ? `Scanning local logs (${done}/${total}) · ${name} ready`
+          : `Scanning local logs (${done}/${total})…`,
+      shareUpdatingChip: "Updating…",
+      shareUpdatingProgress: (done, total) => `Updating ${done}/${total}`,
       shareCopiedStatus: "Copied 1920×1200 PNG to clipboard",
       shareSavedStatus: (name) => `Saved ${name} to Downloads`,
       shareCopyFailed: (e) => `Failed to copy image: ${e}`,
@@ -290,6 +382,37 @@
       navShare: "分享",
       navSettings: "设置",
       sidebarProviders: "CLI 厂商",
+      sidebarHiddenBadge: (n) => `+${n} 已隐藏`,
+      sidebarManageTitle: "在设置中恢复或管理已隐藏的 CLI 厂商",
+      hideProviderTitle: (name) => `从侧边栏隐藏 ${name}`,
+      settingsVisibleProviders: "显示 CLI 厂商",
+      hideUninstalledBtn: "隐藏未安装",
+      showAllProvidersBtn: "全部显示",
+      settingsUpdates: "在线更新",
+      autoUpdateTitle: "启动与定时自动检查 GitHub 新版本",
+      updateCheckBtn: "检查更新",
+      updateCheckingBtn: "检查中…",
+      updateInstallBtn: (v) => `更新 v${v}`,
+      updateDownloadingBtn: "更新中…",
+      updateReleaseBtn: "前往下载",
+      updateStatusIdle: "通过 GitHub Releases 检查签名更新",
+      updateStatusChecking: "正在连接 GitHub Releases…",
+      updateStatusUpToDate: (v) => `已是最新版本 (v${v})`,
+      updateStatusAvailable: (v) => `发现新版本 v${v}`,
+      updateStatusManualOnly: (v) => `发现 v${v}（请前往 Release 下载）`,
+      updateStatusDownloading: "正在下载签名更新包…",
+      updateStatusInstalling: "正在安装并自动重启…",
+      updateStatusError: (e) => `检查失败：${e}`,
+      updateProxySystem: "系统代理",
+      updateProxyCustom: "自定义",
+      updateProxyDirect: "直连",
+      updateHelpSystem: (p) =>
+        p
+          ? `已识别系统代理：${p}（不可达时自动回退直连）。`
+          : "未检测到系统代理，将直接连接（开启系统代理后自动识别）。",
+      updateHelpCustom:
+        "可填写 HTTP/HTTPS/SOCKS5 代理（如 http://127.0.0.1:7897）用于拉取更新。",
+      updateHelpDirect: "忽略系统代理，直接连接 GitHub Releases。",
       sidebarWeeklySub: "本周剩余",
       sidebarFiveHourSub: "5小时剩余",
       sidebarUncheckedSub: "待查询",
@@ -308,6 +431,8 @@
         codex: "5小时限额",
         claude: "当前会话",
         grok: "当前会话",
+        kimi: "5小时限额",
+        minimax: "5小时额度",
       },
       kpiWeekly: "每周总额度",
       kpiTokens: (rangeLabel) => `${rangeLabel} 消耗`,
@@ -336,6 +461,10 @@
         "请先安装官方 Antigravity CLI（antigravity.google）并运行 agy 登录，或在设置中指定路径。",
       cliNotFoundGrok:
         "请先安装官方 Grok Build CLI 并运行 `grok login` 登录，或在设置中手动指定路径。",
+      cliNotFoundKimi:
+        "请先安装官方 Kimi Code CLI 并运行 `kimi` 登录，或在设置中手动指定路径。",
+      cliNotFoundMinimax:
+        "请先安装官方 MiniMax CLI（`mmx`）并运行 `mmx auth login` 登录，或在设置中手动指定路径。",
       cliNotFoundInstall: (name, loginCmd) =>
         `请先安装官方 ${name} CLI 并运行 \`${loginCmd}\` 登录，或在设置中手动指定路径。`,
       cliNotLoggedInTitle: (name) => `尚未登录 ${name}`,
@@ -377,6 +506,8 @@
       srcClaude: "Claude",
       srcClaudeFull: "Claude Code",
       srcGrok: "Grok",
+      srcKimi: "Kimi",
+      srcMinimax: "MiniMax",
       sessionsCount: (n) => `${n} 个会话`,
       chartMetricTotal: "本地消耗",
       chartMetricBreakdown: "今日构成",
@@ -419,10 +550,22 @@
       helpRefreshRandomHtml: (tierLabel, base, idleMax) =>
         `默认随机抖动（<strong>${tierLabel}</strong> ${base}，秒级分散）；额度无变化时最高放缓至 ${idleMax}（异常时进一步退避），活跃后即恢复。`,
       helpRefreshFixedHtml: (m) =>
-        `按固定低频周期（每 ${m} 分钟）刷新已安装的官方 CLI（<code>agy</code>、<code>codex</code>、<code>claude</code>、<code>grok</code>）。`,
+        `按固定低频周期（每 ${m} 分钟）刷新已安装的官方 CLI（<code>agy</code>、<code>codex</code>、<code>claude</code>、<code>grok</code>、<code>kimi</code>、<code>mmx</code>）。`,
       helpRefreshManualHtml:
         "手动模式零后台唤醒；仅在你主动点击刷新时调用官方 CLI。",
-      settingsTrayProvider: "状态栏显示来源",
+      settingsTrayDisplay: "顶部状态栏显示",
+      trayModeOff: "关闭",
+      trayModeQuota: "额度",
+      trayModeTokens: "Token",
+      trayModeBoth: "额度+Token",
+      trayBadgeOff: "仅图标",
+      trayBadgeQuota: (src) => `额度 · ${src}`,
+      trayBadgeTokens: "今日 Token",
+      trayBadgeBoth: (src) => `额度 + Token · ${src}`,
+      trayHelpOff: "仅保留顶部状态栏图标，不显示文字且零后台 Token 扫描。",
+      trayHelpQuota: "仅 macOS 顶栏生效；下方可选择跟随当前或固定 CLI 额度来源。",
+      trayHelpTokens:
+        "仅 macOS 顶栏生效；今日 Token 汇总全部 CLI 本地消耗（与「全部 → 今日」一致），每分钟轻量离线更新。",
       trayProviderActive: "当前",
       trayProviderFollows: "跟随当前",
       settingsAlert: "余额报警",
@@ -439,10 +582,8 @@
       toastCloseTitle: "关闭提醒",
       trustTitle: "零封号风险 · 合规架构保障",
       trustDesc:
-        "全部 4 款官方 CLI（agy、codex、claude、grok）均在本地直接运行，本应用零凭据读取、零发起 HTTP 请求；Token 统计纯离线扫描本地日志。",
-      settingsDisplay: "显示与 CLI 路径",
-      trayTitleLabel: "顶部状态栏显示剩余百分比",
-      trayTitleSub: "仅 macOS 顶部菜单栏生效",
+        "全部 6 款官方 CLI（agy、codex、claude、grok、kimi、mmx）均在本地直接运行，零凭据读取、绝不请求 AI 厂商接口；仅软件在线更新访问 GitHub Releases。",
+      settingsDisplay: "隐私与 CLI 路径",
       maskAccountLabel: "隐私模式（遮罩邮箱）",
       maskAccountSub: "截图或录屏时自动隐藏真实邮箱",
       cliPathsTitle: "自定义 CLI 可执行文件路径",
@@ -479,9 +620,18 @@
       shareThemeLight: "瑞士纸白风格",
       shareCopy: "复制图片",
       shareCopied: "已复制",
+      shareScanningBtn: "扫描中…",
       shareSave: "保存 PNG",
       shareStatusHint: (sc) => `1920×1200 高清 PNG · 本地离线生成 · ${sc}`,
       shareScanning: "正在离线扫描本地热力图日志…",
+      shareScanningTitle: "正在离线扫描本地日志…",
+      shareScanningProviderReady: (name) => `正在离线扫描 · ${name} 已就绪`,
+      shareScanningStatus: (done, total, name) =>
+        name
+          ? `正在离线扫描本地日志 (${done}/${total}) · ${name} 已就绪`
+          : `正在离线扫描本地日志 (${done}/${total})…`,
+      shareUpdatingChip: "增量更新中…",
+      shareUpdatingProgress: (done, total) => `更新中 ${done}/${total}`,
       shareCopiedStatus: "已复制 1920×1200 高清图片到剪贴板",
       shareSavedStatus: (name) => `已保存到下载文件夹：${name}`,
       shareCopyFailed: (e) => `复制图片失败: ${e}`,
@@ -490,6 +640,25 @@
       refreshFailed: (e) => `刷新失败: ${e}`,
     },
   };
+
+  const SHARE_THEME_STORAGE_KEY = "vibebar.shareTheme";
+  const HEATMAP_STALE_MS = 180_000;
+  const SHARE_REVEAL_MS = 420;
+  const SHARE_SCAN_FRAME_MS = 33; // ~30fps low-CPU scan choreography
+
+  function loadPersistedShareTheme() {
+    try {
+      const saved = window.localStorage?.getItem(SHARE_THEME_STORAGE_KEY);
+      if (saved === "alabaster" || saved === "obsidian") return saved;
+    } catch (_) {}
+    return "alabaster";
+  }
+
+  function savePersistedShareTheme(theme) {
+    try {
+      window.localStorage?.setItem(SHARE_THEME_STORAGE_KEY, theme);
+    } catch (_) {}
+  }
 
   const state = {
     view: null,
@@ -536,18 +705,29 @@
     dirtyPathInputs: new Set(),
     cooldownDeadlines: new Map(),
     cooldownClearTimer: null,
-    shareScope: "all", // "all" | "antigravity" | "codex" | "claude"
+    shareScope: "all", // "all" | "antigravity" | "codex" | "claude" | "grok" | "kimi" | "minimax"
     shareRange: "30d", // "30d" | "90d"
     shareRangeLocked: false,
-    shareTheme: "obsidian", // "obsidian" | "alabaster"
+    shareTheme: loadPersistedShareTheme(), // "alabaster" | "obsidian"
     heatmapReport: null,
+    heatmapStale: false,
+    heatmapLastLiveAt: 0,
     heatmapScanning: false,
     heatmapScanSeq: 0,
+    heatmapScanProgress: null,
+    shareAnimRaf: null,
+    shareAnimStartMs: 0,
+    shareLastFrameMs: 0,
+    shareRevealStartMs: null,
+    shareExportBusy: false,
     shareCopyTimer: null,
     shareStatusFlash: null,
     shareStatusTimer: null,
     shareScopeThumbInitialized: false,
     shareRangeThumbInitialized: false,
+    updateStatus: null,
+    dirtyUpdateProxy: false,
+    lastVisibleProvidersKey: "",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -725,6 +905,24 @@
     return nav.startsWith("zh") ? "zh" : "en";
   }
 
+  function getHiddenProviders(view = state.view) {
+    const raw = Array.isArray(view?.settings?.hidden_providers)
+      ? view.settings.hidden_providers
+      : [];
+    const hidden = raw.filter((p) => PROVIDERS.includes(p));
+    if (hidden.length >= PROVIDERS.length) {
+      const keep = getActiveProvider(view);
+      return hidden.filter((p) => p !== keep);
+    }
+    return hidden;
+  }
+
+  function getVisibleProviders(view = state.view) {
+    const hidden = getHiddenProviders(view);
+    const visible = PROVIDERS.filter((p) => !hidden.includes(p));
+    return visible.length ? visible : [PROVIDERS[0]];
+  }
+
   function getActiveProvider(view = state.view) {
     const raw =
       view?.active_provider || view?.settings?.active_provider || "antigravity";
@@ -827,6 +1025,20 @@
         ) || snapshot.groups[0]
       );
     }
+    if (providerId === "kimi") {
+      return (
+        snapshot.groups.find((g) =>
+          (g.name || "").toLowerCase().includes("kimi")
+        ) || snapshot.groups[0]
+      );
+    }
+    if (providerId === "minimax") {
+      return (
+        snapshot.groups.find((g) =>
+          (g.name || "").toLowerCase().includes("general")
+        ) || snapshot.groups[0]
+      );
+    }
     return snapshot.groups[0];
   }
 
@@ -866,7 +1078,7 @@
 
   function getScanPathHint() {
     if (state.tokenScope === "all") {
-      return "~/.gemini · ~/.codex · ~/.claude · ~/.grok";
+      return "~/.gemini · ~/.codex · ~/.claude · ~/.grok · ~/.kimi-code · ~/.minimax";
     }
     return getProviderMeta(getActiveProvider()).logHint;
   }
@@ -874,7 +1086,7 @@
   function getEffectiveTokenSource() {
     if (state.tokenScope === "all") {
       if (
-        ["all", "antigravity", "gemini", "codex", "claude", "grok"].includes(
+        ["all", "antigravity", "gemini", "codex", "claude", "grok", "kimi", "minimax"].includes(
           state.tokenSource
         )
       ) {
@@ -903,6 +1115,8 @@
     if (key === "codex") return rangeData.codex || null;
     if (key === "claude") return rangeData.claude || null;
     if (key === "grok") return rangeData.grok || null;
+    if (key === "kimi") return rangeData.kimi || null;
+    if (key === "minimax") return rangeData.minimax || null;
     return rangeData.totals || null;
   }
 
@@ -917,6 +1131,8 @@
     if (s === "codex") return "Codex";
     if (s === "claude") return "Claude";
     if (s === "grok") return "Grok";
+    if (s === "kimi") return "Kimi";
+    if (s === "minimax") return "MMX";
     return s || "";
   }
 
@@ -929,7 +1145,10 @@
       .replace(/^GEMINI$/i, "Gemini")
       .replace(/^CLAUDE$/i, "Claude")
       .replace(/^CODEX$/i, "Codex")
-      .replace(/^GROK$/i, "Grok");
+      .replace(/^GROK$/i, "Grok")
+      .replace(/^KIMI CODE$/i, "Kimi Code")
+      .replace(/^MINIMAX GENERAL$/i, "General")
+      .replace(/^MINIMAX VIDEO$/i, "Video");
   }
 
   function applyStaticStrings() {
@@ -962,7 +1181,7 @@
     const copyBtn = $("btn-share-copy");
     const copyLbl = $("btn-share-copy-label");
     if (copyLbl && (!copyBtn || !copyBtn.classList.contains("copied"))) {
-      copyLbl.textContent = dict.shareCopy;
+      copyLbl.textContent = isShareInitialScan() ? dict.shareScanningBtn : dict.shareCopy;
     }
     const saveBtn = $("btn-share-save");
     if (saveBtn) {
@@ -1016,8 +1235,20 @@
         defMeta.idleMax
       );
     }
-    $("lbl-tray-provider").textContent = dict.settingsTrayProvider;
+    $("lbl-tray-display").textContent = dict.settingsTrayDisplay;
+    $("btn-tray-off").textContent = dict.trayModeOff;
+    $("btn-tray-quota").textContent = dict.trayModeQuota;
+    $("btn-tray-tokens").textContent = dict.trayModeTokens;
+    $("btn-tray-both").textContent = dict.trayModeBoth;
     $("btn-tp-active").textContent = dict.trayProviderActive;
+    $("lbl-updates").textContent = dict.settingsUpdates;
+    $("lbl-auto-updates-wrap").title = dict.autoUpdateTitle;
+    $("btn-proxy-system").textContent = dict.updateProxySystem;
+    $("btn-proxy-custom").textContent = dict.updateProxyCustom;
+    $("btn-proxy-direct").textContent = dict.updateProxyDirect;
+    $("btn-save-proxy").textContent = dict.saveBtn;
+    $("btn-open-release").textContent = dict.updateReleaseBtn;
+    $("lbl-visible-providers").textContent = dict.settingsVisibleProviders;
     $("lbl-alert").textContent = dict.settingsAlert;
     $("btn-test-alert").textContent = dict.alertTestBtn;
     $("help-alert").textContent = dict.helpAlert;
@@ -1025,8 +1256,6 @@
     $("trust-desc").textContent = dict.trustDesc;
 
     $("lbl-display-section").textContent = dict.settingsDisplay;
-    $("lbl-tray-title").textContent = dict.trayTitleLabel;
-    $("sub-tray-title").textContent = dict.trayTitleSub;
     $("lbl-mask-account").textContent = dict.maskAccountLabel;
     $("sub-mask-account").textContent = dict.maskAccountSub;
     $("lbl-cli-paths").textContent = dict.cliPathsTitle;
@@ -1035,6 +1264,10 @@
     $("opt-claude-path").placeholder = dict.cliPathPlaceholder("claude");
     const grokPathEl = $("opt-grok-path");
     if (grokPathEl) grokPathEl.placeholder = dict.cliPathPlaceholder("grok");
+    const kimiPathEl = $("opt-kimi-path");
+    if (kimiPathEl) kimiPathEl.placeholder = dict.cliPathPlaceholder("kimi");
+    const minimaxPathEl = $("opt-minimax-path");
+    if (minimaxPathEl) minimaxPathEl.placeholder = dict.cliPathPlaceholder("mmx");
     $("btn-save-paths").textContent = dict.saveBtn;
     $("btn-back").textContent = dict.backBtn;
     $("btn-quit").textContent = dict.quitBtn;
@@ -1187,8 +1420,25 @@
   function renderProviderRibbon(view) {
     const dict = t();
     const active = getActiveProvider(view);
+    const hidden = getHiddenProviders(view);
+    const visible = getVisibleProviders(view);
+    const canHideAny = visible.length > 1;
+    const visKey = visible.join(",");
+    const visChanged = visKey !== state.lastVisibleProvidersKey;
+    state.lastVisibleProvidersKey = visKey;
     const anyRefreshing = isAnyProviderRefreshing(view);
     const inSettings = state.activeView === "settings";
+
+    const manageBtn = $("btn-manage-providers");
+    if (manageBtn) {
+      if (hidden.length > 0) {
+        manageBtn.textContent = dict.sidebarHiddenBadge(hidden.length);
+        manageBtn.title = dict.sidebarManageTitle;
+        manageBtn.classList.remove("hidden");
+      } else {
+        manageBtn.classList.add("hidden");
+      }
+    }
 
     PROVIDERS.forEach((pid) => {
       const btn = $(`prov-${pid}`);
@@ -1197,6 +1447,21 @@
       const subEl = $(`prov-sub-${pid}`);
       const barEl = $(`prov-bar-${pid}`);
       if (!btn || !dot || !pctEl) return;
+
+      const isHidden = hidden.includes(pid);
+      btn.classList.toggle("hidden", isHidden);
+      const hideBtn = btn.querySelector(".prov-hide-btn");
+      if (hideBtn) {
+        const meta = getProviderMeta(pid);
+        hideBtn.classList.toggle("hidden", !canHideAny);
+        hideBtn.title = dict.hideProviderTitle(meta.name);
+        hideBtn.setAttribute("aria-label", dict.hideProviderTitle(meta.name));
+      }
+      if (isHidden) {
+        btn.classList.remove("active", "is-selected-muted");
+        btn.setAttribute("aria-selected", "false");
+        return;
+      }
 
       const pState = getProviderState(view, pid);
       const isSelected = pid === active;
@@ -1278,7 +1543,7 @@
       refreshAllBtn.classList.toggle("spinning", anyRefreshing);
     }
 
-    syncSidebarThumb();
+    syncSidebarThumb(visChanged);
   }
 
   function formatPlanTier(rawPlan, providerId) {
@@ -1324,7 +1589,7 @@
       };
     }
 
-    if (/\bpro\b|\bplus\b/i.test(lower)) {
+    if (/\bpro\b|\bplus\b|token\s*plan/i.test(lower)) {
       if (providerId === "antigravity" && /\bpro\b/i.test(lower)) {
         label = "AI Pro";
       }
@@ -1625,7 +1890,11 @@
         ? dict.cliNotFoundInstall(meta.name, meta.loginCmd)
         : activePid === "grok"
           ? dict.cliNotFoundGrok
-          : dict.cliNotFoundAgy;
+          : activePid === "kimi"
+            ? dict.cliNotFoundKimi
+            : activePid === "minimax"
+              ? dict.cliNotFoundMinimax
+              : dict.cliNotFoundAgy;
       const setupCmd = meta.installCmd
         ? `${meta.installCmd} && ${meta.loginCmd}`
         : meta.loginCmd;
@@ -1662,7 +1931,7 @@
     const needsLogin =
       !primary &&
       !!pState?.detected_path &&
-      /not logged in|not signed in|sign in|auth login|codex login|grok login|authentication required/i.test(
+      /not logged in|not signed in|sign in|auth login|codex login|grok login|mmx auth|authentication required|not authenticated/i.test(
         String(pState?.last_error || "")
       );
     if (needsLogin) {
@@ -1862,11 +2131,12 @@
   function renderObsidianCard(view) {
     const dict = t();
     const activePid = getActiveProvider(view);
+    const visibleProvs = getVisibleProviders(view);
     const meta = getProviderMeta(activePid);
     const pState = getProviderState(view, activePid);
     const snap = pState?.snapshot;
     const groups = snap?.groups || [];
-    const detectedCount = PROVIDERS.filter(
+    const detectedCount = visibleProvs.filter(
       (pid) => !!getProviderState(view, pid)?.detected_path
     ).length;
 
@@ -1941,8 +2211,8 @@
       `;
     }
 
-    const activeIdx = Math.max(0, PROVIDERS.indexOf(activePid));
-    const dotsHtml = PROVIDERS.map(
+    const activeIdx = Math.max(0, visibleProvs.indexOf(activePid));
+    const dotsHtml = visibleProvs.map(
       (_, idx) =>
         `<span class="obsidian-dot ${idx === activeIdx ? "active" : ""}"></span>`
     ).join("");
@@ -2041,6 +2311,8 @@
       if (src === "codex") return d.codex_tokens || 0;
       if (src === "claude") return d.claude_tokens || 0;
       if (src === "grok") return d.grok_tokens || 0;
+      if (src === "kimi") return d.kimi_tokens || 0;
+      if (src === "minimax") return d.minimax_tokens || 0;
       return d.total_tokens || 0;
     };
 
@@ -2051,6 +2323,8 @@
       if (src === "codex") return d.codex || null;
       if (src === "claude") return d.claude || null;
       if (src === "grok") return d.grok || null;
+      if (src === "kimi") return d.kimi || null;
+      if (src === "minimax") return d.minimax || null;
       return d.totals || null;
     };
 
@@ -2094,6 +2368,8 @@
         { label: "Codex", value: slice.reduce((a, d) => a + (d.codex_tokens || 0), 0) },
         { label: "Claude", value: slice.reduce((a, d) => a + (d.claude_tokens || 0), 0) },
         { label: "Grok", value: slice.reduce((a, d) => a + (d.grok_tokens || 0), 0) },
+        { label: "Kimi", value: slice.reduce((a, d) => a + (d.kimi_tokens || 0), 0) },
+        { label: "MMX", value: slice.reduce((a, d) => a + (d.minimax_tokens || 0), 0) },
       ].filter((x) => x.value > 0);
       sums.sort((a, b) => b.value - a.value);
       return sums.length >= 2 ? sums.slice(0, 3) : [];
@@ -2258,6 +2534,8 @@
         { key: "codex", label: dict.srcCodex },
         { key: "claude", label: dict.srcClaude },
         { key: "grok", label: dict.srcGrok },
+        { key: "kimi", label: dict.srcKimi },
+        { key: "minimax", label: dict.srcMinimax },
       ];
       return `
         <div class="source-tabs" role="tablist">
@@ -2301,7 +2579,11 @@
         ? state.tokenReport?.codex_sessions || 0
         : activePid === "grok"
           ? state.tokenReport?.grok_sessions || 0
-          : state.tokenReport?.claude_sessions || 0;
+          : activePid === "kimi"
+            ? state.tokenReport?.kimi_sessions || 0
+            : activePid === "minimax"
+              ? state.tokenReport?.minimax_sessions || 0
+              : state.tokenReport?.claude_sessions || 0;
     const hintText = sessCount
       ? `${meta.logHint} · ${dict.sessionsCount(sessCount)}`
       : meta.logHint;
@@ -3028,7 +3310,11 @@
           ? dict.cliNotFoundInstall(meta.name, meta.loginCmd)
           : activePid === "grok"
             ? dict.cliNotFoundGrok
-            : dict.cliNotFoundAgy;
+            : activePid === "kimi"
+              ? dict.cliNotFoundKimi
+              : activePid === "minimax"
+                ? dict.cliNotFoundMinimax
+                : dict.cliNotFoundAgy;
         poolsCard.innerHTML = `
           <div class="card-head">
             <h2 class="card-title">${escapeHtml(dict.poolsCardTitle)}</h2>
@@ -3300,19 +3586,94 @@
       );
     }
 
+    const showQuota = s.show_tray_title !== false;
+    const showTokens = !!s.show_tray_tokens;
+    const trayMode =
+      showQuota && showTokens
+        ? "both"
+        : showQuota
+          ? "quota"
+          : showTokens
+            ? "tokens"
+            : "off";
     const trayProv = s.tray_provider || "active";
-    $("badge-tray-provider").textContent =
+    const traySrcLabel =
       trayProv === "active"
         ? dict.trayProviderFollows
-        : getProviderMeta(trayProv).name;
+        : getProviderMeta(trayProv).shortName;
 
-    document.querySelectorAll("#tray-provider-segmented .seg-item").forEach((btn) => {
-      const active = btn.dataset.trayProvider === trayProv;
+    const trayBadge = $("badge-tray-display");
+    if (trayMode === "both") {
+      trayBadge.textContent = dict.trayBadgeBoth(traySrcLabel);
+      trayBadge.className = "chip-accent";
+    } else if (trayMode === "tokens") {
+      trayBadge.textContent = dict.trayBadgeTokens;
+      trayBadge.className = "chip-accent";
+    } else if (trayMode === "quota") {
+      trayBadge.textContent = dict.trayBadgeQuota(traySrcLabel);
+      trayBadge.className = "chip-muted";
+    } else {
+      trayBadge.textContent = dict.trayBadgeOff;
+      trayBadge.className = "chip-muted";
+    }
+
+    document.querySelectorAll("#tray-display-segmented .seg-item").forEach((btn) => {
+      const active = btn.dataset.trayMode === trayMode;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-checked", String(active));
     });
 
-    $("opt-tray-title").checked = !!s.show_tray_title;
+    const hiddenProvs = getHiddenProviders(view);
+    const visibleProvs = getVisibleProviders(view);
+
+    $("tray-provider-segmented").classList.toggle("hidden", !showQuota);
+    document.querySelectorAll("#tray-provider-segmented .seg-item").forEach((btn) => {
+      const tp = btn.dataset.trayProvider;
+      const isHiddenProv = tp !== "active" && hiddenProvs.includes(tp);
+      btn.classList.toggle("hidden", isHiddenProv);
+      const active = tp === trayProv;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+
+    $("help-tray-display").textContent =
+      trayMode === "off"
+        ? dict.trayHelpOff
+        : showTokens
+          ? dict.trayHelpTokens
+          : dict.trayHelpQuota;
+
+    // Visible CLI providers chips + quick hide uninstalled button
+    document.querySelectorAll("#provider-vis-chips .prov-vis-chip").forEach((btn) => {
+      const pid = btn.dataset.visProvider;
+      const isVisible = !hiddenProvs.includes(pid);
+      btn.classList.toggle("active", isVisible);
+      btn.setAttribute("aria-pressed", String(isVisible));
+      btn.disabled = isVisible && visibleProvs.length <= 1;
+    });
+
+    const uninstalledVisible = visibleProvs.filter(
+      (pid) => !getProviderState(view, pid)?.detected_path
+    );
+    const hideUninstBtn = $("btn-hide-uninstalled");
+    if (hideUninstBtn) {
+      if (uninstalledVisible.length > 0 && visibleProvs.length > uninstalledVisible.length) {
+        hideUninstBtn.textContent = dict.hideUninstalledBtn;
+        hideUninstBtn.dataset.action = "hide-uninstalled";
+        hideUninstBtn.disabled = false;
+      } else if (hiddenProvs.length > 0) {
+        hideUninstBtn.textContent = dict.showAllProvidersBtn;
+        hideUninstBtn.dataset.action = "show-all";
+        hideUninstBtn.disabled = false;
+      } else {
+        hideUninstBtn.textContent = dict.hideUninstalledBtn;
+        hideUninstBtn.dataset.action = "hide-uninstalled";
+        hideUninstBtn.disabled = true;
+      }
+    }
+
+    renderUpdateSection(view);
+
     $("opt-mask-account").checked = !!s.mask_account;
 
     const alertEnabled = s.low_quota_alert_enabled !== false;
@@ -3523,10 +3884,20 @@
     if (state.activeView === "share") {
       const isMac = /mac/i.test(navigator.platform || navigator.userAgent || "");
       const shortcut = isMac ? "⌘⇧C" : "Ctrl+Shift+C";
+      const prog = state.heatmapScanProgress;
+      const done = prog ? Number(prog.completed) || 0 : 0;
+      const total = prog ? Number(prog.total) || PROVIDERS.length : PROVIDERS.length;
+      const provName = prog?.provider ? formatShareProviderLabel(prog.provider) : "";
       if (state.shareStatusFlash) {
         $("status-text").textContent = state.shareStatusFlash;
       } else if (state.heatmapScanning && !state.heatmapReport) {
-        $("status-text").textContent = dict.shareScanning;
+        $("status-text").textContent = prog
+          ? dict.shareScanningStatus(done, total, provName)
+          : dict.shareScanning;
+      } else if (state.heatmapScanning && state.heatmapReport) {
+        $("status-text").textContent = prog
+          ? dict.shareUpdatingProgress(done, total)
+          : dict.shareUpdatingChip;
       } else {
         $("status-text").textContent = dict.shareStatusHint(shortcut);
       }
@@ -3599,13 +3970,16 @@
   function computeQuotaRenderKey(view) {
     const activePid = getActiveProvider(view);
     const pState = getProviderState(view, activePid);
-    const detectedCount = PROVIDERS.filter(
+    const visibleProvs = getVisibleProviders(view);
+    const hiddenKey = getHiddenProviders(view).join(",");
+    const detectedCount = visibleProvs.filter(
       (pid) => !!getProviderState(view, pid)?.detected_path
     ).length;
     return JSON.stringify([
       state.lang,
       activePid,
       state.gaugeWindow,
+      hiddenKey,
       detectedCount,
       !!pState?.refreshing,
       pState?.detected_path || "",
@@ -3730,6 +4104,145 @@
     }
   }
 
+  function renderUpdateSection(view = state.view) {
+    const dict = t();
+    const s = view?.settings || {};
+    const u = state.updateStatus;
+
+    const curVer = u?.current_version || "0.1.7";
+    const versionBadge = $("badge-update-version");
+    const hasUpdate = u?.status === "available" && !!u?.available_version;
+    const isBusy =
+      u?.status === "checking" ||
+      u?.status === "downloading" ||
+      u?.status === "installing";
+
+    if (versionBadge) {
+      if (hasUpdate) {
+        versionBadge.textContent = `v${curVer} → v${u.available_version}`;
+        versionBadge.className = "chip-accent";
+      } else {
+        versionBadge.textContent = `v${curVer}`;
+        versionBadge.className = "chip-muted";
+      }
+    }
+
+    const sidebarDot = $("settings-update-dot");
+    if (sidebarDot) {
+      sidebarDot.classList.toggle("hidden", !(hasUpdate && !u?.skipped));
+    }
+
+    const autoSwitch = $("opt-auto-updates");
+    if (autoSwitch) {
+      autoSwitch.checked = s.auto_check_updates !== false;
+    }
+
+    const statusEl = $("update-status-text");
+    if (statusEl) {
+      statusEl.classList.remove("has-update", "is-error");
+      statusEl.title = "";
+      if (!u || u.status === "idle") {
+        statusEl.textContent = dict.updateStatusIdle;
+      } else if (u.status === "checking") {
+        statusEl.textContent = dict.updateStatusChecking;
+      } else if (u.status === "up_to_date") {
+        statusEl.textContent = dict.updateStatusUpToDate(curVer);
+      } else if (u.status === "available") {
+        statusEl.classList.add("has-update");
+        statusEl.textContent = u.can_auto_install
+          ? dict.updateStatusAvailable(u.available_version)
+          : dict.updateStatusManualOnly(u.available_version);
+      } else if (u.status === "downloading") {
+        statusEl.classList.add("has-update");
+        statusEl.textContent = dict.updateStatusDownloading;
+      } else if (u.status === "installing") {
+        statusEl.classList.add("has-update");
+        statusEl.textContent = dict.updateStatusInstalling;
+      } else if (u.status === "error") {
+        statusEl.classList.add("is-error");
+        statusEl.textContent = dict.updateStatusError(u.last_error || "unknown");
+        statusEl.title = u.last_error || "";
+      }
+    }
+
+    const checkBtn = $("btn-check-update");
+    const installBtn = $("btn-install-update");
+    const releaseBtn = $("btn-open-release");
+    if (checkBtn) {
+      checkBtn.disabled = isBusy;
+      checkBtn.textContent =
+        u?.status === "checking" ? dict.updateCheckingBtn : dict.updateCheckBtn;
+      checkBtn.classList.toggle("hidden", hasUpdate && u.can_auto_install);
+    }
+    if (installBtn) {
+      const showInstall =
+        (hasUpdate && u.can_auto_install) ||
+        u?.status === "downloading" ||
+        u?.status === "installing";
+      installBtn.classList.toggle("hidden", !showInstall);
+      installBtn.disabled = isBusy;
+      installBtn.textContent =
+        u?.status === "downloading" || u?.status === "installing"
+          ? dict.updateDownloadingBtn
+          : dict.updateInstallBtn(u?.available_version || "");
+    }
+    if (releaseBtn) {
+      const showRelease =
+        (hasUpdate && !u.can_auto_install) || u?.status === "error";
+      releaseBtn.classList.toggle("hidden", !showRelease);
+    }
+
+    const progressWrap = $("update-progress-wrap");
+    const progressFill = $("update-progress-fill");
+    const progressLabel = $("update-progress-label");
+    if (progressWrap && progressFill && progressLabel) {
+      const showProgress =
+        u?.status === "downloading" || u?.status === "installing";
+      progressWrap.classList.toggle("hidden", !showProgress);
+      if (showProgress) {
+        let pct = 0;
+        if (u.status === "installing") {
+          pct = 100;
+        } else if (u.total_bytes && u.total_bytes > 0) {
+          pct = Math.min(100, Math.round((u.downloaded_bytes / u.total_bytes) * 100));
+        }
+        progressFill.style.width = `${pct}%`;
+        progressLabel.textContent = `${pct}%`;
+      }
+    }
+
+    const proxyMode = s.update_proxy_mode || "system";
+    document.querySelectorAll("#update-proxy-segmented .seg-item").forEach((btn) => {
+      const active = btn.dataset.proxyMode === proxyMode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+
+    const customRow = $("update-custom-proxy-row");
+    const customInput = $("opt-update-proxy");
+    if (customRow) {
+      customRow.classList.toggle("hidden", proxyMode !== "custom");
+    }
+    if (
+      customInput &&
+      document.activeElement !== customInput &&
+      !state.dirtyUpdateProxy
+    ) {
+      customInput.value = s.update_custom_proxy || "";
+    }
+
+    const helpEl = $("help-updates");
+    if (helpEl) {
+      if (proxyMode === "custom") {
+        helpEl.textContent = dict.updateHelpCustom;
+      } else if (proxyMode === "direct") {
+        helpEl.textContent = dict.updateHelpDirect;
+      } else {
+        helpEl.textContent = dict.updateHelpSystem(u?.detected_system_proxy || null);
+      }
+    }
+  }
+
   function syncShareThumbs(immediate = false) {
     const view = $("view-share");
     if (!view || view.classList.contains("hidden")) return;
@@ -3774,9 +4287,193 @@
     }, durationMs);
   }
 
+  function formatShareProviderLabel(pid) {
+    const p = String(pid || "").toLowerCase();
+    if (PROVIDER_META[p]) return PROVIDER_META[p].shortName || PROVIDER_META[p].name;
+    return p;
+  }
+
+  function unwrapCachedHeatmap(payload) {
+    if (!payload) return null;
+    if (payload.report && typeof payload.report === "object") {
+      return { report: payload.report, stale: Boolean(payload.stale) };
+    }
+    if (Array.isArray(payload.daily)) {
+      return { report: payload, stale: false };
+    }
+    return null;
+  }
+
+  function isShareInitialScan() {
+    return Boolean(state.heatmapScanning && !state.heatmapReport);
+  }
+
+  function syncShareActionButtons() {
+    const dict = t();
+    const initialScan = isShareInitialScan();
+    const disabled = initialScan || state.shareExportBusy;
+    const copyBtn = $("btn-share-copy");
+    const copyLbl = $("btn-share-copy-label");
+    const saveBtn = $("btn-share-save");
+
+    if (copyBtn) {
+      copyBtn.disabled = disabled;
+      copyBtn.classList.toggle("is-scanning", initialScan);
+      if (copyLbl && !copyBtn.classList.contains("copied")) {
+        copyLbl.textContent = initialScan ? dict.shareScanningBtn : dict.shareCopy;
+      }
+    }
+    if (saveBtn) {
+      saveBtn.disabled = disabled;
+    }
+  }
+
+  function syncShareOverlays() {
+    const dict = t();
+    const stage = $("share-stage");
+    if (stage) {
+      stage.dataset.cardTheme = state.shareTheme;
+    }
+
+    const initialScan = isShareInitialScan();
+    const swrUpdating = Boolean(state.heatmapScanning && state.heatmapReport);
+    const prog = state.heatmapScanProgress;
+    const total = Math.max(1, Number(prog?.total) || PROVIDERS.length);
+    const done = Math.max(0, Math.min(total, Number(prog?.completed) || 0));
+    const provName = prog?.provider ? formatShareProviderLabel(prog.provider) : "";
+
+    const scanOverlay = $("share-scan-overlay");
+    const scanTitle = $("share-scan-title");
+    const scanCount = $("share-scan-count");
+    const scanFill = $("share-scan-fill");
+    if (scanOverlay) {
+      scanOverlay.classList.toggle("hidden", !initialScan);
+    }
+    if (initialScan) {
+      if (scanTitle) {
+        scanTitle.textContent = provName
+          ? dict.shareScanningProviderReady(provName)
+          : dict.shareScanningTitle;
+      }
+      if (scanCount) {
+        scanCount.textContent = `${done}/${total}`;
+      }
+      if (scanFill) {
+        const pct = done > 0 ? Math.max(12, Math.round((done / total) * 100)) : 10;
+        scanFill.style.width = `${pct}%`;
+      }
+    }
+
+    const swrBar = $("share-swr-bar");
+    const swrChip = $("share-swr-chip");
+    const swrLabel = $("share-swr-label");
+    if (swrBar) swrBar.classList.toggle("hidden", !swrUpdating);
+    if (swrChip) swrChip.classList.toggle("hidden", !swrUpdating);
+    if (swrUpdating && swrLabel) {
+      swrLabel.textContent = prog && done > 0
+        ? dict.shareUpdatingProgress(done, total)
+        : dict.shareUpdatingChip;
+    }
+
+    syncShareActionButtons();
+  }
+
+  function stopShareAnimLoop() {
+    if (state.shareAnimRaf !== null) {
+      cancelAnimationFrame(state.shareAnimRaf);
+      state.shareAnimRaf = null;
+    }
+  }
+
+  function drawShareCanvasFrame(nowMs = performance.now()) {
+    const canvas = $("share-canvas");
+    if (!canvas || !window.VibeBarShareCard) return;
+
+    const initialScan = isShareInitialScan();
+    let scanPhase = null;
+    let revealProgress = 1;
+
+    if (initialScan) {
+      if (!state.shareAnimStartMs) state.shareAnimStartMs = nowMs;
+      scanPhase = prefersReducedMotion()
+        ? 0.35
+        : (nowMs - state.shareAnimStartMs) / 1000;
+    } else if (state.shareRevealStartMs !== null) {
+      const p = (nowMs - state.shareRevealStartMs) / SHARE_REVEAL_MS;
+      if (p >= 1 || prefersReducedMotion()) {
+        state.shareRevealStartMs = null;
+        revealProgress = 1;
+      } else {
+        revealProgress = Math.max(0, p);
+      }
+    }
+
+    window.VibeBarShareCard.drawCard(canvas, {
+      report: state.heatmapReport,
+      scope: state.shareScope,
+      range: state.shareRange,
+      theme: state.shareTheme,
+      lang: state.lang,
+      loading: initialScan,
+      scanPhase,
+      scanProgress: initialScan ? state.heatmapScanProgress : null,
+      revealProgress,
+    });
+  }
+
+  function syncShareAnimLoop() {
+    const shouldAnimate =
+      state.activeView === "share" &&
+      !document.hidden &&
+      !prefersReducedMotion() &&
+      (isShareInitialScan() || state.shareRevealStartMs !== null);
+
+    if (!shouldAnimate) {
+      stopShareAnimLoop();
+      return;
+    }
+    if (state.shareAnimRaf !== null) return;
+
+    const now = performance.now();
+    if (!state.shareAnimStartMs) state.shareAnimStartMs = now;
+    state.shareLastFrameMs = 0;
+
+    const step = (ts) => {
+      state.shareAnimRaf = null;
+      const active =
+        state.activeView === "share" &&
+        !document.hidden &&
+        !prefersReducedMotion();
+      if (!active) return;
+
+      const initialScan = isShareInitialScan();
+      const revealing = !initialScan && state.shareRevealStartMs !== null;
+      if (!initialScan && !revealing) return;
+
+      // 30fps during scan for low CPU; 60fps during short 420ms reveal
+      if (revealing || ts - state.shareLastFrameMs >= SHARE_SCAN_FRAME_MS) {
+        state.shareLastFrameMs = ts;
+        drawShareCanvasFrame(ts);
+      }
+
+      if (isShareInitialScan() || state.shareRevealStartMs !== null) {
+        state.shareAnimRaf = requestAnimationFrame(step);
+      }
+    };
+
+    state.shareAnimRaf = requestAnimationFrame(step);
+  }
+
   function renderShareView(immediateThumbs = false) {
+    const hiddenProvs = getHiddenProviders(state.view);
+    if (state.shareScope !== "all" && hiddenProvs.includes(state.shareScope)) {
+      state.shareScope = "all";
+    }
     document.querySelectorAll("#share-scope-seg .share-seg-btn").forEach((btn) => {
-      const active = btn.dataset.shareScope === state.shareScope;
+      const sc = btn.dataset.shareScope;
+      const isHiddenProv = sc !== "all" && hiddenProvs.includes(sc);
+      btn.classList.toggle("hidden", isHiddenProv);
+      const active = sc === state.shareScope;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-checked", String(active));
     });
@@ -3792,18 +4489,9 @@
     });
 
     syncShareThumbs(immediateThumbs);
-
-    const canvas = $("share-canvas");
-    if (canvas && window.VibeBarShareCard) {
-      window.VibeBarShareCard.drawCard(canvas, {
-        report: state.heatmapReport,
-        scope: state.shareScope,
-        range: state.shareRange,
-        theme: state.shareTheme,
-        lang: state.lang,
-        loading: state.heatmapScanning && !state.heatmapReport,
-      });
-    }
+    syncShareOverlays();
+    drawShareCanvasFrame();
+    syncShareAnimLoop();
   }
 
   function applySmartShareRange(report) {
@@ -3818,7 +4506,19 @@
     if (!force && state.heatmapScanning) return Promise.resolve();
     const seq = ++state.heatmapScanSeq;
     let liveResolved = false;
+    const startedWithoutReport = !state.heatmapReport;
     state.heatmapScanning = true;
+    state.heatmapScanProgress = {
+      scan_id: 0,
+      completed: 0,
+      total: PROVIDERS.length,
+      provider: "",
+      completed_providers: [],
+      active_providers: [...PROVIDERS],
+    };
+    if (startedWithoutReport) {
+      state.shareAnimStartMs = performance.now();
+    }
     if (state.activeView === "share") {
       renderShareView(false);
       if (state.view) renderStatusbar(state.view);
@@ -3826,10 +4526,12 @@
 
     if (!state.heatmapReport) {
       invoke("get_cached_heatmap_usage")
-        .then((cached) => {
+        .then((rawCached) => {
+          const cached = unwrapCachedHeatmap(rawCached);
           if (liveResolved || state.heatmapScanSeq !== seq || !cached) return;
-          state.heatmapReport = cached;
-          applySmartShareRange(cached);
+          state.heatmapReport = cached.report;
+          state.heatmapStale = cached.stale;
+          applySmartShareRange(cached.report);
           if (state.activeView === "share") {
             renderShareView(true);
             if (state.view) renderStatusbar(state.view);
@@ -3838,13 +4540,22 @@
         .catch(() => {});
     }
 
-    return invoke("get_heatmap_token_usage")
+    return invoke("get_heatmap_token_usage", { force: !!force })
       .then((report) => {
         liveResolved = true;
         if (state.heatmapScanSeq !== seq) return;
+        const wasSkeleton = !state.heatmapReport;
         state.heatmapReport = report;
+        state.heatmapStale = false;
+        state.heatmapLastLiveAt = Date.now();
         state.heatmapScanning = false;
+        state.heatmapScanProgress = null;
         applySmartShareRange(report);
+        if (wasSkeleton && state.activeView === "share" && !prefersReducedMotion()) {
+          state.shareRevealStartMs = performance.now();
+        } else {
+          state.shareRevealStartMs = null;
+        }
         if (state.activeView === "share") {
           renderShareView(false);
           if (state.view) renderStatusbar(state.view);
@@ -3854,6 +4565,8 @@
         liveResolved = true;
         if (state.heatmapScanSeq !== seq) return;
         state.heatmapScanning = false;
+        state.heatmapScanProgress = null;
+        state.shareRevealStartMs = null;
         state.uiError = String(err);
         if (state.activeView === "share") {
           renderShareView(false);
@@ -3864,18 +4577,25 @@
   }
 
   async function handleCopyShareImage() {
-    const canvas = $("share-canvas");
     const copyBtn = $("btn-share-copy");
     const copyLbl = $("btn-share-copy-label");
-    if (!canvas || !copyBtn) return;
+    if (!copyBtn || !window.VibeBarShareCard || isShareInitialScan() || state.shareExportBusy) {
+      return;
+    }
 
     state.uiError = null;
+    state.shareExportBusy = true;
+    syncShareActionButtons();
     if (state.view) syncChromeStatus(state.view);
-    renderShareView(false);
 
-    copyBtn.disabled = true;
     try {
-      const dataUrl = canvas.toDataURL("image/png");
+      const dataUrl = window.VibeBarShareCard.exportPngDataUrl({
+        report: state.heatmapReport,
+        scope: state.shareScope,
+        range: state.shareRange,
+        theme: state.shareTheme,
+        lang: state.lang,
+      });
       await invoke("copy_png_to_clipboard", { pngBase64: dataUrl });
 
       if (state.shareCopyTimer) clearTimeout(state.shareCopyTimer);
@@ -3891,29 +4611,37 @@
         copyBtn.classList.remove("copied");
         if (iconCopy) iconCopy.classList.remove("hidden");
         if (iconCheck) iconCheck.classList.add("hidden");
-        if (copyLbl) copyLbl.textContent = t().shareCopy;
         state.shareCopyTimer = null;
+        syncShareActionButtons();
       }, 1600);
     } catch (err) {
       state.uiError = t().shareCopyFailed(err);
       if (state.view) syncChromeStatus(state.view);
     } finally {
-      copyBtn.disabled = false;
+      state.shareExportBusy = false;
+      syncShareActionButtons();
     }
   }
 
   async function handleSaveSharePng() {
-    const canvas = $("share-canvas");
     const saveBtn = $("btn-share-save");
-    if (!canvas || !saveBtn) return;
+    if (!saveBtn || !window.VibeBarShareCard || isShareInitialScan() || state.shareExportBusy) {
+      return;
+    }
 
     state.uiError = null;
+    state.shareExportBusy = true;
+    syncShareActionButtons();
     if (state.view) syncChromeStatus(state.view);
-    renderShareView(false);
 
-    saveBtn.disabled = true;
     try {
-      const dataUrl = canvas.toDataURL("image/png");
+      const dataUrl = window.VibeBarShareCard.exportPngDataUrl({
+        report: state.heatmapReport,
+        scope: state.shareScope,
+        range: state.shareRange,
+        theme: state.shareTheme,
+        lang: state.lang,
+      });
       const filename = `vibebar-${state.shareScope}-${state.shareRange}.png`;
       const savedPath = await invoke("save_share_png", {
         pngBase64: dataUrl,
@@ -3925,7 +4653,8 @@
       state.uiError = t().shareSaveFailed(err);
       if (state.view) syncChromeStatus(state.view);
     } finally {
-      saveBtn.disabled = false;
+      state.shareExportBusy = false;
+      syncShareActionButtons();
     }
   }
 
@@ -3957,13 +4686,20 @@
       renderProviderRibbon(state.view);
       renderStatusbar(state.view);
     }
+    if (nextView !== "share") {
+      stopShareAnimLoop();
+    }
     if (nextView === "overview") {
       syncOverviewThumbs(true);
     } else if (nextView === "models" && prevView !== "models" && state.view) {
       renderModelsView(state.view, { forceAnimate: true });
     } else if (nextView === "share") {
       renderShareView(true);
-      if (!state.heatmapReport) {
+      const needsRefresh =
+        !state.heatmapReport ||
+        state.heatmapStale ||
+        Date.now() - state.heatmapLastLiveAt >= HEATMAP_STALE_MS;
+      if (needsRefresh) {
         loadHeatmapUsage(false);
       }
     }
@@ -4092,7 +4828,10 @@
       }
     }, 120);
 
-    return invoke("get_local_token_usage", { provider: providerArg })
+    return invoke("get_local_token_usage", {
+      provider: providerArg,
+      force: !!options.force,
+    })
       .then((report) => {
         liveResolved = true;
         if (state.tokenScanSeq !== seq) return;
@@ -4206,8 +4945,8 @@
   async function handleManualRefresh() {
     const activePid = getActiveProvider();
     state.uiError = null;
-    scanLocalTokens();
-    if (state.activeView === "share" || state.heatmapReport) {
+    scanLocalTokens(undefined, { force: true });
+    if (state.activeView === "share") {
       loadHeatmapUsage(true);
     }
     try {
@@ -4220,8 +4959,8 @@
 
   async function handleRefreshAll() {
     state.uiError = null;
-    scanLocalTokens();
-    if (state.activeView === "share" || state.heatmapReport) {
+    scanLocalTokens(undefined, { force: true });
+    if (state.activeView === "share") {
       loadHeatmapUsage(true);
     }
     try {
@@ -4237,12 +4976,16 @@
     const codexVal = $("opt-codex-path").value.trim();
     const claudeVal = $("opt-claude-path").value.trim();
     const grokVal = ($("opt-grok-path")?.value || "").trim();
+    const kimiVal = ($("opt-kimi-path")?.value || "").trim();
+    const minimaxVal = ($("opt-minimax-path")?.value || "").trim();
     state.dirtyPathInputs.clear();
     await saveSettingsPatch({
       custom_agy_path: agyVal || null,
       custom_codex_path: codexVal || null,
       custom_claude_path: claudeVal || null,
       custom_grok_path: grokVal || null,
+      custom_kimi_path: kimiVal || null,
+      custom_minimax_path: minimaxVal || null,
     });
   }
 
@@ -4255,6 +4998,24 @@
     if (settingsNav) {
       settingsNav.addEventListener("click", () => switchView("settings"));
     }
+
+    const manageProvsBtn = $("btn-manage-providers");
+    if (manageProvsBtn) {
+      manageProvsBtn.addEventListener("click", () => switchView("settings"));
+    }
+
+    document.querySelectorAll("#provider-pills .prov-hide-btn").forEach((hideEl) => {
+      hideEl.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        const pid = hideEl.dataset.hideProvider;
+        if (!pid || !state.view) return;
+        const hidden = getHiddenProviders(state.view);
+        const visible = getVisibleProviders(state.view);
+        if (visible.length <= 1 || hidden.includes(pid)) return;
+        await saveSettingsPatch({ hidden_providers: [...hidden, pid] });
+      });
+    });
 
     document.querySelectorAll("#provider-pills .provider-nav-item").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -4295,6 +5056,7 @@
         const nextTheme = btn.dataset.shareTheme;
         if (!nextTheme || nextTheme === state.shareTheme) return;
         state.shareTheme = nextTheme;
+        savePersistedShareTheme(nextTheme);
         renderShareView(false);
       });
     });
@@ -4405,6 +5167,19 @@
     });
 
     document
+      .querySelectorAll("#tray-display-segmented .seg-item")
+      .forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const mode = btn.dataset.trayMode;
+          const patch = {
+            show_tray_title: mode === "quota" || mode === "both",
+            show_tray_tokens: mode === "tokens" || mode === "both",
+          };
+          await saveSettingsPatch(patch);
+        });
+      });
+
+    document
       .querySelectorAll("#tray-provider-segmented .seg-item")
       .forEach((btn) => {
         btn.addEventListener("click", async () => {
@@ -4412,9 +5187,142 @@
         });
       });
 
-    $("opt-tray-title").addEventListener("change", async (e) => {
-      await saveSettingsPatch({ show_tray_title: e.target.checked });
-    });
+    document
+      .querySelectorAll("#provider-vis-chips .prov-vis-chip")
+      .forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!state.view) return;
+          const pid = btn.dataset.visProvider;
+          if (!pid) return;
+          const hidden = getHiddenProviders(state.view);
+          const visible = getVisibleProviders(state.view);
+          let next;
+          if (hidden.includes(pid)) {
+            next = hidden.filter((id) => id !== pid);
+          } else {
+            if (visible.length <= 1) return;
+            next = [...hidden, pid];
+          }
+          await saveSettingsPatch({ hidden_providers: next });
+        });
+      });
+
+    const hideUninstBtn = $("btn-hide-uninstalled");
+    if (hideUninstBtn) {
+      hideUninstBtn.addEventListener("click", async () => {
+        if (!state.view) return;
+        if (hideUninstBtn.dataset.action === "show-all") {
+          await saveSettingsPatch({ hidden_providers: [] });
+          return;
+        }
+        const hidden = new Set(getHiddenProviders(state.view));
+        const visible = getVisibleProviders(state.view);
+        const uninstalled = visible.filter(
+          (pid) => !getProviderState(state.view, pid)?.detected_path
+        );
+        if (!uninstalled.length || visible.length <= uninstalled.length) return;
+        uninstalled.forEach((pid) => hidden.add(pid));
+        await saveSettingsPatch({ hidden_providers: [...hidden] });
+      });
+    }
+
+    const autoUpdatesSwitch = $("opt-auto-updates");
+    if (autoUpdatesSwitch) {
+      autoUpdatesSwitch.addEventListener("change", async (e) => {
+        await saveSettingsPatch({ auto_check_updates: e.target.checked });
+      });
+    }
+
+    document
+      .querySelectorAll("#update-proxy-segmented .seg-item")
+      .forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          await saveSettingsPatch({ update_proxy_mode: btn.dataset.proxyMode });
+          try {
+            state.updateStatus = await invoke("get_update_status");
+            renderUpdateSection(state.view);
+          } catch (_) {}
+        });
+      });
+
+    const saveCustomProxy = async () => {
+      const input = $("opt-update-proxy");
+      if (!input) return;
+      state.dirtyUpdateProxy = false;
+      await saveSettingsPatch({ update_custom_proxy: input.value.trim() || null });
+    };
+
+    const proxyInput = $("opt-update-proxy");
+    if (proxyInput) {
+      proxyInput.addEventListener("input", () => {
+        state.dirtyUpdateProxy = true;
+      });
+      proxyInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          saveCustomProxy();
+        }
+      });
+    }
+
+    const saveProxyBtn = $("btn-save-proxy");
+    if (saveProxyBtn) {
+      saveProxyBtn.addEventListener("click", saveCustomProxy);
+    }
+
+    const flushCustomProxyIfNeeded = async () => {
+      if (state.view?.settings?.update_proxy_mode !== "custom") return;
+      const input = $("opt-update-proxy");
+      if (!input) return;
+      const currentVal = input.value.trim();
+      const savedVal = (state.view?.settings?.update_custom_proxy || "").trim();
+      if (state.dirtyUpdateProxy || currentVal !== savedVal) {
+        await saveCustomProxy();
+      }
+    };
+
+    const checkUpdateBtn = $("btn-check-update");
+    if (checkUpdateBtn) {
+      checkUpdateBtn.addEventListener("click", async () => {
+        try {
+          await flushCustomProxyIfNeeded();
+          state.updateStatus = await invoke("check_for_updates");
+          renderUpdateSection(state.view);
+        } catch (err) {
+          state.updateStatus = {
+            ...(state.updateStatus || {}),
+            status: "error",
+            last_error: String(err),
+          };
+          renderUpdateSection(state.view);
+        }
+      });
+    }
+
+    const installUpdateBtn = $("btn-install-update");
+    if (installUpdateBtn) {
+      installUpdateBtn.addEventListener("click", async () => {
+        try {
+          await flushCustomProxyIfNeeded();
+          state.updateStatus = await invoke("download_and_install_update");
+          renderUpdateSection(state.view);
+        } catch (err) {
+          state.updateStatus = {
+            ...(state.updateStatus || {}),
+            status: "error",
+            last_error: String(err),
+          };
+          renderUpdateSection(state.view);
+        }
+      });
+    }
+
+    const openReleaseBtn = $("btn-open-release");
+    if (openReleaseBtn) {
+      openReleaseBtn.addEventListener("click", async () => {
+        await invoke("open_release_page");
+      });
+    }
 
     $("opt-mask-account").addEventListener("change", async (e) => {
       await saveSettingsPatch({ mask_account: e.target.checked });
@@ -4456,7 +5364,14 @@
 
     $("btn-save-paths").addEventListener("click", () => saveAllCustomPaths());
 
-    ["opt-agy-path", "opt-codex-path", "opt-claude-path", "opt-grok-path"].forEach((id) => {
+    [
+      "opt-agy-path",
+      "opt-codex-path",
+      "opt-claude-path",
+      "opt-grok-path",
+      "opt-kimi-path",
+      "opt-minimax-path",
+    ].forEach((id) => {
       const el = $(id);
       if (el) {
         el.addEventListener("input", () => {
@@ -4488,7 +5403,9 @@
         String(e.key || "").toLowerCase() === "c"
       ) {
         e.preventDefault();
-        handleCopyShareImage();
+        if (!isShareInitialScan()) {
+          handleCopyShareImage();
+        }
         return;
       }
       if (e.key === "Escape") {
@@ -4550,6 +5467,39 @@
         switchView(event.payload);
       }
     });
+
+    await listen("update-status-changed", (event) => {
+      if (event && event.payload) {
+        state.updateStatus = event.payload;
+        renderUpdateSection(state.view);
+      }
+    });
+
+    await listen("heatmap-scan-progress", (event) => {
+      if (!event?.payload || !state.heatmapScanning) return;
+      state.heatmapScanProgress = event.payload;
+      if (state.activeView === "share") {
+        syncShareOverlays();
+        if (state.view) renderStatusbar(state.view);
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        stopShareAnimLoop();
+      } else if (state.activeView === "share") {
+        syncShareAnimLoop();
+      }
+    });
+
+    invoke("get_update_status")
+      .then((snap) => {
+        if (snap) {
+          state.updateStatus = snap;
+          renderUpdateSection(state.view);
+        }
+      })
+      .catch(() => {});
 
     // Fetch initial state first so we respect smart startup default active_provider
     const initial = await invoke("get_state");
@@ -4621,14 +5571,19 @@
         .catch(() => {});
     }
 
-    // Pre-warm cached heatmap report from disk so opening Share Studio is instant
+    // Pre-warm cached heatmap report from disk (SWR: never triggers an unprompted 98D scan on startup)
     invoke("get_cached_heatmap_usage")
-      .then((cachedHeatmap) => {
-        if (cachedHeatmap && !state.heatmapReport) {
-          state.heatmapReport = cachedHeatmap;
-          applySmartShareRange(cachedHeatmap);
+      .then((rawCached) => {
+        const cached = unwrapCachedHeatmap(rawCached);
+        if (cached && !state.heatmapReport) {
+          state.heatmapReport = cached.report;
+          state.heatmapStale = cached.stale;
+          applySmartShareRange(cached.report);
           if (state.activeView === "share") {
             renderShareView(true);
+            if (cached.stale && !state.heatmapScanning) {
+              loadHeatmapUsage(false);
+            }
           }
         }
       })

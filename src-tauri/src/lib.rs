@@ -2,10 +2,14 @@ mod alerts;
 mod claude_quota;
 mod codex_quota;
 mod grok_quota;
+mod kimi_quota;
+mod minimax_quota;
 mod pty_quota;
 mod refresh_policy;
 mod storage;
+mod token_index;
 mod token_usage;
+mod updater;
 
 use alerts::{AlertTracker, QuotaAlertPayload};
 use chrono::{DateTime, Utc};
@@ -20,8 +24,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use storage::{
-    AppSettings, ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEX,
-    PROVIDER_GROK,
+    AppSettings, CachedHeatmapUsage, ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE,
+    PROVIDER_CODEX, PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX,
 };
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -31,7 +35,9 @@ use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
+use token_index::TokenIndexManager;
 use token_usage::{HeatmapUsageReport, LocalTokenUsageReport};
+use updater::{UpdateManager, UpdateStatusSnapshot, GITHUB_RELEASES_LATEST_URL};
 
 const TRAY_ID: &str = "main-tray";
 const TOAST_WINDOW_LABEL: &str = "alert-toast";
@@ -43,6 +49,9 @@ const AUTO_COOLDOWN_SECS: u64 = 60;
 const QUERY_TIMEOUT_SECS: u64 = 22;
 const BLUR_TOGGLE_SUPPRESS_MS: u64 = 450;
 const SHOW_BLUR_GRACE_MS: u64 = 280;
+const TRAY_TOKEN_REFRESH_SECS: u64 = 60;
+const TRAY_TOKEN_IDLE_MID_SECS: u64 = 75;
+const TRAY_TOKEN_IDLE_MAX_SECS: u64 = 90;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProviderQuotaState {
@@ -135,6 +144,10 @@ struct SharedState {
     alert_tracker: AlertTracker,
     toast_seq: u64,
     pending_toast_alert: Option<QuotaAlertPayload>,
+    /// Today's total local tokens across all CLIs: `(YYYY-MM-DD local date, total_tokens)`.
+    today_tokens: Option<(String, u64)>,
+    /// Incremented to wake the lightweight tray token watcher immediately.
+    tray_token_epoch: u64,
 }
 
 fn detect_system_language() -> &'static str {
@@ -174,6 +187,12 @@ fn detect_provider_binary(provider: &str, settings: &AppSettings) -> Option<Stri
         PROVIDER_GROK => {
             grok_quota::find_grok_binary(settings.custom_grok_path.as_deref()).ok()
         }
+        PROVIDER_KIMI => {
+            kimi_quota::find_kimi_binary(settings.custom_kimi_path.as_deref()).ok()
+        }
+        PROVIDER_MINIMAX => {
+            minimax_quota::find_mmx_binary(settings.custom_minimax_path.as_deref()).ok()
+        }
         _ => None,
     };
     found.map(|p| p.to_string_lossy().into_owned())
@@ -186,6 +205,8 @@ fn choose_default_provider(
     codex_detected: bool,
     claude_detected: bool,
     grok_detected: bool,
+    kimi_detected: bool,
+    minimax_detected: bool,
 ) -> &'static str {
     if settings_exists {
         return storage::normalize_provider(configured_provider);
@@ -198,6 +219,10 @@ fn choose_default_provider(
         PROVIDER_CLAUDE
     } else if grok_detected {
         PROVIDER_GROK
+    } else if kimi_detected {
+        PROVIDER_KIMI
+    } else if minimax_detected {
+        PROVIDER_MINIMAX
     } else {
         PROVIDER_ANTIGRAVITY
     }
@@ -208,16 +233,28 @@ fn provider_display_name(provider: &str) -> &'static str {
         PROVIDER_CODEX => "Codex",
         PROVIDER_CLAUDE => "Claude Code",
         PROVIDER_GROK => "Grok",
+        PROVIDER_KIMI => "Kimi Code",
+        PROVIDER_MINIMAX => "MiniMax",
         _ => "Antigravity",
     }
 }
 
+fn is_provider_hidden(settings: &AppSettings, provider: &str) -> bool {
+    settings.hidden_providers.iter().any(|h| h == provider)
+}
+
 fn resolve_tray_provider(settings: &AppSettings) -> &'static str {
     match storage::normalize_tray_provider(&settings.tray_provider) {
-        PROVIDER_ANTIGRAVITY => PROVIDER_ANTIGRAVITY,
-        PROVIDER_CODEX => PROVIDER_CODEX,
-        PROVIDER_CLAUDE => PROVIDER_CLAUDE,
-        PROVIDER_GROK => PROVIDER_GROK,
+        p @ (PROVIDER_ANTIGRAVITY
+        | PROVIDER_CODEX
+        | PROVIDER_CLAUDE
+        | PROVIDER_GROK
+        | PROVIDER_KIMI
+        | PROVIDER_MINIMAX)
+            if !is_provider_hidden(settings, p) =>
+        {
+            p
+        }
         _ => storage::normalize_provider(&settings.active_provider),
     }
 }
@@ -364,6 +401,20 @@ fn compact_group_tag(provider: &str, group_name: &str) -> String {
                 trimmed.to_string()
             }
         }
+        PROVIDER_KIMI => {
+            if upper.is_empty() || upper == "KIMI" || upper == "KIMI CODE" {
+                "Kimi".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        PROVIDER_MINIMAX => {
+            if upper.is_empty() || upper == "MINIMAX" || upper == "MINIMAX GENERAL" {
+                "MiniMax".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
         _ => {
             if upper.contains("GEMINI") {
                 "Gemini".to_string()
@@ -407,6 +458,14 @@ fn select_primary_group<'a>(
         PROVIDER_GROK => groups
             .iter()
             .find(|g| g.name.to_ascii_uppercase().contains("GROK"))
+            .or_else(|| groups.first()),
+        PROVIDER_KIMI => groups
+            .iter()
+            .find(|g| g.name.to_ascii_uppercase().contains("KIMI"))
+            .or_else(|| groups.first()),
+        PROVIDER_MINIMAX => groups
+            .iter()
+            .find(|g| g.name.to_ascii_uppercase().contains("GENERAL"))
             .or_else(|| groups.first()),
         _ => groups.first(),
     }
@@ -535,13 +594,130 @@ fn build_tray_menu<R: tauri::Runtime, M: Manager<R>>(
     Menu::with_items(manager, &[&toggle_i, &refresh_i, &refresh_all_i, &sep, &quit_i])
 }
 
+fn trim_trailing_zero(mut s: String) -> String {
+    if s.contains('.') {
+        while s.ends_with('0') {
+            s.pop();
+        }
+        if s.ends_with('.') {
+            s.pop();
+        }
+    }
+    s
+}
+
+/// Format a token total identically to `ui/app.js::formatTokens` so the menu bar
+/// and the panel's "All → Today" figure always match 1:1.
+fn format_compact_tokens(tokens: u64, is_zh: bool) -> String {
+    let num = tokens as f64;
+    if is_zh {
+        if num >= 1e8 {
+            let yi = num / 1e8;
+            if yi >= 100.0 {
+                return format!("{}亿", trim_trailing_zero(format!("{yi:.1}")));
+            }
+            if yi >= 10.0 {
+                return format!("{yi:.1}亿");
+            }
+            return format!("{yi:.2}亿");
+        }
+        if num >= 1e4 {
+            let wan = num / 1e4;
+            if wan >= 100.0 {
+                return format!("{}万", wan.round() as u64);
+            }
+            return format!("{}万", trim_trailing_zero(format!("{wan:.1}")));
+        }
+        return tokens.to_string();
+    }
+
+    if num >= 1e9 {
+        format!("{:.2}B", num / 1e9)
+    } else if num >= 1e6 {
+        let decimals = if num >= 1e8 { 1 } else { 2 };
+        format!("{:.*}M", decimals, num / 1e6)
+    } else if num >= 1e3 {
+        let decimals = if num >= 1e5 { 0 } else { 1 };
+        format!("{:.*}K", decimals, num / 1e3)
+    } else {
+        tokens.to_string()
+    }
+}
+
+fn compose_tray_title(
+    show_quota: bool,
+    show_tokens: bool,
+    primary_refreshing: bool,
+    quota_title: Option<&str>,
+    today_tokens: Option<u64>,
+    is_zh: bool,
+) -> String {
+    let quota_part = if !show_quota {
+        None
+    } else if primary_refreshing {
+        Some("…".to_string())
+    } else {
+        quota_title
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    let token_part = if show_tokens {
+        today_tokens.map(|n| format_compact_tokens(n, is_zh))
+    } else {
+        None
+    };
+
+    match (quota_part, token_part) {
+        (Some(q), Some(t)) => format!(" {q} · {t}"),
+        (Some(q), None) => format!(" {q}"),
+        (None, Some(t)) => format!(" {t}"),
+        (None, None) => String::new(),
+    }
+}
+
+fn format_today_token_tooltip_segment(today_tokens: Option<u64>, is_zh: bool) -> Option<String> {
+    today_tokens.map(|n| {
+        let val = format_compact_tokens(n, is_zh);
+        if is_zh {
+            format!("今日 {val}")
+        } else {
+            format!("Today {val}")
+        }
+    })
+}
+
+fn append_today_tokens_to_tooltip(
+    base_tooltip: String,
+    today_tokens: Option<u64>,
+    is_zh: bool,
+) -> String {
+    let Some(seg) = format_today_token_tooltip_segment(today_tokens, is_zh) else {
+        return base_tooltip;
+    };
+    if let Some(rest) = base_tooltip.strip_prefix("VibeBar · ") {
+        format!("VibeBar · {seg} | {rest}")
+    } else {
+        format!("{base_tooltip} | {seg}")
+    }
+}
+
+fn local_today_ymd() -> String {
+    chrono::Local::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string()
+}
+
 fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
     let lang = state.effective_lang();
     let is_zh = lang == "zh";
-    let (show_title, tray_provider, primary_refreshing, snapshots) = {
+    let today_ymd = local_today_ymd();
+    let (show_quota, show_tokens, tray_provider, primary_refreshing, snapshots, today_tokens) = {
         let guard = state.inner.0.lock().unwrap();
         let tray_prov = resolve_tray_provider(&guard.settings);
         let refreshing = guard
@@ -551,60 +727,182 @@ fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
             .unwrap_or(false);
         let mut snaps = BTreeMap::new();
         for &id in ALL_PROVIDERS {
+            if is_provider_hidden(&guard.settings, id) {
+                continue;
+            }
             snaps.insert(
                 id.to_string(),
                 guard.providers.get(id).and_then(|p| p.snapshot.clone()),
             );
         }
-        (guard.settings.show_tray_title, tray_prov, refreshing, snaps)
+        let tokens = if guard.settings.show_tray_tokens {
+            guard
+                .today_tokens
+                .as_ref()
+                .filter(|(d, _)| d == &today_ymd)
+                .map(|(_, n)| *n)
+        } else {
+            None
+        };
+        (
+            guard.settings.show_tray_title,
+            guard.settings.show_tray_tokens,
+            tray_prov,
+            refreshing,
+            snaps,
+            tokens,
+        )
     };
 
-    if primary_refreshing {
+    let (quota_title, quota_tooltip) = format_multi_provider_tray(tray_provider, &snapshots);
+    let rendered_title = compose_tray_title(
+        show_quota,
+        show_tokens,
+        primary_refreshing,
+        quota_title.as_deref(),
+        today_tokens,
+        is_zh,
+    );
+
+    let tooltip = if primary_refreshing {
         let name = provider_display_name(tray_provider);
-        let tip = if is_zh {
+        let base = if is_zh {
             format!("VibeBar · 正在通过官方 {name} CLI 查询额度…")
         } else {
             format!("VibeBar · Querying official {name} CLI…")
         };
-        let _ = tray.set_tooltip(Some(&tip));
-        #[cfg(target_os = "macos")]
-        {
-            if show_title {
-                let _ = tray.set_title(Some(" …"));
-            } else {
-                let _ = tray.set_title(Some(""));
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = show_title;
-        return;
-    }
-
-    let (title, tooltip) = format_multi_provider_tray(tray_provider, &snapshots);
-    if let Some(tip) = tooltip {
-        let _ = tray.set_tooltip(Some(&tip));
-        #[cfg(target_os = "macos")]
-        {
-            if show_title {
-                let _ = tray.set_title(title.as_deref().or(Some("")));
-            } else {
-                let _ = tray.set_title(Some(""));
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (title, show_title);
+        append_today_tokens_to_tooltip(base, today_tokens, is_zh)
+    } else if let Some(tip) = quota_tooltip {
+        append_today_tokens_to_tooltip(tip, today_tokens, is_zh)
+    } else if let Some(seg) = format_today_token_tooltip_segment(today_tokens, is_zh) {
+        format!("VibeBar · {seg}")
+    } else if is_zh {
+        "VibeBar · 点击通过官方 CLI 查看额度与本地用量".to_string()
     } else {
-        let tip = if is_zh {
-            "VibeBar · 点击通过官方 CLI 查看额度与本地用量"
-        } else {
-            "VibeBar · Click to check quota & local token usage"
-        };
-        let _ = tray.set_tooltip(Some(tip));
-        #[cfg(target_os = "macos")]
-        let _ = tray.set_title(Some(""));
-        #[cfg(not(target_os = "macos"))]
-        let _ = show_title;
+        "VibeBar · Click to check quota & local token usage".to_string()
+    };
+
+    let _ = tray.set_tooltip(Some(&tooltip));
+    #[cfg(target_os = "macos")]
+    {
+        let _ = tray.set_title(Some(&rendered_title));
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = rendered_title;
+}
+
+fn wake_tray_token_watcher(state: &AppStateHandle) {
+    let wake = {
+        let mut guard = state.inner.0.lock().unwrap();
+        if guard.settings.show_tray_tokens {
+            guard.tray_token_epoch = guard.tray_token_epoch.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    };
+    if wake {
+        state.inner.1.notify_all();
+    }
+}
+
+fn sync_today_tokens_from_scan(
+    app: &AppHandle,
+    state: &AppStateHandle,
+    today_ymd: String,
+    total_tokens: u64,
+) {
+    let should_refresh_tray = {
+        let mut guard = state.inner.0.lock().unwrap();
+        let next = Some((today_ymd, total_tokens));
+        let changed = guard.today_tokens != next;
+        guard.today_tokens = next;
+        changed && guard.settings.show_tray_tokens
+    };
+    if should_refresh_tray {
+        update_tray_appearance(app, state);
+    }
+}
+
+/// Lightweight condvar-driven background watcher for today's total local token count.
+/// - Parks with 0 wakeups when `show_tray_tokens == false`.
+/// - When enabled, reuses the shared incremental `TokenIndexManager` (`mtime >= local_midnight - 1h`)
+///   so ticks with 0 changed files do zero file opens / zero disk writes, gently backing off from
+///   60s -> 75s -> 90s while idle and waking immediately on toggle-on, manual refresh, or midnight rollover.
+fn start_tray_token_watcher(
+    app: AppHandle,
+    state: AppStateHandle,
+    token_index: TokenIndexManager,
+) {
+    thread::spawn(move || {
+        let (lock, cvar) = &*state.inner;
+        let mut guard = lock.lock().unwrap();
+        let mut last_scan: Option<Instant> = None;
+        let mut last_epoch: u64 = u64::MAX;
+        let mut idle_ticks: u8 = 0;
+
+        loop {
+            if !guard.settings.show_tray_tokens {
+                last_scan = None;
+                idle_ticks = 0;
+                guard = cvar.wait(guard).unwrap();
+                continue;
+            }
+
+            let epoch = guard.tray_token_epoch;
+            let today_ymd = local_today_ymd();
+            let cache_matches_today = guard
+                .today_tokens
+                .as_ref()
+                .is_some_and(|(d, _)| d == &today_ymd);
+
+            let cadence_secs = match idle_ticks {
+                0 => TRAY_TOKEN_REFRESH_SECS,
+                1 | 2 => TRAY_TOKEN_IDLE_MID_SECS,
+                _ => TRAY_TOKEN_IDLE_MAX_SECS,
+            };
+
+            let explicit_wake = last_epoch != epoch;
+            let due = last_scan.is_none()
+                || explicit_wake
+                || !cache_matches_today
+                || last_scan
+                    .map(|t| t.elapsed() >= Duration::from_secs(cadence_secs))
+                    .unwrap_or(true);
+
+            if due {
+                drop(guard);
+                let (scanned_date, total_tokens, any_parsed) =
+                    token_index.scan_today_total_tokens(explicit_wake);
+                guard = lock.lock().unwrap();
+                let next = Some((scanned_date, total_tokens));
+                let changed = guard.today_tokens != next;
+                guard.today_tokens = next;
+                if explicit_wake || any_parsed || changed || !cache_matches_today {
+                    idle_ticks = 0;
+                } else {
+                    idle_ticks = idle_ticks.saturating_add(1).min(4);
+                }
+                let still_enabled = guard.settings.show_tray_tokens;
+                last_scan = Some(Instant::now());
+                last_epoch = epoch;
+                if changed && still_enabled {
+                    drop(guard);
+                    update_tray_appearance(&app, &state);
+                    guard = lock.lock().unwrap();
+                }
+                continue;
+            }
+
+            let remaining = last_scan
+                .and_then(|t| Duration::from_secs(cadence_secs).checked_sub(t.elapsed()))
+                .unwrap_or(Duration::from_secs(1));
+            // Cap wait at 30s so local midnight rollover and wake-from-sleep are caught promptly.
+            let slice = remaining.min(Duration::from_secs(30));
+            let (next_guard, _) = cvar.wait_timeout(guard, slice).unwrap();
+            guard = next_guard;
+        }
+    });
 }
 
 fn emit_state(app: &AppHandle, state: &AppStateHandle) -> AppStateSnapshot {
@@ -810,6 +1108,8 @@ fn trigger_refresh_provider(app: AppHandle, state: AppStateHandle, provider: &st
             PROVIDER_CODEX => guard.settings.custom_codex_path.clone(),
             PROVIDER_CLAUDE => guard.settings.custom_claude_path.clone(),
             PROVIDER_GROK => guard.settings.custom_grok_path.clone(),
+            PROVIDER_KIMI => guard.settings.custom_kimi_path.clone(),
+            PROVIDER_MINIMAX => guard.settings.custom_minimax_path.clone(),
             _ => guard.settings.custom_agy_path.clone(),
         };
         let entry = guard
@@ -864,6 +1164,8 @@ fn trigger_refresh_provider(app: AppHandle, state: AppStateHandle, provider: &st
             PROVIDER_CODEX => codex_quota::fetch_live_quota(custom_path.as_deref(), timeout),
             PROVIDER_CLAUDE => claude_quota::fetch_live_quota(custom_path.as_deref(), timeout),
             PROVIDER_GROK => grok_quota::fetch_grok_quota(custom_path.as_deref(), timeout),
+            PROVIDER_KIMI => kimi_quota::fetch_kimi_quota(custom_path.as_deref(), timeout),
+            PROVIDER_MINIMAX => minimax_quota::fetch_minimax_quota(custom_path.as_deref(), timeout),
             _ => pty_quota::fetch_live_quota(custom_path.as_deref(), timeout),
         };
 
@@ -1003,7 +1305,10 @@ fn trigger_refresh_all_detected(app: AppHandle, state: AppStateHandle, force: bo
     let detected: Vec<&'static str> = ALL_PROVIDERS
         .iter()
         .copied()
-        .filter(|&provider| detect_provider_binary(provider, &settings).is_some())
+        .filter(|&provider| {
+            !is_provider_hidden(&settings, provider)
+                && detect_provider_binary(provider, &settings).is_some()
+        })
         .collect();
 
     if !force && !detected.is_empty() {
@@ -1334,11 +1639,13 @@ fn toggle_popover(app: &AppHandle, state: &AppStateHandle, tray_rect: Option<tau
 fn resolve_scheduler_anchor(
     last_auto_sweep_utc: &mut Option<DateTime<Utc>>,
     providers: &BTreeMap<String, ProviderRuntimeState>,
+    hidden_providers: &[String],
     now: DateTime<Utc>,
 ) -> DateTime<Utc> {
     let provider_anchor = providers
-        .values()
-        .filter_map(|p| {
+        .iter()
+        .filter(|(id, _)| !hidden_providers.iter().any(|h| h == id.as_str()))
+        .filter_map(|(_, p)| {
             p.last_attempt_utc.or(p.last_live_fetch_utc).or_else(|| {
                 p.snapshot
                     .as_ref()
@@ -1403,16 +1710,27 @@ fn start_low_freq_scheduler(app: AppHandle, state: AppStateHandle) {
                     let SharedState {
                         last_auto_sweep_utc,
                         providers,
+                        settings,
                         ..
                     } = &mut *guard;
-                    resolve_scheduler_anchor(last_auto_sweep_utc, providers, now)
+                    resolve_scheduler_anchor(
+                        last_auto_sweep_utc,
+                        providers,
+                        &settings.hidden_providers,
+                        now,
+                    )
                 };
 
                 let (target_secs, level) = if mode == REFRESH_MODE_FIXED {
                     (u64::from(guard.settings.refresh_interval_minutes) * 60, 0)
                 } else {
+                    let hidden = &guard.settings.hidden_providers;
                     let lowest_remaining = refresh_policy::lowest_remaining_across_providers(
-                        guard.providers.values().filter_map(|p| p.snapshot.as_ref()),
+                        guard
+                            .providers
+                            .iter()
+                            .filter(|(id, _)| !hidden.iter().any(|h| h == id.as_str()))
+                            .filter_map(|(_, p)| p.snapshot.as_ref()),
                     );
                     refresh_policy::sample_random_delay_secs(
                         &guard.settings.random_refresh_tier,
@@ -1524,6 +1842,7 @@ fn refresh_quota(
             .active_provider
             .clone()
     });
+    wake_tray_token_watcher(state.inner());
     trigger_refresh_provider(app, state.inner().clone(), &target, force.unwrap_or(true));
     state.view()
 }
@@ -1534,6 +1853,7 @@ fn refresh_all_quotas(
     state: State<'_, AppStateHandle>,
     force: Option<bool>,
 ) -> AppStateSnapshot {
+    wake_tray_token_watcher(state.inner());
     trigger_refresh_all_detected(app, state.inner().clone(), force.unwrap_or(true));
     state.view()
 }
@@ -1575,13 +1895,21 @@ fn update_settings(
     custom_codex_path: Option<String>,
     custom_claude_path: Option<String>,
     custom_grok_path: Option<String>,
+    custom_kimi_path: Option<String>,
+    custom_minimax_path: Option<String>,
     show_tray_title: Option<bool>,
+    show_tray_tokens: Option<bool>,
     pinned: Option<bool>,
     mask_account: Option<bool>,
     tray_provider: Option<String>,
     active_provider: Option<String>,
     low_quota_alert_enabled: Option<bool>,
     alert_thresholds: Option<Vec<u32>>,
+    hidden_providers: Option<Vec<String>>,
+    auto_check_updates: Option<bool>,
+    update_proxy_mode: Option<String>,
+    update_custom_proxy: Option<String>,
+    skipped_update_version: Option<String>,
 ) -> Result<AppStateSnapshot, String> {
     // Serialize file persistence and in-memory mutation so rapid toggles cannot race.
     let _io_guard = state.settings_io_lock.lock().unwrap();
@@ -1622,13 +1950,37 @@ fn update_settings(
             } else {
                 custom_grok_path.or(current.custom_grok_path)
             },
+            custom_kimi_path: if is_full_flat_payload {
+                custom_kimi_path
+            } else {
+                custom_kimi_path.or(current.custom_kimi_path)
+            },
+            custom_minimax_path: if is_full_flat_payload {
+                custom_minimax_path
+            } else {
+                custom_minimax_path.or(current.custom_minimax_path)
+            },
             show_tray_title: show_tray_title.unwrap_or(current.show_tray_title),
+            show_tray_tokens: show_tray_tokens.unwrap_or(current.show_tray_tokens),
             tray_provider: tray_provider.unwrap_or(current.tray_provider),
             pinned: pinned.unwrap_or(current.pinned),
             mask_account: mask_account.unwrap_or(current.mask_account),
             low_quota_alert_enabled: low_quota_alert_enabled
                 .unwrap_or(current.low_quota_alert_enabled),
             alert_thresholds: alert_thresholds.unwrap_or(current.alert_thresholds),
+            hidden_providers: hidden_providers.unwrap_or(current.hidden_providers),
+            auto_check_updates: auto_check_updates.unwrap_or(current.auto_check_updates),
+            update_proxy_mode: update_proxy_mode.unwrap_or(current.update_proxy_mode),
+            update_custom_proxy: if is_full_flat_payload {
+                update_custom_proxy
+            } else {
+                update_custom_proxy.or(current.update_custom_proxy)
+            },
+            skipped_update_version: if is_full_flat_payload {
+                skipped_update_version
+            } else {
+                skipped_update_version.or(current.skipped_update_version)
+            },
         };
         merged.sanitize()
     };
@@ -1636,15 +1988,21 @@ fn update_settings(
     storage::save_settings(&clean)?;
 
     let pinned_val = clean.pinned;
-    let (notify_scheduler, lang_changed, pinned_changed) = {
+    let (notify_workers, lang_changed, pinned_changed) = {
         let mut guard = state.inner.0.lock().unwrap();
         let schedule_changed = guard.settings.refresh_mode != clean.refresh_mode
             || guard.settings.random_refresh_tier != clean.random_refresh_tier
-            || guard.settings.refresh_interval_minutes != clean.refresh_interval_minutes;
+            || guard.settings.refresh_interval_minutes != clean.refresh_interval_minutes
+            || guard.settings.hidden_providers != clean.hidden_providers;
+        let tray_tokens_changed = guard.settings.show_tray_tokens != clean.show_tray_tokens;
+        let tray_tokens_enabled = clean.show_tray_tokens;
         let agy_path_changed = guard.settings.custom_agy_path != clean.custom_agy_path;
         let codex_path_changed = guard.settings.custom_codex_path != clean.custom_codex_path;
         let claude_path_changed = guard.settings.custom_claude_path != clean.custom_claude_path;
         let grok_path_changed = guard.settings.custom_grok_path != clean.custom_grok_path;
+        let kimi_path_changed = guard.settings.custom_kimi_path != clean.custom_kimi_path;
+        let minimax_path_changed =
+            guard.settings.custom_minimax_path != clean.custom_minimax_path;
         let lang_changed = guard.settings.language != clean.language;
         let pinned_changed = guard.settings.pinned != clean.pinned;
         let alert_changed = guard.settings.low_quota_alert_enabled
@@ -1657,6 +2015,8 @@ fn update_settings(
             (PROVIDER_CODEX, codex_path_changed),
             (PROVIDER_CLAUDE, claude_path_changed),
             (PROVIDER_GROK, grok_path_changed),
+            (PROVIDER_KIMI, kimi_path_changed),
+            (PROVIDER_MINIMAX, minimax_path_changed),
         ] {
             if let Some(entry) = guard.providers.get_mut(provider_id) {
                 entry.cooldown_until = None;
@@ -1673,13 +2033,20 @@ fn update_settings(
             guard.next_refresh_utc = None;
             guard.schedule_epoch = guard.schedule_epoch.wrapping_add(1);
         }
+        if tray_tokens_changed && tray_tokens_enabled {
+            guard.tray_token_epoch = guard.tray_token_epoch.wrapping_add(1);
+        }
         if alert_changed {
             guard.alert_tracker.reset();
         }
-        (schedule_changed, lang_changed, pinned_changed)
+        (
+            schedule_changed || (tray_tokens_changed && tray_tokens_enabled),
+            lang_changed,
+            pinned_changed,
+        )
     };
 
-    if notify_scheduler {
+    if notify_workers {
         state.inner.1.notify_all();
     }
 
@@ -1706,10 +2073,36 @@ fn get_cached_token_usage(provider: Option<String>) -> Option<LocalTokenUsageRep
 }
 
 #[tauri::command]
-async fn get_local_token_usage(provider: Option<String>) -> Result<LocalTokenUsageReport, String> {
+async fn get_local_token_usage(
+    app: AppHandle,
+    state: State<'_, AppStateHandle>,
+    token_index: State<'_, TokenIndexManager>,
+    provider: Option<String>,
+    force: Option<bool>,
+) -> Result<LocalTokenUsageReport, String> {
+    let state_handle = state.inner().clone();
+    let index_mgr = token_index.inner().clone();
+    let force_sync = force.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        let report = token_usage::scan_local_token_usage_for(provider.as_deref());
-        storage::save_cached_token_usage_for(&report.provider_filter, &report);
+        let (report, should_save) =
+            index_mgr.local_token_usage(provider.as_deref(), force_sync);
+        if should_save {
+            storage::save_cached_token_usage_for(&report.provider_filter, &report);
+        }
+        if report.provider_filter == "all" {
+            let today_ymd = report
+                .today
+                .daily
+                .last()
+                .map(|d| d.date.clone())
+                .unwrap_or_else(local_today_ymd);
+            sync_today_tokens_from_scan(
+                &app,
+                &state_handle,
+                today_ymd,
+                report.today.totals.total_tokens,
+            );
+        }
         report
     })
     .await
@@ -1717,20 +2110,47 @@ async fn get_local_token_usage(provider: Option<String>) -> Result<LocalTokenUsa
 }
 
 #[tauri::command]
-async fn scan_token_usage(provider: Option<String>) -> Result<LocalTokenUsageReport, String> {
-    get_local_token_usage(provider).await
+async fn scan_token_usage(
+    app: AppHandle,
+    state: State<'_, AppStateHandle>,
+    token_index: State<'_, TokenIndexManager>,
+    provider: Option<String>,
+    force: Option<bool>,
+) -> Result<LocalTokenUsageReport, String> {
+    get_local_token_usage(app, state, token_index, provider, force).await
 }
 
 #[tauri::command]
-fn get_cached_heatmap_usage() -> Option<HeatmapUsageReport> {
+fn get_cached_heatmap_usage() -> Option<CachedHeatmapUsage> {
     storage::load_cached_heatmap_usage()
 }
 
 #[tauri::command]
-async fn get_heatmap_token_usage() -> Result<HeatmapUsageReport, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let report = token_usage::scan_heatmap_token_usage();
-        storage::save_cached_heatmap_usage(&report);
+async fn get_heatmap_token_usage(
+    app: AppHandle,
+    state: State<'_, AppStateHandle>,
+    token_index: State<'_, TokenIndexManager>,
+    force: Option<bool>,
+) -> Result<HeatmapUsageReport, String> {
+    let state_handle = state.inner().clone();
+    let index_mgr = token_index.inner().clone();
+    let force_sync = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let app_for_progress = app.clone();
+        let (report, should_save) = index_mgr.heatmap_token_usage(force_sync, move |progress| {
+            let _ = app_for_progress.emit_to("main", "heatmap-scan-progress", &progress);
+        });
+        if should_save {
+            storage::save_cached_heatmap_usage(&report);
+        }
+        if let Some(today_pt) = report.daily.last() {
+            sync_today_tokens_from_scan(
+                &app,
+                &state_handle,
+                report.today.clone(),
+                today_pt.totals.total_tokens,
+            );
+        }
         report
     })
     .await
@@ -1944,12 +2364,11 @@ async fn save_share_png(png_base64: String, filename: String) -> Result<String, 
     .map_err(|e| format!("Save PNG task failed: {e}"))?
 }
 
-#[tauri::command]
-fn open_github_repo() -> Result<(), String> {
+fn open_external_url(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         std::process::Command::new("open")
-            .arg(GITHUB_REPO_URL)
+            .arg(url)
             .spawn()
             .map_err(|e| format!("Failed to open browser: {e}"))?;
         Ok(())
@@ -1959,7 +2378,7 @@ fn open_github_repo() -> Result<(), String> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         std::process::Command::new("cmd")
-            .args(["/C", "start", "", GITHUB_REPO_URL])
+            .args(["/C", "start", "", url])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("Failed to open browser: {e}"))?;
@@ -1968,11 +2387,78 @@ fn open_github_repo() -> Result<(), String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         std::process::Command::new("xdg-open")
-            .arg(GITHUB_REPO_URL)
+            .arg(url)
             .spawn()
             .map_err(|e| format!("Failed to open browser: {e}"))?;
         Ok(())
     }
+}
+
+#[tauri::command]
+fn open_github_repo() -> Result<(), String> {
+    open_external_url(GITHUB_REPO_URL)
+}
+
+#[tauri::command]
+fn open_release_page() -> Result<(), String> {
+    open_external_url(GITHUB_RELEASES_LATEST_URL)
+}
+
+#[tauri::command]
+fn get_update_status(
+    app: AppHandle,
+    state: State<'_, AppStateHandle>,
+    updater: State<'_, UpdateManager>,
+) -> UpdateStatusSnapshot {
+    let skipped = state
+        .inner
+        .0
+        .lock()
+        .unwrap()
+        .settings
+        .skipped_update_version
+        .clone();
+    updater.snapshot(&app, skipped.as_deref())
+}
+
+#[tauri::command]
+async fn check_for_updates(
+    app: AppHandle,
+    state: State<'_, AppStateHandle>,
+    updater: State<'_, UpdateManager>,
+) -> Result<UpdateStatusSnapshot, String> {
+    let (proxy_mode, custom_proxy, skipped) = {
+        let guard = state.inner.0.lock().unwrap();
+        (
+            guard.settings.update_proxy_mode.clone(),
+            guard.settings.update_custom_proxy.clone(),
+            guard.settings.skipped_update_version.clone(),
+        )
+    };
+    let manager = updater.inner().clone();
+    Ok(manager
+        .check_for_updates(&app, &proxy_mode, custom_proxy.as_deref(), skipped.as_deref())
+        .await)
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: AppHandle,
+    state: State<'_, AppStateHandle>,
+    updater: State<'_, UpdateManager>,
+) -> Result<UpdateStatusSnapshot, String> {
+    let (proxy_mode, custom_proxy, skipped) = {
+        let guard = state.inner.0.lock().unwrap();
+        (
+            guard.settings.update_proxy_mode.clone(),
+            guard.settings.update_custom_proxy.clone(),
+            guard.settings.skipped_update_version.clone(),
+        )
+    };
+    let manager = updater.inner().clone();
+    manager
+        .download_and_install(&app, &proxy_mode, custom_proxy.as_deref(), skipped.as_deref())
+        .await
 }
 
 #[tauri::command]
@@ -2145,6 +2631,9 @@ pub fn run() {
         let codex_detected = detect_provider_binary(PROVIDER_CODEX, &initial_settings).is_some();
         let claude_detected = detect_provider_binary(PROVIDER_CLAUDE, &initial_settings).is_some();
         let grok_detected = detect_provider_binary(PROVIDER_GROK, &initial_settings).is_some();
+        let kimi_detected = detect_provider_binary(PROVIDER_KIMI, &initial_settings).is_some();
+        let minimax_detected =
+            detect_provider_binary(PROVIDER_MINIMAX, &initial_settings).is_some();
         initial_settings.active_provider = choose_default_provider(
             false,
             &initial_settings.active_provider,
@@ -2152,6 +2641,8 @@ pub fn run() {
             codex_detected,
             claude_detected,
             grok_detected,
+            kimi_detected,
+            minimax_detected,
         )
         .to_string();
     }
@@ -2178,9 +2669,21 @@ pub fn run() {
     }
 
     let initial_pinned = initial_settings.pinned;
-    let initial_has_any_cache = initial_providers.values().any(|p| p.snapshot.is_some());
+    let initial_has_any_cache = initial_providers
+        .iter()
+        .filter(|(id, _)| !is_provider_hidden(&initial_settings, id))
+        .any(|(_, p)| p.snapshot.is_some());
     let initial_auto_bootstrap =
         !initial_has_any_cache && initial_settings.refresh_mode != REFRESH_MODE_MANUAL;
+    let initial_today_tokens = storage::load_cached_token_usage_for(None).map(|report| {
+        let today_ymd = report
+            .today
+            .daily
+            .last()
+            .map(|d| d.date.clone())
+            .unwrap_or_else(local_today_ymd);
+        (today_ymd, report.today.totals.total_tokens)
+    });
 
     let shared = AppStateHandle::new(SharedState {
         providers: initial_providers,
@@ -2199,10 +2702,20 @@ pub fn run() {
         alert_tracker: AlertTracker::default(),
         toast_seq: 0,
         pending_toast_alert: None,
+        today_tokens: initial_today_tokens,
+        tray_token_epoch: 0,
     });
 
+    let token_index = TokenIndexManager::new_default();
+    let token_index_setup = token_index.clone();
+    let update_manager = UpdateManager::default();
+    let update_manager_setup = update_manager.clone();
+
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(shared.clone())
+        .manage(token_index)
+        .manage(update_manager)
         .setup(move |app| {
             // Hide Dock icon on macOS so it behaves like a pure menu bar utility
             #[cfg(target_os = "macos")]
@@ -2307,9 +2820,11 @@ pub fn run() {
                             .settings
                             .active_provider
                             .clone();
+                        wake_tray_token_watcher(&state_for_menu);
                         trigger_refresh_provider(app.clone(), state_for_menu.clone(), &active, true);
                     }
                     "refresh_all" => {
+                        wake_tray_token_watcher(&state_for_menu);
                         trigger_refresh_all_detected(app.clone(), state_for_menu.clone(), true);
                     }
                     "quit" => app.exit(0),
@@ -2345,6 +2860,37 @@ pub fn run() {
                 let _ = trigger_refresh_all_detected(app.handle().clone(), shared.clone(), false);
             }
             start_low_freq_scheduler(app.handle().clone(), shared.clone());
+            start_tray_token_watcher(app.handle().clone(), shared.clone(), token_index_setup.clone());
+
+            // Gentle background update check: wait 20s after launch, then every 12 hours when enabled.
+            let auto_update_app = app.handle().clone();
+            let auto_update_state = shared.clone();
+            let auto_update_mgr = update_manager_setup.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                loop {
+                    let (enabled, proxy_mode, custom_proxy, skipped) = {
+                        let guard = auto_update_state.inner.0.lock().unwrap();
+                        (
+                            guard.settings.auto_check_updates,
+                            guard.settings.update_proxy_mode.clone(),
+                            guard.settings.update_custom_proxy.clone(),
+                            guard.settings.skipped_update_version.clone(),
+                        )
+                    };
+                    if enabled {
+                        let _ = auto_update_mgr
+                            .check_for_updates(
+                                &auto_update_app,
+                                &proxy_mode,
+                                custom_proxy.as_deref(),
+                                skipped.as_deref(),
+                            )
+                            .await;
+                    }
+                    tokio::time::sleep(Duration::from_secs(12 * 3600)).await;
+                }
+            });
 
             Ok(())
         })
@@ -2367,6 +2913,10 @@ pub fn run() {
             dismiss_alert_toast,
             open_main_from_toast,
             open_github_repo,
+            open_release_page,
+            get_update_status,
+            check_for_updates,
+            download_and_install_update,
             show_main_window,
             hide_window,
             quit_app
@@ -2449,33 +2999,45 @@ mod tests {
     #[test]
     fn smart_startup_provider_selection() {
         assert_eq!(
-            choose_default_provider(false, "antigravity", true, true, true, true),
+            choose_default_provider(false, "antigravity", true, true, true, true, true, true),
             PROVIDER_ANTIGRAVITY
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, true, true, true),
+            choose_default_provider(false, "antigravity", false, true, true, true, true, true),
             PROVIDER_CODEX
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, true, true),
+            choose_default_provider(false, "antigravity", false, false, true, true, true, true),
             PROVIDER_CLAUDE
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, false, true),
+            choose_default_provider(false, "antigravity", false, false, false, true, true, true),
             PROVIDER_GROK
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, false, false),
+            choose_default_provider(false, "antigravity", false, false, false, false, true, true),
+            PROVIDER_KIMI
+        );
+        assert_eq!(
+            choose_default_provider(false, "antigravity", false, false, false, false, false, true),
+            PROVIDER_MINIMAX
+        );
+        assert_eq!(
+            choose_default_provider(false, "antigravity", false, false, false, false, false, false),
             PROVIDER_ANTIGRAVITY
         );
         // Existing settings always respected even if CLI isn't detected
         assert_eq!(
-            choose_default_provider(true, "claude", true, true, false, false),
+            choose_default_provider(true, "claude", true, true, false, false, false, false),
             PROVIDER_CLAUDE
         );
         assert_eq!(
-            choose_default_provider(true, "grok", true, true, true, false),
-            PROVIDER_GROK
+            choose_default_provider(true, "kimi", true, true, true, true, false, false),
+            PROVIDER_KIMI
+        );
+        assert_eq!(
+            choose_default_provider(true, "minimax", true, true, true, true, true, false),
+            PROVIDER_MINIMAX
         );
     }
 
@@ -2491,19 +3053,21 @@ mod tests {
         let t0 = DateTime::parse_from_rfc3339("2026-12-01T10:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        let anchor0 = resolve_scheduler_anchor(&mut last_auto_sweep_utc, &providers, t0);
+        let no_hidden: Vec<String> = Vec::new();
+        let anchor0 = resolve_scheduler_anchor(&mut last_auto_sweep_utc, &providers, &no_hidden, t0);
         assert_eq!(anchor0, t0);
         assert_eq!(last_auto_sweep_utc, Some(t0));
 
         // Simulate 60s wakeup slice: anchor MUST remain at t0 so elapsed time advances.
         let t1 = t0 + chrono::Duration::seconds(60);
-        let anchor1 = resolve_scheduler_anchor(&mut last_auto_sweep_utc, &providers, t1);
+        let anchor1 = resolve_scheduler_anchor(&mut last_auto_sweep_utc, &providers, &no_hidden, t1);
         assert_eq!(anchor1, t0);
         assert_eq!((t1 - anchor1).num_seconds(), 60);
 
         // Simulate reaching 15-minute target (900s).
         let t_due = t0 + chrono::Duration::seconds(900);
-        let anchor_due = resolve_scheduler_anchor(&mut last_auto_sweep_utc, &providers, t_due);
+        let anchor_due =
+            resolve_scheduler_anchor(&mut last_auto_sweep_utc, &providers, &no_hidden, t_due);
         assert_eq!(anchor_due, t0);
         assert_eq!((t_due - anchor_due).num_seconds(), 900);
 
@@ -2511,7 +3075,7 @@ mod tests {
         let t_manual = t0 + chrono::Duration::seconds(300);
         providers.get_mut(PROVIDER_ANTIGRAVITY).unwrap().last_attempt_utc = Some(t_manual);
         let anchor_after_manual =
-            resolve_scheduler_anchor(&mut last_auto_sweep_utc, &providers, t_due);
+            resolve_scheduler_anchor(&mut last_auto_sweep_utc, &providers, &no_hidden, t_due);
         assert_eq!(anchor_after_manual, t_manual);
 
         // With multiple providers, manually refreshing only Claude MUST NOT starve Antigravity.
@@ -2523,8 +3087,24 @@ mod tests {
                 ..ProviderRuntimeState::default()
             },
         );
-        let anchor_multi = resolve_scheduler_anchor(&mut last_auto_sweep_utc, &providers, t_due);
+        let anchor_multi =
+            resolve_scheduler_anchor(&mut last_auto_sweep_utc, &providers, &no_hidden, t_due);
         assert_eq!(anchor_multi, t_manual);
+
+        // Hiding a provider with a stale cached timestamp must NOT drag the scheduler anchor backward.
+        let t_stale = t0 - chrono::Duration::days(3);
+        providers.insert(
+            PROVIDER_GROK.to_string(),
+            ProviderRuntimeState {
+                last_live_fetch_utc: Some(t_stale),
+                ..ProviderRuntimeState::default()
+            },
+        );
+        let mut fresh_sweep: Option<DateTime<Utc>> = None;
+        let hide_grok = vec![PROVIDER_GROK.to_string()];
+        let anchor_ignoring_hidden =
+            resolve_scheduler_anchor(&mut fresh_sweep, &providers, &hide_grok, t_due);
+        assert_eq!(anchor_ignoring_hidden, t_manual);
     }
 
     #[test]
@@ -2613,5 +3193,93 @@ mod tests {
             "evilvibebar-all_6m"
         );
         assert_eq!(sanitize_share_filename("   ///   "), "vibebar-usage");
+    }
+
+    #[test]
+    fn compact_token_formatter_matches_dashboard_rules() {
+        // Chinese formatting (matches ui/app.js::formatTokens)
+        assert_eq!(format_compact_tokens(0, true), "0");
+        assert_eq!(format_compact_tokens(999, true), "999");
+        assert_eq!(format_compact_tokens(12_340, true), "1.2万");
+        assert_eq!(format_compact_tokens(120_000, true), "12万");
+        assert_eq!(format_compact_tokens(1_234_567, true), "123万");
+        assert_eq!(format_compact_tokens(125_000_000, true), "1.25亿");
+        assert_eq!(format_compact_tokens(1_500_000_000, true), "15.0亿");
+        assert_eq!(format_compact_tokens(10_000_000_000, true), "100亿");
+
+        // English formatting (matches ui/app.js::formatTokens)
+        assert_eq!(format_compact_tokens(0, false), "0");
+        assert_eq!(format_compact_tokens(850, false), "850");
+        assert_eq!(format_compact_tokens(12_340, false), "12.3K");
+        assert_eq!(format_compact_tokens(100_000, false), "100K");
+        assert_eq!(format_compact_tokens(1_234_567, false), "1.23M");
+        assert_eq!(format_compact_tokens(125_000_000, false), "125.0M");
+        assert_eq!(format_compact_tokens(1_500_000_000, false), "1.50B");
+    }
+
+    #[test]
+    fn tray_title_composition_covers_all_modes_and_edge_cases() {
+        // Off
+        assert_eq!(
+            compose_tray_title(false, false, false, Some(" 93%"), Some(1_234_567), true),
+            ""
+        );
+        // Quota only
+        assert_eq!(
+            compose_tray_title(true, false, false, Some(" 93%"), Some(1_234_567), true),
+            " 93%"
+        );
+        // Tokens only (even when quota is refreshing or absent!)
+        assert_eq!(
+            compose_tray_title(false, true, true, None, Some(1_234_567), true),
+            " 123万"
+        );
+        assert_eq!(
+            compose_tray_title(false, true, false, Some(" 93%"), Some(1_234_567), false),
+            " 1.23M"
+        );
+        // Both quota + tokens
+        assert_eq!(
+            compose_tray_title(true, true, false, Some(" 93%"), Some(1_234_567), true),
+            " 93% · 123万"
+        );
+        assert_eq!(
+            compose_tray_title(true, true, false, Some(" 93%"), Some(1_234_567), false),
+            " 93% · 1.23M"
+        );
+        // Both enabled, quota refreshing keeps today's token total visible
+        assert_eq!(
+            compose_tray_title(true, true, true, Some(" 93%"), Some(1_234_567), true),
+            " … · 123万"
+        );
+        // Both enabled, API Key / Team / unchecked (no quota) still displays tokens cleanly
+        assert_eq!(
+            compose_tray_title(true, true, false, None, Some(1_234_567), true),
+            " 123万"
+        );
+        // Today = 0 is explicitly shown once scanned
+        assert_eq!(
+            compose_tray_title(true, true, false, Some(" 93%"), Some(0), true),
+            " 93% · 0"
+        );
+        // Before initial token scan finishes, quota alone is shown cleanly without placeholder flicker
+        assert_eq!(
+            compose_tray_title(true, true, false, Some(" 93%"), None, true),
+            " 93%"
+        );
+    }
+
+    #[test]
+    fn tooltip_appends_today_tokens_cleanly() {
+        let base = "VibeBar · Gemini 7d:93% 5h:100%".to_string();
+        assert_eq!(
+            append_today_tokens_to_tooltip(base.clone(), Some(1_234_567), true),
+            "VibeBar · 今日 123万 | Gemini 7d:93% 5h:100%"
+        );
+        assert_eq!(
+            append_today_tokens_to_tooltip(base.clone(), Some(1_234_567), false),
+            "VibeBar · Today 1.23M | Gemini 7d:93% 5h:100%"
+        );
+        assert_eq!(append_today_tokens_to_tooltip(base.clone(), None, true), base);
     }
 }

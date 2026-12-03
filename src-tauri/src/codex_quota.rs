@@ -1419,7 +1419,7 @@ fn is_codex_rollout_file(path: &Path) -> bool {
     lower.ends_with(".jsonl") || lower.ends_with(".jsonl.zst")
 }
 
-fn is_zstd_rollout_file(path: &Path) -> bool {
+pub(crate) fn is_zstd_rollout_file(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.to_ascii_lowercase().ends_with(".jsonl.zst"))
@@ -1427,7 +1427,7 @@ fn is_zstd_rollout_file(path: &Path) -> bool {
 
 /// Logical rollout filename with any `.zst` compression suffix stripped, used to deduplicate
 /// sibling `.jsonl`/`.jsonl.zst` files and archived copies of the same rollout.
-fn logical_rollout_name(path: &Path) -> String {
+pub(crate) fn logical_rollout_name(path: &Path) -> String {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -1467,11 +1467,17 @@ fn collect_rollout_files(
     }
 }
 
-fn scan_codex_dir(
+pub(crate) fn default_codex_dir() -> Option<PathBuf> {
+    env::var_os("CODEX_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".codex")))
+}
+
+pub(crate) fn collect_codex_rollout_candidates(
     codex_dir: &Path,
-    cutoff_date: NaiveDate,
     cutoff_mtime: SystemTime,
-) -> (u64, Vec<ProviderTokenRecord>) {
+) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = Vec::new();
 
     let sessions_dir = codex_dir.join("sessions");
@@ -1484,8 +1490,7 @@ fn scan_codex_dir(
         collect_rollout_files(&archived_dir, 4, cutoff_mtime, &mut files);
     }
 
-    // Prefer uncompressed `.jsonl` over `.jsonl.zst`, and deterministic lexicographical order
-    // (which also keeps `sessions/` before `archived_sessions/` when a rollout exists in both).
+    // Prefer uncompressed `.jsonl` over `.jsonl.zst`, and deterministic lexicographical order.
     files.sort_by(|a, b| {
         let a_zst = is_zstd_rollout_file(a);
         let b_zst = is_zstd_rollout_file(b);
@@ -1502,31 +1507,39 @@ fn scan_codex_dir(
         let logical = logical_rollout_name(p);
         logical.is_empty() || seen_logical_names.insert(logical)
     });
+    files
+}
 
-    fn parse_codex_rollout_file(
-        path: &Path,
-        cutoff_date: NaiveDate,
-    ) -> Vec<(Option<String>, ProviderTokenRecord)> {
-        let Ok(file) = File::open(path) else {
-            return Vec::new();
-        };
-        if is_zstd_rollout_file(path) {
-            match zstd::stream::read::Decoder::new(file) {
-                Ok(decoder) => parse_session_reader_tagged(
-                    BufReader::with_capacity(64 * 1024, decoder),
-                    cutoff_date,
-                ),
-                Err(_) => Vec::new(),
+pub(crate) fn parse_codex_rollout_file(
+    path: &Path,
+    cutoff_date: NaiveDate,
+) -> Vec<(Option<String>, ProviderTokenRecord)> {
+    let Ok(file) = File::open(path) else {
+        return Vec::new();
+    };
+    if is_zstd_rollout_file(path) {
+        match zstd::stream::read::Decoder::new(file) {
+            Ok(decoder) => {
+                parse_session_reader_tagged(BufReader::with_capacity(64 * 1024, decoder), cutoff_date)
             }
-        } else {
-            parse_session_reader_tagged(BufReader::with_capacity(64 * 1024, file), cutoff_date)
+            Err(_) => Vec::new(),
         }
+    } else {
+        parse_session_reader_tagged(BufReader::with_capacity(64 * 1024, file), cutoff_date)
     }
+}
+
+fn scan_codex_dir(
+    codex_dir: &Path,
+    cutoff_date: NaiveDate,
+    cutoff_mtime: SystemTime,
+) -> (u64, Vec<ProviderTokenRecord>) {
+    let files = collect_codex_rollout_candidates(codex_dir, cutoff_mtime);
 
     let worker_count = thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
-        .clamp(1, 6)
+        .clamp(1, 4)
         .min(files.len().max(1));
 
     let per_file_results: Vec<Vec<(Option<String>, ProviderTokenRecord)>> = if worker_count <= 1
@@ -1590,11 +1603,7 @@ pub fn scan_local_usage(
     cutoff_date: NaiveDate,
     cutoff_mtime: SystemTime,
 ) -> (u64, Vec<ProviderTokenRecord>) {
-    let codex_dir = env::var_os("CODEX_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".codex")));
-    let Some(base) = codex_dir else {
+    let Some(base) = default_codex_dir() else {
         return (0, Vec::new());
     };
     scan_codex_dir(&base, cutoff_date, cutoff_mtime)

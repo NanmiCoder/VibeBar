@@ -17,6 +17,8 @@
     codex: "Codex",
     claude: "Claude Code",
     grok: "Grok",
+    kimi: "Kimi Code",
+    minimax: "MiniMax",
   };
 
   const TEXT = {

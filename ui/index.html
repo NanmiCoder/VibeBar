@@ -23,11 +23,15 @@
 
         <div class="sidebar-section-head">
           <span class="sidebar-section-label" id="sidebar-providers-label"></span>
+          <button type="button" class="sidebar-manage-btn hidden" id="btn-manage-providers"></button>
         </div>
 
         <div class="sidebar-providers" id="provider-pills" role="tablist" aria-label="CLI Providers">
           <div class="sidebar-active-thumb" id="sidebar-active-thumb" aria-hidden="true"></div>
           <button type="button" class="provider-nav-item active" id="prov-antigravity" data-provider="antigravity" role="tab" aria-selected="true">
+            <span class="prov-hide-btn" data-hide-provider="antigravity" role="button" tabindex="-1" aria-label="Hide Antigravity">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
             <div class="prov-nav-top">
               <span class="prov-logo-well">
                 <img class="prov-logo" src="./icons/antigravity-color.svg" width="17" height="17" alt="" />
@@ -45,6 +49,9 @@
           </button>
 
           <button type="button" class="provider-nav-item" id="prov-codex" data-provider="codex" role="tab" aria-selected="false">
+            <span class="prov-hide-btn" data-hide-provider="codex" role="button" tabindex="-1" aria-label="Hide Codex">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
             <div class="prov-nav-top">
               <span class="prov-logo-well">
                 <img class="prov-logo" src="./icons/codex-color.svg" width="17" height="17" alt="" />
@@ -62,6 +69,9 @@
           </button>
 
           <button type="button" class="provider-nav-item" id="prov-claude" data-provider="claude" role="tab" aria-selected="false">
+            <span class="prov-hide-btn" data-hide-provider="claude" role="button" tabindex="-1" aria-label="Hide Claude Code">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
             <div class="prov-nav-top">
               <span class="prov-logo-well">
                 <img class="prov-logo" src="./icons/claude-color.svg" width="17" height="17" alt="" />
@@ -79,6 +89,9 @@
           </button>
 
           <button type="button" class="provider-nav-item" id="prov-grok" data-provider="grok" role="tab" aria-selected="false">
+            <span class="prov-hide-btn" data-hide-provider="grok" role="button" tabindex="-1" aria-label="Hide Grok">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
             <div class="prov-nav-top">
               <span class="prov-logo-well">
                 <img class="prov-logo" src="./icons/grok-color.svg" width="17" height="17" alt="" />
@@ -92,6 +105,46 @@
             </div>
             <div class="prov-mini-track" aria-hidden="true">
               <div class="prov-mini-fill" id="prov-bar-grok" style="width:0%"></div>
+            </div>
+          </button>
+
+          <button type="button" class="provider-nav-item" id="prov-kimi" data-provider="kimi" role="tab" aria-selected="false">
+            <span class="prov-hide-btn" data-hide-provider="kimi" role="button" tabindex="-1" aria-label="Hide Kimi Code">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
+            <div class="prov-nav-top">
+              <span class="prov-logo-well">
+                <img class="prov-logo" src="./icons/kimi-color.svg" width="17" height="17" alt="" />
+                <span class="prov-dot" id="prov-dot-kimi"></span>
+              </span>
+              <div class="prov-nav-meta">
+                <span class="prov-name">Kimi Code</span>
+                <span class="prov-sub" id="prov-sub-kimi">--</span>
+              </div>
+              <span class="prov-pct hidden" id="prov-pct-kimi"></span>
+            </div>
+            <div class="prov-mini-track" aria-hidden="true">
+              <div class="prov-mini-fill" id="prov-bar-kimi" style="width:0%"></div>
+            </div>
+          </button>
+
+          <button type="button" class="provider-nav-item" id="prov-minimax" data-provider="minimax" role="tab" aria-selected="false">
+            <span class="prov-hide-btn" data-hide-provider="minimax" role="button" tabindex="-1" aria-label="Hide MiniMax">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
+            <div class="prov-nav-top">
+              <span class="prov-logo-well">
+                <img class="prov-logo" src="./icons/minimax-color.svg" width="17" height="17" alt="" />
+                <span class="prov-dot" id="prov-dot-minimax"></span>
+              </span>
+              <div class="prov-nav-meta">
+                <span class="prov-name">MiniMax</span>
+                <span class="prov-sub" id="prov-sub-minimax">--</span>
+              </div>
+              <span class="prov-pct hidden" id="prov-pct-minimax"></span>
+            </div>
+            <div class="prov-mini-track" aria-hidden="true">
+              <div class="prov-mini-fill" id="prov-bar-minimax" style="width:0%"></div>
             </div>
           </button>
         </div>
@@ -110,6 +163,7 @@
               <path d="M8 1.9v1.3M8 12.8v1.3M1.9 8h1.3M12.8 8h1.3M3.7 3.7l.95.95M11.35 11.35l.95.95M12.3 3.7l-.95.95M4.65 11.35l-.95.95" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
             </svg>
             <span id="nav-settings-label"></span>
+            <span class="settings-update-dot hidden" id="settings-update-dot" aria-hidden="true"></span>
           </button>
         </div>
       </aside>
@@ -218,21 +272,29 @@
               <button type="button" class="share-seg-btn active" data-share-scope="all" id="share-scope-all" role="radio" aria-checked="true">
                 <span id="share-scope-all-label"></span>
               </button>
-              <button type="button" class="share-seg-btn" data-share-scope="antigravity" title="Antigravity" role="radio" aria-checked="false">
+              <button type="button" class="share-seg-btn" data-share-scope="antigravity" title="Antigravity" aria-label="Antigravity" role="radio" aria-checked="false">
                 <img class="share-mini-icon" src="./icons/antigravity-color.svg" width="13" height="13" alt="" />
-                <span>Agy</span>
+                <span class="share-seg-label">Agy</span>
               </button>
-              <button type="button" class="share-seg-btn" data-share-scope="codex" title="Codex" role="radio" aria-checked="false">
+              <button type="button" class="share-seg-btn" data-share-scope="codex" title="Codex" aria-label="Codex" role="radio" aria-checked="false">
                 <img class="share-mini-icon share-mini-icon-codex" src="./icons/codex-color.svg" width="13" height="13" alt="" />
-                <span>Codex</span>
+                <span class="share-seg-label">Codex</span>
               </button>
-              <button type="button" class="share-seg-btn" data-share-scope="claude" title="Claude Code" role="radio" aria-checked="false">
+              <button type="button" class="share-seg-btn" data-share-scope="claude" title="Claude Code" aria-label="Claude Code" role="radio" aria-checked="false">
                 <img class="share-mini-icon" src="./icons/claude-color.svg" width="13" height="13" alt="" />
-                <span>Claude</span>
+                <span class="share-seg-label">Claude</span>
               </button>
-              <button type="button" class="share-seg-btn" data-share-scope="grok" title="Grok" role="radio" aria-checked="false">
+              <button type="button" class="share-seg-btn" data-share-scope="grok" title="Grok" aria-label="Grok" role="radio" aria-checked="false">
                 <img class="share-mini-icon share-mini-icon-grok" src="./icons/grok-color.svg" width="13" height="13" alt="" />
-                <span>Grok</span>
+                <span class="share-seg-label">Grok</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-share-scope="kimi" title="Kimi Code" aria-label="Kimi Code" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-kimi" src="./icons/kimi-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">Kimi</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-share-scope="minimax" title="MiniMax" aria-label="MiniMax" role="radio" aria-checked="false">
+                <img class="share-mini-icon" src="./icons/minimax-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">MiniMax</span>
               </button>
             </div>
 
@@ -243,11 +305,11 @@
             </div>
 
             <div class="share-theme-toggle" id="share-theme-toggle" role="radiogroup" aria-label="Card Theme">
-              <button type="button" class="share-theme-btn active" data-share-theme="obsidian" id="share-theme-obsidian" role="radio" aria-checked="true">
-                <span class="share-theme-dot dot-obsidian" aria-hidden="true"></span>
-              </button>
-              <button type="button" class="share-theme-btn" data-share-theme="alabaster" id="share-theme-alabaster" role="radio" aria-checked="false">
+              <button type="button" class="share-theme-btn active" data-share-theme="alabaster" id="share-theme-alabaster" role="radio" aria-checked="true">
                 <span class="share-theme-dot dot-alabaster" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="share-theme-btn" data-share-theme="obsidian" id="share-theme-obsidian" role="radio" aria-checked="false">
+                <span class="share-theme-dot dot-obsidian" aria-hidden="true"></span>
               </button>
             </div>
           </div>
@@ -272,8 +334,27 @@
           </div>
         </div>
 
-        <div class="share-stage" id="share-stage">
+        <div class="share-stage" id="share-stage" data-card-theme="alabaster">
+          <div class="share-swr-bar hidden" id="share-swr-bar" aria-hidden="true"></div>
+          <div class="share-swr-chip hidden" id="share-swr-chip" role="status">
+            <span class="scan-dot" aria-hidden="true"></span>
+            <span id="share-swr-label"></span>
+          </div>
           <canvas id="share-canvas" width="1920" height="1200" aria-label="Token Usage Share Card Preview"></canvas>
+          <div class="share-scan-overlay hidden" id="share-scan-overlay" role="status" aria-live="polite">
+            <div class="share-scan-pill">
+              <span class="share-scan-spinner" aria-hidden="true"></span>
+              <div class="share-scan-copy">
+                <div class="share-scan-top">
+                  <span class="share-scan-title" id="share-scan-title"></span>
+                  <span class="share-scan-count" id="share-scan-count">0/6</span>
+                </div>
+                <div class="share-scan-track" aria-hidden="true">
+                  <div class="share-scan-fill" id="share-scan-fill" style="width: 8%"></div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -326,8 +407,14 @@
             <div class="settings-divider"></div>
 
             <div class="card-head">
-              <h2 class="card-title" id="lbl-tray-provider"></h2>
-              <span class="chip-muted" id="badge-tray-provider"></span>
+              <h2 class="card-title" id="lbl-tray-display"></h2>
+              <span class="chip-muted" id="badge-tray-display"></span>
+            </div>
+            <div class="seg-group seg-tray-mode" id="tray-display-segmented" role="radiogroup">
+              <button type="button" class="seg-item" data-tray-mode="off" id="btn-tray-off"></button>
+              <button type="button" class="seg-item" data-tray-mode="quota" id="btn-tray-quota"></button>
+              <button type="button" class="seg-item" data-tray-mode="tokens" id="btn-tray-tokens"></button>
+              <button type="button" class="seg-item" data-tray-mode="both" id="btn-tray-both"></button>
             </div>
             <div class="seg-group seg-5" id="tray-provider-segmented" role="radiogroup">
               <button type="button" class="seg-item" data-tray-provider="active" id="btn-tp-active"></button>
@@ -335,7 +422,46 @@
               <button type="button" class="seg-item" data-tray-provider="codex">Codex</button>
               <button type="button" class="seg-item" data-tray-provider="claude">Claude</button>
               <button type="button" class="seg-item" data-tray-provider="grok">Grok</button>
+              <button type="button" class="seg-item" data-tray-provider="kimi">Kimi</button>
+              <button type="button" class="seg-item" data-tray-provider="minimax">MMX</button>
             </div>
+            <p class="settings-note" id="help-tray-display"></p>
+
+            <div class="settings-divider"></div>
+
+            <div class="card-head">
+              <div class="alert-head-left">
+                <h2 class="card-title" id="lbl-updates"></h2>
+                <span class="chip-muted" id="badge-update-version">v0.1.7</span>
+              </div>
+              <label class="mini-switch" for="opt-auto-updates" id="lbl-auto-updates-wrap">
+                <input type="checkbox" id="opt-auto-updates" />
+              </label>
+            </div>
+            <div class="update-action-row">
+              <span class="update-status-text" id="update-status-text"></span>
+              <div class="update-action-btns">
+                <button type="button" class="pill-btn-light pill-btn-sm" id="btn-check-update"></button>
+                <button type="button" class="pill-btn-dark pill-btn-sm hidden" id="btn-install-update"></button>
+                <button type="button" class="pill-btn-light pill-btn-sm hidden" id="btn-open-release"></button>
+              </div>
+            </div>
+            <div class="update-progress-wrap hidden" id="update-progress-wrap">
+              <div class="update-progress-track">
+                <div class="update-progress-fill" id="update-progress-fill" style="width:0%"></div>
+              </div>
+              <span class="update-progress-label" id="update-progress-label">0%</span>
+            </div>
+            <div class="seg-group seg-3" id="update-proxy-segmented" role="radiogroup">
+              <button type="button" class="seg-item" data-proxy-mode="system" id="btn-proxy-system"></button>
+              <button type="button" class="seg-item" data-proxy-mode="custom" id="btn-proxy-custom"></button>
+              <button type="button" class="seg-item" data-proxy-mode="direct" id="btn-proxy-direct"></button>
+            </div>
+            <div class="update-custom-proxy-row hidden" id="update-custom-proxy-row">
+              <input type="text" class="cli-path-input" id="opt-update-proxy" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:7897" />
+              <button type="button" class="pill-btn-dark pill-btn-sm" id="btn-save-proxy"></button>
+            </div>
+            <p class="settings-note" id="help-updates"></p>
 
             <div class="trust-callout" id="trust-callout">
               <span class="trust-icon" aria-hidden="true">
@@ -353,17 +479,42 @@
 
           <article class="bento-card settings-card">
             <div class="card-head">
+              <h2 class="card-title" id="lbl-visible-providers"></h2>
+              <button type="button" class="pill-btn-light pill-btn-sm" id="btn-hide-uninstalled"></button>
+            </div>
+            <div class="provider-vis-chips" id="provider-vis-chips" role="group">
+              <button type="button" class="prov-vis-chip active" data-vis-provider="antigravity" aria-pressed="true">
+                <img class="cli-mini-logo" src="./icons/antigravity-color.svg" width="12" height="12" alt="" />
+                <span>Agy</span>
+              </button>
+              <button type="button" class="prov-vis-chip active" data-vis-provider="codex" aria-pressed="true">
+                <img class="cli-mini-logo" src="./icons/codex-color.svg" width="12" height="12" alt="" />
+                <span>Codex</span>
+              </button>
+              <button type="button" class="prov-vis-chip active" data-vis-provider="claude" aria-pressed="true">
+                <img class="cli-mini-logo" src="./icons/claude-color.svg" width="12" height="12" alt="" />
+                <span>Claude</span>
+              </button>
+              <button type="button" class="prov-vis-chip active" data-vis-provider="grok" aria-pressed="true">
+                <img class="cli-mini-logo" src="./icons/grok-color.svg" width="12" height="12" alt="" />
+                <span>Grok</span>
+              </button>
+              <button type="button" class="prov-vis-chip active" data-vis-provider="kimi" aria-pressed="true">
+                <img class="cli-mini-logo" src="./icons/kimi-color.svg" width="12" height="12" alt="" />
+                <span>Kimi</span>
+              </button>
+              <button type="button" class="prov-vis-chip active" data-vis-provider="minimax" aria-pressed="true">
+                <img class="cli-mini-logo" src="./icons/minimax-color.svg" width="12" height="12" alt="" />
+                <span>MiniMax</span>
+              </button>
+            </div>
+
+            <div class="settings-divider"></div>
+
+            <div class="card-head">
               <h2 class="card-title" id="lbl-display-section"></h2>
               <span class="chip-muted">Zero-OAuth</span>
             </div>
-
-            <label class="switch-row">
-              <span class="switch-copy">
-                <span class="switch-title" id="lbl-tray-title"></span>
-                <span class="switch-sub" id="sub-tray-title"></span>
-              </span>
-              <input type="checkbox" id="opt-tray-title" />
-            </label>
 
             <label class="switch-row">
               <span class="switch-copy">
@@ -448,6 +599,30 @@
                   <span class="cli-path-detected" id="cli-status-grok"></span>
                 </div>
                 <input type="text" class="cli-path-input" id="opt-grok-path" spellcheck="false" autocomplete="off" />
+              </div>
+
+              <div class="cli-path-item">
+                <div class="cli-path-meta">
+                  <span class="cli-path-name">
+                    <img class="cli-mini-logo" src="./icons/kimi-color.svg" width="13" height="13" alt="" />
+                    <span class="prov-dot" id="cli-dot-kimi"></span>
+                    <span>kimi</span>
+                  </span>
+                  <span class="cli-path-detected" id="cli-status-kimi"></span>
+                </div>
+                <input type="text" class="cli-path-input" id="opt-kimi-path" spellcheck="false" autocomplete="off" />
+              </div>
+
+              <div class="cli-path-item">
+                <div class="cli-path-meta">
+                  <span class="cli-path-name">
+                    <img class="cli-mini-logo" src="./icons/minimax-color.svg" width="13" height="13" alt="" />
+                    <span class="prov-dot" id="cli-dot-minimax"></span>
+                    <span>mmx</span>
+                  </span>
+                  <span class="cli-path-detected" id="cli-status-minimax"></span>
+                </div>
+                <input type="text" class="cli-path-input" id="opt-minimax-path" spellcheck="false" autocomplete="off" />
               </div>
             </div>
 

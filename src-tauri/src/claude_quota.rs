@@ -1661,20 +1661,145 @@ fn collect_jsonl_files(dir: &Path, depth: usize, cutoff_mtime: SystemTime, out: 
     }
 }
 
-/// Scan a single JSONL file into the shared global deduplication map (`id_to_idx` / `deduped`).
-/// Returns `true` if this file contained at least one valid non-synthetic, non-zero usage entry.
-fn scan_jsonl_file_into(
+pub(crate) fn default_claude_projects_dir() -> Option<PathBuf> {
+    let config_dir = env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".claude")));
+    config_dir.map(|base| base.join("projects"))
+}
+
+pub(crate) fn collect_claude_jsonl_candidates(
+    projects_dir: &Path,
+    cutoff_mtime: SystemTime,
+) -> Vec<PathBuf> {
+    if !projects_dir.is_dir() {
+        return Vec::new();
+    }
+    let mut files = Vec::new();
+    collect_jsonl_files(projects_dir, 0, cutoff_mtime, &mut files);
+    files.sort();
+    files
+}
+
+pub(crate) fn claude_record_wins(
+    candidate: &ProviderTokenRecord,
+    existing: &ProviderTokenRecord,
+) -> bool {
+    let new_combined_out = candidate
+        .output_tokens
+        .saturating_add(candidate.reasoning_tokens);
+    let old_combined_out = existing
+        .output_tokens
+        .saturating_add(existing.reasoning_tokens);
+    new_combined_out > old_combined_out
+        || (new_combined_out == old_combined_out && candidate.total_tokens > existing.total_tokens)
+}
+
+fn parse_claude_assistant_line(
+    line: &str,
+    cutoff_date: NaiveDate,
+) -> Option<(Option<String>, ProviderTokenRecord)> {
+    // Fast substring pre-filter skips non-assistant lines without JSON parsing.
+    if !line.contains("\"assistant\"") || !line.contains("\"usage\"") {
+        return None;
+    }
+
+    // Typed deserialization skips large `message.content` payloads with zero allocations.
+    let entry = serde_json::from_str::<JsonlAssistantLine>(line).ok()?;
+    if entry.kind.as_deref() != Some("assistant") {
+        return None;
+    }
+    let message = entry.message?;
+    let usage = message.usage?;
+
+    let raw_msg_model = message.model.as_deref().map(str::trim).unwrap_or("");
+    if raw_msg_model.eq_ignore_ascii_case("<synthetic>") {
+        return None;
+    }
+    let raw_req_model = entry.requested_model.as_deref().map(str::trim).unwrap_or("");
+    if raw_msg_model.is_empty() && raw_req_model.eq_ignore_ascii_case("<synthetic>") {
+        return None;
+    }
+
+    let model = if !raw_msg_model.is_empty() {
+        raw_msg_model.to_string()
+    } else if !raw_req_model.is_empty() {
+        raw_req_model.to_string()
+    } else {
+        "claude".to_string()
+    };
+
+    let ts = entry.timestamp.as_deref()?;
+    let local_date = parse_rfc3339_local_date(ts)?;
+    if local_date < cutoff_date {
+        return None;
+    }
+
+    let raw_input = sane_tok(usage.input_tokens);
+    let cache_create = sane_tok(usage.cache_creation_input_tokens);
+    let cache_read = sane_tok(usage.cache_read_input_tokens);
+    let raw_output = sane_tok(usage.output_tokens);
+    let raw_reasoning = usage
+        .output_tokens_details
+        .as_ref()
+        .map(|d| sane_tok(d.thinking_tokens))
+        .unwrap_or(0);
+
+    let input_tokens = raw_input.saturating_add(cache_create);
+    let cached_input_tokens = cache_read;
+    // In Anthropic API usage, `output_tokens` already includes thinking tokens.
+    // Store visible output exclusive of `reasoning_tokens` so all providers satisfy
+    // `input_tokens + cached_input_tokens + output_tokens + reasoning_tokens == total_tokens`
+    // and UI breakdowns (`output + reasoning`) never double-count thinking tokens.
+    let reasoning_tokens = raw_reasoning.min(raw_output);
+    let output_tokens = raw_output.saturating_sub(reasoning_tokens);
+    let total_tokens = raw_input
+        .saturating_add(cache_create)
+        .saturating_add(cache_read)
+        .saturating_add(raw_output);
+    if total_tokens == 0 {
+        return None;
+    }
+
+    let msg_id = message
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    Some((
+        msg_id,
+        ProviderTokenRecord {
+            local_date,
+            model,
+            input_tokens,
+            cached_input_tokens,
+            output_tokens,
+            reasoning_tokens,
+            total_tokens,
+            turns: 1,
+        },
+    ))
+}
+
+/// Parse a single Claude JSONL file into compact per-file records for incremental indexing.
+/// Deduplicates streaming updates of the same `(message.id, local_date)` within the file
+/// using `claude_record_wins` and aggregates unkeyed (`None`) lines by `(local_date, model)`,
+/// preserving exact cross-file deduplication semantics for any `query_cutoff_date >= cutoff_date`.
+pub(crate) fn parse_claude_jsonl_file(
     path: &Path,
     cutoff_date: NaiveDate,
-    deduped: &mut Vec<ProviderTokenRecord>,
-    id_to_idx: &mut HashMap<String, usize>,
-) -> bool {
+) -> Vec<(Option<String>, ProviderTokenRecord)> {
     let Ok(file) = fs::File::open(path) else {
-        return false;
+        return Vec::new();
     };
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut raw_line = Vec::new();
-    let mut file_has_usage = false;
+    let mut out: Vec<(Option<String>, ProviderTokenRecord)> = Vec::new();
+    let mut keyed_idx: HashMap<(String, NaiveDate), usize> = HashMap::new();
+    let mut unkeyed_idx: HashMap<(NaiveDate, String), usize> = HashMap::new();
 
     loop {
         raw_line.clear();
@@ -1686,121 +1811,40 @@ fn scan_jsonl_file_into(
         let Ok(line) = std::str::from_utf8(&raw_line) else {
             continue;
         };
-
-        // Fast substring pre-filter skips non-assistant lines without JSON parsing.
-        if !line.contains("\"assistant\"") || !line.contains("\"usage\"") {
-            continue;
-        }
-
-        // Typed deserialization skips large `message.content` payloads with zero allocations.
-        let Ok(entry) = serde_json::from_str::<JsonlAssistantLine>(line) else {
+        let Some((msg_id, record)) = parse_claude_assistant_line(line, cutoff_date) else {
             continue;
         };
-        if entry.kind.as_deref() != Some("assistant") {
-            continue;
-        }
-        let Some(message) = entry.message else {
-            continue;
-        };
-        let Some(usage) = message.usage else {
-            continue;
-        };
-
-        let raw_msg_model = message.model.as_deref().map(str::trim).unwrap_or("");
-        if raw_msg_model.eq_ignore_ascii_case("<synthetic>") {
-            continue;
-        }
-        let raw_req_model = entry.requested_model.as_deref().map(str::trim).unwrap_or("");
-        if raw_msg_model.is_empty() && raw_req_model.eq_ignore_ascii_case("<synthetic>") {
-            continue;
-        }
-
-        let model = if !raw_msg_model.is_empty() {
-            raw_msg_model.to_string()
-        } else if !raw_req_model.is_empty() {
-            raw_req_model.to_string()
-        } else {
-            "claude".to_string()
-        };
-
-        let Some(ts) = entry.timestamp.as_deref() else {
-            continue;
-        };
-        let Some(local_date) = parse_rfc3339_local_date(ts) else {
-            continue;
-        };
-        if local_date < cutoff_date {
-            continue;
-        }
-
-        let raw_input = sane_tok(usage.input_tokens);
-        let cache_create = sane_tok(usage.cache_creation_input_tokens);
-        let cache_read = sane_tok(usage.cache_read_input_tokens);
-        let raw_output = sane_tok(usage.output_tokens);
-        let raw_reasoning = usage
-            .output_tokens_details
-            .as_ref()
-            .map(|d| sane_tok(d.thinking_tokens))
-            .unwrap_or(0);
-
-        let input_tokens = raw_input.saturating_add(cache_create);
-        let cached_input_tokens = cache_read;
-        // In Anthropic API usage, `output_tokens` already includes thinking tokens.
-        // Store visible output exclusive of `reasoning_tokens` so all providers satisfy
-        // `input_tokens + cached_input_tokens + output_tokens + reasoning_tokens == total_tokens`
-        // and UI breakdowns (`output + reasoning`) never double-count thinking tokens.
-        let reasoning_tokens = raw_reasoning.min(raw_output);
-        let output_tokens = raw_output.saturating_sub(reasoning_tokens);
-        let total_tokens = raw_input
-            .saturating_add(cache_create)
-            .saturating_add(cache_read)
-            .saturating_add(raw_output);
-        if total_tokens == 0 {
-            continue;
-        }
-
-        let record = ProviderTokenRecord {
-            local_date,
-            model,
-            input_tokens,
-            cached_input_tokens,
-            output_tokens,
-            reasoning_tokens,
-            total_tokens,
-            turns: 1,
-        };
-
-        let msg_id = message
-            .id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
 
         if let Some(id) = msg_id {
-            if let Some(&idx) = id_to_idx.get(id) {
-                let existing = &deduped[idx];
-                let new_combined_out = record.output_tokens.saturating_add(record.reasoning_tokens);
-                let old_combined_out = existing
-                    .output_tokens
-                    .saturating_add(existing.reasoning_tokens);
-                if new_combined_out > old_combined_out
-                    || (new_combined_out == old_combined_out
-                        && record.total_tokens > existing.total_tokens)
-                {
-                    deduped[idx] = record;
+            let key = (id.clone(), record.local_date);
+            if let Some(&idx) = keyed_idx.get(&key) {
+                if claude_record_wins(&record, &out[idx].1) {
+                    out[idx].1 = record;
                 }
             } else {
-                id_to_idx.insert(id.to_string(), deduped.len());
-                deduped.push(record);
-                file_has_usage = true;
+                keyed_idx.insert(key, out.len());
+                out.push((Some(id), record));
             }
         } else {
-            deduped.push(record);
-            file_has_usage = true;
+            let key = (record.local_date, record.model.clone());
+            if let Some(&idx) = unkeyed_idx.get(&key) {
+                let dst = &mut out[idx].1;
+                dst.input_tokens = dst.input_tokens.saturating_add(record.input_tokens);
+                dst.cached_input_tokens = dst
+                    .cached_input_tokens
+                    .saturating_add(record.cached_input_tokens);
+                dst.output_tokens = dst.output_tokens.saturating_add(record.output_tokens);
+                dst.reasoning_tokens = dst.reasoning_tokens.saturating_add(record.reasoning_tokens);
+                dst.total_tokens = dst.total_tokens.saturating_add(record.total_tokens);
+                dst.turns = dst.turns.saturating_add(record.turns);
+            } else {
+                unkeyed_idx.insert(key, out.len());
+                out.push((None, record));
+            }
         }
     }
 
-    file_has_usage
+    out
 }
 
 /// Scan `projects_dir` recursively (up to depth 8, covering `subagents/` and nested
@@ -1814,20 +1858,70 @@ fn scan_local_usage_in_dir(
     cutoff_date: NaiveDate,
     cutoff_mtime: SystemTime,
 ) -> (u64, Vec<ProviderTokenRecord>) {
-    if !projects_dir.is_dir() {
+    let files = collect_claude_jsonl_candidates(projects_dir, cutoff_mtime);
+    if files.is_empty() {
         return (0, Vec::new());
     }
 
-    let mut files = Vec::new();
-    collect_jsonl_files(projects_dir, 0, cutoff_mtime, &mut files);
-    files.sort();
+    let worker_count = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 4)
+        .min(files.len());
+
+    let per_file: Vec<Vec<(Option<String>, ProviderTokenRecord)>> =
+        if worker_count <= 1 || files.len() < 8 {
+            files
+                .iter()
+                .map(|p| parse_claude_jsonl_file(p, cutoff_date))
+                .collect()
+        } else {
+            let chunk_size = files.len().div_ceil(worker_count);
+            thread::scope(|s| {
+                let handles: Vec<_> = files
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        s.spawn(move || {
+                            chunk
+                                .iter()
+                                .map(|p| parse_claude_jsonl_file(p, cutoff_date))
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                let mut merged = Vec::with_capacity(files.len());
+                for h in handles {
+                    if let Ok(part) = h.join() {
+                        merged.extend(part);
+                    }
+                }
+                merged
+            })
+        };
 
     let mut sessions_with_usage: u64 = 0;
     let mut records: Vec<ProviderTokenRecord> = Vec::new();
     let mut id_to_idx: HashMap<String, usize> = HashMap::new();
 
-    for path in files {
-        if scan_jsonl_file_into(&path, cutoff_date, &mut records, &mut id_to_idx) {
+    for parsed in per_file {
+        let mut file_has_usage = false;
+        for (msg_id, record) in parsed {
+            if let Some(id) = msg_id {
+                if let Some(&idx) = id_to_idx.get(&id) {
+                    if claude_record_wins(&record, &records[idx]) {
+                        records[idx] = record;
+                    }
+                } else {
+                    id_to_idx.insert(id, records.len());
+                    records.push(record);
+                    file_has_usage = true;
+                }
+            } else {
+                records.push(record);
+                file_has_usage = true;
+            }
+        }
+        if file_has_usage {
             sessions_with_usage += 1;
         }
     }
@@ -1844,14 +1938,9 @@ pub fn scan_local_usage(
     cutoff_date: chrono::NaiveDate,
     cutoff_mtime: std::time::SystemTime,
 ) -> (u64, Vec<ProviderTokenRecord>) {
-    let config_dir = env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|home| home.join(".claude")));
-    let Some(base) = config_dir else {
+    let Some(projects_dir) = default_claude_projects_dir() else {
         return (0, Vec::new());
     };
-    let projects_dir = base.join("projects");
     scan_local_usage_in_dir(&projects_dir, cutoff_date, cutoff_mtime)
 }
 

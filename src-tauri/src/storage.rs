@@ -16,11 +16,15 @@ pub const PROVIDER_ANTIGRAVITY: &str = "antigravity";
 pub const PROVIDER_CODEX: &str = "codex";
 pub const PROVIDER_CLAUDE: &str = "claude";
 pub const PROVIDER_GROK: &str = "grok";
+pub const PROVIDER_KIMI: &str = "kimi";
+pub const PROVIDER_MINIMAX: &str = "minimax";
 pub const ALL_PROVIDERS: &[&str] = &[
     PROVIDER_ANTIGRAVITY,
     PROVIDER_CODEX,
     PROVIDER_CLAUDE,
     PROVIDER_GROK,
+    PROVIDER_KIMI,
+    PROVIDER_MINIMAX,
 ];
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -30,6 +34,8 @@ pub fn normalize_provider(raw: &str) -> &'static str {
         "codex" => PROVIDER_CODEX,
         "claude" => PROVIDER_CLAUDE,
         "grok" => PROVIDER_GROK,
+        "kimi" => PROVIDER_KIMI,
+        "minimax" | "mmx" => PROVIDER_MINIMAX,
         _ => PROVIDER_ANTIGRAVITY,
     }
 }
@@ -40,8 +46,43 @@ pub fn normalize_tray_provider(raw: &str) -> &'static str {
         "codex" => PROVIDER_CODEX,
         "claude" => PROVIDER_CLAUDE,
         "grok" => PROVIDER_GROK,
+        "kimi" => PROVIDER_KIMI,
+        "minimax" | "mmx" => PROVIDER_MINIMAX,
         _ => "active",
     }
+}
+
+pub fn normalize_update_proxy_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "custom" => "custom",
+        "direct" => "direct",
+        _ => "system",
+    }
+}
+
+pub fn sanitize_hidden_providers(raw: &[String], fallback_visible: &str) -> Vec<String> {
+    let mut hidden: Vec<String> = Vec::new();
+    for item in raw {
+        let trimmed = item.trim().to_ascii_lowercase();
+        if let Some(&canonical) = ALL_PROVIDERS.iter().find(|&&p| p == trimmed) {
+            if !hidden.iter().any(|h| h == canonical) {
+                hidden.push(canonical.to_string());
+            }
+        }
+    }
+    // Canonical order matching ALL_PROVIDERS for deterministic serialization.
+    hidden.sort_by_key(|id| {
+        ALL_PROVIDERS
+            .iter()
+            .position(|&p| p == id)
+            .unwrap_or(ALL_PROVIDERS.len())
+    });
+    // Guarantee at least one provider always remains visible.
+    if hidden.len() >= ALL_PROVIDERS.len() {
+        let keep = normalize_provider(fallback_visible);
+        hidden.retain(|id| id != keep);
+    }
+    hidden
 }
 
 fn sanitize_optional_path(path: Option<String>) -> Option<String> {
@@ -77,8 +118,14 @@ pub struct AppSettings {
     pub custom_claude_path: Option<String>,
     /// Optional explicit path to the official `grok` binary.
     pub custom_grok_path: Option<String>,
+    /// Optional explicit path to the official `kimi` binary.
+    pub custom_kimi_path: Option<String>,
+    /// Optional explicit path to the official `mmx` (MiniMax) binary.
+    pub custom_minimax_path: Option<String>,
     /// Show compact percentage next to the macOS menu bar icon.
     pub show_tray_title: bool,
+    /// Show today's total local token usage (all CLIs) next to the macOS menu bar icon.
+    pub show_tray_tokens: bool,
     /// Which provider's quota is shown in the menu bar: "active", "antigravity", "codex", "claude", or "grok".
     pub tray_provider: String,
     /// Keep popover window pinned above other windows.
@@ -89,6 +136,16 @@ pub struct AppSettings {
     pub low_quota_alert_enabled: bool,
     /// Remaining-percentage alert thresholds (descending, e.g. [10, 5]).
     pub alert_thresholds: Vec<u32>,
+    /// Provider IDs hidden from the sidebar, auto-refresh, and tray provider picker.
+    pub hidden_providers: Vec<String>,
+    /// Automatically check GitHub Releases for new VibeBar versions in the background.
+    pub auto_check_updates: bool,
+    /// Proxy strategy for online updates: "system" (default), "custom", or "direct".
+    pub update_proxy_mode: String,
+    /// Optional explicit proxy URL when `update_proxy_mode == "custom"`.
+    pub update_custom_proxy: Option<String>,
+    /// Version tag skipped by the user so background checks stay quiet for that release.
+    pub skipped_update_version: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -103,12 +160,20 @@ impl Default for AppSettings {
             custom_codex_path: None,
             custom_claude_path: None,
             custom_grok_path: None,
+            custom_kimi_path: None,
+            custom_minimax_path: None,
             show_tray_title: true,
+            show_tray_tokens: false,
             tray_provider: "active".to_string(),
             pinned: false,
             mask_account: false,
             low_quota_alert_enabled: true,
             alert_thresholds: DEFAULT_ALERT_THRESHOLDS.to_vec(),
+            hidden_providers: Vec::new(),
+            auto_check_updates: true,
+            update_proxy_mode: "system".to_string(),
+            update_custom_proxy: None,
+            skipped_update_version: None,
         }
     }
 }
@@ -126,12 +191,30 @@ impl AppSettings {
             self.refresh_interval_minutes = DEFAULT_FIXED_INTERVAL_MINUTES;
         }
         self.active_provider = normalize_provider(&self.active_provider).to_string();
+        self.hidden_providers =
+            sanitize_hidden_providers(&self.hidden_providers, &self.active_provider);
+        if self.hidden_providers.contains(&self.active_provider) {
+            if let Some(&first_visible) = ALL_PROVIDERS
+                .iter()
+                .find(|&&p| !self.hidden_providers.iter().any(|h| h == p))
+            {
+                self.active_provider = first_visible.to_string();
+            }
+        }
         self.tray_provider = normalize_tray_provider(&self.tray_provider).to_string();
+        if self.tray_provider != "active" && self.hidden_providers.contains(&self.tray_provider) {
+            self.tray_provider = "active".to_string();
+        }
         self.custom_agy_path = sanitize_optional_path(self.custom_agy_path);
         self.custom_codex_path = sanitize_optional_path(self.custom_codex_path);
         self.custom_claude_path = sanitize_optional_path(self.custom_claude_path);
         self.custom_grok_path = sanitize_optional_path(self.custom_grok_path);
+        self.custom_kimi_path = sanitize_optional_path(self.custom_kimi_path);
+        self.custom_minimax_path = sanitize_optional_path(self.custom_minimax_path);
         self.alert_thresholds = sanitize_thresholds(self.alert_thresholds);
+        self.update_proxy_mode = normalize_update_proxy_mode(&self.update_proxy_mode).to_string();
+        self.update_custom_proxy = sanitize_optional_path(self.update_custom_proxy);
+        self.skipped_update_version = sanitize_optional_path(self.skipped_update_version);
         self
     }
 }
@@ -166,7 +249,7 @@ pub fn parse_settings_json(raw: &str) -> Option<AppSettings> {
     Some(settings.sanitize())
 }
 
-fn app_data_dir() -> PathBuf {
+pub(crate) fn app_data_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("vibebar")
@@ -194,6 +277,8 @@ fn cache_filename_for(provider: &str) -> Option<&'static str> {
         PROVIDER_CODEX => Some("last-quota-codex.json"),
         PROVIDER_CLAUDE => Some("last-quota-claude.json"),
         PROVIDER_GROK => Some("last-quota-grok.json"),
+        PROVIDER_KIMI => Some("last-quota-kimi.json"),
+        PROVIDER_MINIMAX => Some("last-quota-minimax.json"),
         _ => None,
     }
 }
@@ -208,6 +293,8 @@ fn token_cache_filename_for(provider_filter: &str) -> &'static str {
         PROVIDER_CODEX => "last-tokens-codex.json",
         PROVIDER_CLAUDE => "last-tokens-claude.json",
         PROVIDER_GROK => "last-tokens-grok.json",
+        PROVIDER_KIMI => "last-tokens-kimi.json",
+        PROVIDER_MINIMAX => "last-tokens-minimax.json",
         _ => "last-tokens-all.json",
     }
 }
@@ -216,7 +303,7 @@ fn token_cache_path_for(provider_filter: &str) -> PathBuf {
     app_data_dir().join(token_cache_filename_for(provider_filter))
 }
 
-fn write_atomic_json(path: &Path, json: &str) -> Result<(), String> {
+pub(crate) fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
     }
@@ -225,10 +312,10 @@ fn write_atomic_json(path: &Path, json: &str) -> Result<(), String> {
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("data.json");
+        .unwrap_or("data.bin");
     let tmp = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
 
-    if let Err(e) = fs::write(&tmp, json) {
+    if let Err(e) = fs::write(&tmp, bytes) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("Failed to write temp file: {e}"));
     }
@@ -237,6 +324,10 @@ fn write_atomic_json(path: &Path, json: &str) -> Result<(), String> {
         return Err(format!("Failed to commit file: {e}"));
     }
     Ok(())
+}
+
+fn write_atomic_json(path: &Path, json: &str) -> Result<(), String> {
+    write_atomic_bytes(path, json.as_bytes())
 }
 
 pub fn settings_file_exists() -> bool {
@@ -269,6 +360,8 @@ pub fn load_cached_snapshot_for(provider: &str) -> Option<QuotaSnapshot> {
         PROVIDER_CODEX => PROVIDER_CODEX,
         PROVIDER_CLAUDE => PROVIDER_CLAUDE,
         PROVIDER_GROK => PROVIDER_GROK,
+        PROVIDER_KIMI => PROVIDER_KIMI,
+        PROVIDER_MINIMAX => PROVIDER_MINIMAX,
         _ => return None,
     };
     let file_name = cache_filename_for(normalized)?;
@@ -340,18 +433,45 @@ pub fn save_cached_token_usage_for(provider_filter: &str, report: &LocalTokenUsa
     }
 }
 
+pub const MIN_DISPLAYABLE_HEATMAP_SCHEMA_VERSION: u32 = 3;
+pub const HEATMAP_CACHE_FRESH_TTL_SECS: i64 = 180;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedHeatmapUsage {
+    pub report: HeatmapUsageReport,
+    pub stale: bool,
+}
+
+pub fn parse_cached_heatmap_usage(
+    raw: &str,
+    now_utc: chrono::DateTime<chrono::Utc>,
+    today_str: &str,
+) -> Option<CachedHeatmapUsage> {
+    let report = serde_json::from_str::<HeatmapUsageReport>(raw).ok()?;
+    if report.schema_version < MIN_DISPLAYABLE_HEATMAP_SCHEMA_VERSION || report.daily.is_empty() {
+        return None;
+    }
+    let age_stale = chrono::DateTime::parse_from_rfc3339(&report.scanned_at)
+        .ok()
+        .map(|dt| {
+            let secs = (now_utc - dt.with_timezone(&chrono::Utc)).num_seconds();
+            secs >= HEATMAP_CACHE_FRESH_TTL_SECS
+        })
+        .unwrap_or(true);
+    let stale = report.today != today_str
+        || report.schema_version < crate::token_usage::HEATMAP_SCHEMA_VERSION
+        || age_stale;
+    Some(CachedHeatmapUsage { report, stale })
+}
+
 fn heatmap_cache_path() -> PathBuf {
     app_data_dir().join("last-heatmap-usage.json")
 }
 
-pub fn load_cached_heatmap_usage() -> Option<HeatmapUsageReport> {
+pub fn load_cached_heatmap_usage() -> Option<CachedHeatmapUsage> {
     let raw = fs::read_to_string(heatmap_cache_path()).ok()?;
-    let report = serde_json::from_str::<HeatmapUsageReport>(&raw).ok()?;
     let today_str = chrono::Local::now().date_naive().format("%Y-%m-%d").to_string();
-    if report.today != today_str || report.schema_version < crate::token_usage::HEATMAP_SCHEMA_VERSION {
-        return None;
-    }
-    Some(report)
+    parse_cached_heatmap_usage(&raw, chrono::Utc::now(), &today_str)
 }
 
 pub fn save_cached_heatmap_usage(report: &HeatmapUsageReport) {
@@ -385,6 +505,7 @@ mod tests {
         assert_eq!(clean.custom_codex_path, None);
         assert_eq!(clean.custom_claude_path, None);
         assert!(!clean.show_tray_title);
+        assert!(!clean.show_tray_tokens);
         assert!(clean.pinned);
         assert!(clean.mask_account);
         assert!(clean.low_quota_alert_enabled);
@@ -455,6 +576,8 @@ mod tests {
         assert_eq!(s.refresh_interval_minutes, 30);
         assert_eq!(s.active_provider, PROVIDER_ANTIGRAVITY);
         assert_eq!(s.tray_provider, "active");
+        assert!(s.show_tray_title);
+        assert!(!s.show_tray_tokens);
         assert!(s.low_quota_alert_enabled);
         assert_eq!(s.alert_thresholds, vec![10, 5]);
     }
@@ -504,5 +627,55 @@ mod tests {
         assert_eq!(bad.refresh_interval_minutes, 30);
         assert_eq!(bad.custom_agy_path, None);
         assert_eq!(bad.alert_thresholds, vec![10, 5]);
+    }
+
+    #[test]
+    fn sanitizes_hidden_providers_and_keeps_active_visible() {
+        // Hiding active provider and tray provider cleanly falls back to first visible
+        let s = AppSettings {
+            active_provider: "claude".to_string(),
+            tray_provider: "grok".to_string(),
+            hidden_providers: vec![
+                "GROK".to_string(),
+                "claude".to_string(),
+                "unknown".to_string(),
+                "claude".to_string(),
+            ],
+            ..AppSettings::default()
+        }
+        .sanitize();
+        assert_eq!(s.hidden_providers, vec!["claude", "grok"]);
+        assert_eq!(s.active_provider, "antigravity");
+        assert_eq!(s.tray_provider, "active");
+
+        // Attempting to hide all 6 providers keeps active_provider visible
+        let all_hidden = AppSettings {
+            active_provider: "codex".to_string(),
+            hidden_providers: vec![
+                "antigravity".to_string(),
+                "codex".to_string(),
+                "claude".to_string(),
+                "grok".to_string(),
+                "kimi".to_string(),
+                "minimax".to_string(),
+            ],
+            ..AppSettings::default()
+        }
+        .sanitize();
+        assert_eq!(
+            all_hidden.hidden_providers,
+            vec!["antigravity", "claude", "grok", "kimi", "minimax"]
+        );
+        assert_eq!(all_hidden.active_provider, "codex");
+
+        // Update proxy mode sanitization
+        let p = AppSettings {
+            update_proxy_mode: "BOGUS".to_string(),
+            update_custom_proxy: Some("   ".to_string()),
+            ..AppSettings::default()
+        }
+        .sanitize();
+        assert_eq!(p.update_proxy_mode, "system");
+        assert_eq!(p.update_custom_proxy, None);
     }
 }

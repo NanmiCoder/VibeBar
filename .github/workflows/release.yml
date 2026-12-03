@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag name (e.g. v0.1.6)"
+        description: "Release tag name (e.g. v0.1.7)"
         required: false
         default: ""
       notarize_macos:
@@ -26,9 +26,15 @@ jobs:
     outputs:
       macos_signed: ${{ steps.check.outputs.macos_signed }}
       macos_notarized: ${{ steps.check.outputs.macos_notarized }}
+      updater_signed: ${{ steps.check.outputs.updater_signed }}
 
     steps:
-      - name: Validate macOS signing secrets
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: src-tauri/tauri.conf.json
+          sparse-checkout-cone-mode: false
+
+      - name: Validate signing secrets
         id: check
         shell: bash
         env:
@@ -37,6 +43,8 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          VIBEBAR_UPDATER_PUBKEY: ${{ secrets.VIBEBAR_UPDATER_PUBKEY }}
           REQUEST_NOTARIZE: ${{ github.event_name != 'workflow_dispatch' || inputs.notarize_macos }}
         run: |
           set -euo pipefail
@@ -65,6 +73,21 @@ jobs:
             if [ "${#sign_missing[@]}" -eq 0 ] && [ "$REQUEST_NOTARIZE" = "true" ] && [ "${#notary_missing[@]}" -gt 0 ]; then
               printf '::warning::Missing Apple notarization secrets (%s); macOS bundles will be signed but NOT notarized.\n' "${notary_missing[*]}"
             fi
+          fi
+
+          CONF_PUBKEY="$(python3 -c "import json; print((json.load(open('src-tauri/tauri.conf.json')).get('plugins', {}).get('updater', {}).get('pubkey') or '').strip())")"
+          EFFECTIVE_PUBKEY="${VIBEBAR_UPDATER_PUBKEY:-$CONF_PUBKEY}"
+
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            if [ -z "$EFFECTIVE_PUBKEY" ]; then
+              echo "::error::TAURI_SIGNING_PRIVATE_KEY is set, but no updater public key was found in secrets.VIBEBAR_UPDATER_PUBKEY or src-tauri/tauri.conf.json."
+              exit 1
+            fi
+            echo "updater_signed=true" >> "$GITHUB_OUTPUT"
+            echo "Tauri in-app updater signing: ENABLED (public key verified)"
+          else
+            echo "updater_signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Missing TAURI_SIGNING_PRIVATE_KEY secret; skipping updater .sig & latest.json generation."
           fi
 
   build:
@@ -168,6 +191,7 @@ jobs:
         working-directory: src-tauri
         env:
           CI: "true"
+          VIBEBAR_UPDATER_PUBKEY: ${{ secrets.VIBEBAR_UPDATER_PUBKEY }}
         run: cargo tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
 
       - name: Sign & Notarize macOS App + Package DMG
@@ -265,6 +289,16 @@ jobs:
             echo "::endgroup::"
           fi
 
+          if [ "${{ needs.signing-preflight.outputs.updater_signed }}" = "true" ]; then
+            echo "::group::Package & Sign macOS Updater Archive (.app.tar.gz)"
+            UPDATER_TAR="release-assets/VibeBar_${VERSION}_${{ matrix.arch }}.app.tar.gz"
+            COPYFILE_DISABLE=1 tar -czf "$UPDATER_TAR" -C "$(dirname "$APP_PATH")" "$(basename "$APP_PATH")"
+            TAURI_SIGNING_PRIVATE_KEY="${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}" \
+            TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}" \
+              cargo tauri signer sign --app-version "$VERSION" "$UPDATER_TAR"
+            echo "::endgroup::"
+          fi
+
           ls -lh release-assets/
 
       - name: Clean up temporary macOS signing keychain
@@ -281,6 +315,10 @@ jobs:
       - name: Collect Windows release bundles
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          UPDATER_SIGNED: ${{ needs.signing-preflight.outputs.updater_signed }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           $base = "src-tauri/target/${{ matrix.target }}/release/bundle"
@@ -289,6 +327,14 @@ jobs:
           }
           if (Test-Path "$base/nsis") {
             Copy-Item "$base/nsis/*.exe" release-assets/ -ErrorAction SilentlyContinue
+          }
+          if ($env:UPDATER_SIGNED -eq "true") {
+            $version = (Get-Content src-tauri/tauri.conf.json | ConvertFrom-Json).version
+            Get-ChildItem release-assets/*-setup.exe, release-assets/*.msi -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host "Signing Windows updater bundle: $($_.Name) (v$version)"
+              cargo tauri signer sign --app-version $version $_.FullName
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
           }
           Get-ChildItem release-assets/
 
@@ -311,6 +357,68 @@ jobs:
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Generate Tauri updater latest.json
+        if: needs.signing-preflight.outputs.updater_signed == 'true'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import datetime, glob, json, os
+
+          tag = os.environ["RELEASE_TAG"].strip()
+          version = tag.lstrip("vV")
+          repo = os.environ["REPO"]
+          base_url = f"https://github.com/{repo}/releases/download/{tag}"
+
+          def find_signed(pattern):
+              matches = sorted(glob.glob(os.path.join("release-assets", pattern)))
+              for path in matches:
+                  sig_path = path + ".sig"
+                  if os.path.isfile(sig_path):
+                      sig = open(sig_path, "r", encoding="utf-8").read().strip()
+                      return {
+                          "signature": sig,
+                          "url": f"{base_url}/{os.path.basename(path)}",
+                      }
+              return None
+
+          platforms = {}
+          required_mapping = [
+              ("darwin-aarch64", "*_aarch64.app.tar.gz"),
+              ("darwin-x86_64", "*_x64.app.tar.gz"),
+              ("windows-x86_64-nsis", "*_x64-setup.exe"),
+              ("windows-x86_64-msi", "*_x64*.msi"),
+              ("windows-aarch64-nsis", "*_arm64-setup.exe"),
+          ]
+          missing = []
+          for key, pat in required_mapping:
+              entry = find_signed(pat)
+              if entry:
+                  platforms[key] = entry
+              else:
+                  missing.append(f"{key} ({pat})")
+
+          if missing:
+              raise SystemExit(f"Missing signed updater artifacts for targets: {', '.join(missing)}")
+
+          # ARM64 Windows only distributes NSIS, so alias the generic arch key safely as well.
+          platforms["windows-aarch64"] = platforms["windows-aarch64-nsis"]
+
+          manifest = {
+              "version": version,
+              "notes": f"VibeBar {tag}",
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": platforms,
+          }
+          out_path = os.path.join("release-assets", "latest.json")
+          with open(out_path, "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          print(json.dumps(manifest, indent=2))
+          PY
 
       - name: Generate SHA256SUMS.txt
         shell: bash

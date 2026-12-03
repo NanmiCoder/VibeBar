@@ -1,6 +1,6 @@
 [package]
 name = "vibebar"
-version = "0.1.6"
+version = "0.1.7"
 description = "Lightweight cross-platform tray monitor for Antigravity, Codex, Claude Code, and Grok quotas and offline local token usage"
 edition = "2021"
 license = "MIT"
@@ -13,8 +13,14 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-# Zero HTTP/OAuth dependencies by design: all network & auth stays inside each official CLI binary.
+# Zero OAuth dependencies by design: all AI quota auth & requests stay strictly inside each official CLI binary.
+# `tauri-plugin-updater` is used solely to check/download signed VibeBar releases from GitHub Releases.
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-updater = "2"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "socks", "system-proxy"] }
+semver = "1"
+tokio = { version = "1", features = ["time"] }
+url = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 portable-pty = "0.9"

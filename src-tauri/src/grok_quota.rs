@@ -842,7 +842,7 @@ pub fn fetch_grok_quota(
     })
 }
 
-fn grok_session_roots() -> Vec<PathBuf> {
+pub(crate) fn default_grok_session_roots() -> Vec<PathBuf> {
     let base = env::var("GROK_HOME")
         .ok()
         .map(|s| s.trim().to_string())
@@ -853,6 +853,27 @@ fn grok_session_roots() -> Vec<PathBuf> {
         return Vec::new();
     };
     vec![home.join("sessions"), home.join("archived_sessions")]
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GrokCandidateSession {
+    pub session_dir: PathBuf,
+    pub updates_path: PathBuf,
+    pub summary_path: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GrokParsedTurn {
+    pub local_date: NaiveDate,
+    pub prompt_id: Option<String>,
+    pub records: Vec<GrokUsageRecord>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct GrokParsedSession {
+    pub created_at: String,
+    pub is_subagent_child: bool,
+    pub turns: Vec<GrokParsedTurn>,
 }
 
 fn file_recently_modified(path: &Path, cutoff: SystemTime) -> bool {
@@ -995,14 +1016,12 @@ fn normalize_grok_usage_block(
     })
 }
 
-fn parse_updates_jsonl_reader<R: BufRead>(
+fn parse_updates_jsonl_turns<R: BufRead>(
     mut reader: R,
     meta: &GrokSessionMeta,
     cutoff_date: NaiveDate,
-    seen_prompt_ids: &mut HashSet<String>,
-    out: &mut Vec<GrokUsageRecord>,
-) -> bool {
-    let mut session_has_event = false;
+) -> Vec<GrokParsedTurn> {
+    let mut turns = Vec::new();
     let mut current_model = meta
         .default_model
         .as_deref()
@@ -1029,7 +1048,6 @@ fn parse_updates_jsonl_reader<R: BufRead>(
         line_idx += 1;
 
         if line_buf.len() > MAX_JSONL_LINE_BYTES {
-            // Drain remainder of oversized line safely without buffering into RAM.
             while !line_buf.ends_with(b"\n") {
                 line_buf.clear();
                 match (&mut reader).take(64 * 1024).read_until(b'\n', &mut line_buf) {
@@ -1040,8 +1058,6 @@ fn parse_updates_jsonl_reader<R: BufRead>(
             continue;
         }
 
-        // Skip inherited parent prefix lines in forked sessions so historical turns are never
-        // double-counted or re-dated to the fork timestamp.
         if this_line_idx < meta.inherited_prefix_len {
             continue;
         }
@@ -1085,19 +1101,15 @@ fn parse_updates_jsonl_reader<R: BufRead>(
             continue;
         }
 
-        // Deduplicate globally by `prompt_id` (not `{sessionId}:{prompt_id}`) so forked sessions
-        // that rewrite `sessionId` never double-count parent turns even if `inherited_prefix_len` is absent.
         let prompt_id = update
             .get("prompt_id")
             .or_else(|| update.get("promptId"))
             .and_then(Value::as_str)
-            .or_else(|| v.pointer("/params/_meta/eventId").and_then(Value::as_str));
-        if let Some(pid) = prompt_id.filter(|s| !s.is_empty()) {
-            if !seen_prompt_ids.insert(pid.to_string()) {
-                continue;
-            }
-        }
+            .or_else(|| v.pointer("/params/_meta/eventId").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
 
+        let mut turn_records = Vec::new();
         if let Some(model_map) = usage.get("modelUsage").and_then(Value::as_object) {
             if !model_map.is_empty() {
                 for (model_id, stats) in model_map {
@@ -1108,29 +1120,62 @@ fn parse_updates_jsonl_reader<R: BufRead>(
                         clean_model.to_string()
                     };
                     if let Some(rec) = normalize_grok_usage_block(local_date, name, stats) {
-                        session_has_event = true;
-                        out.push(rec);
+                        turn_records.push(rec);
                     }
+                }
+                if !turn_records.is_empty() || prompt_id.is_some() {
+                    turns.push(GrokParsedTurn {
+                        local_date,
+                        prompt_id,
+                        records: turn_records,
+                    });
                 }
                 continue;
             }
         }
 
         if let Some(rec) = normalize_grok_usage_block(local_date, current_model.clone(), usage) {
-            session_has_event = true;
-            out.push(rec);
+            turn_records.push(rec);
+        }
+        if !turn_records.is_empty() || prompt_id.is_some() {
+            turns.push(GrokParsedTurn {
+                local_date,
+                prompt_id,
+                records: turn_records,
+            });
         }
     }
 
+    turns
+}
+
+fn parse_updates_jsonl_reader<R: BufRead>(
+    reader: R,
+    meta: &GrokSessionMeta,
+    cutoff_date: NaiveDate,
+    seen_prompt_ids: &mut HashSet<String>,
+    out: &mut Vec<GrokUsageRecord>,
+) -> bool {
+    let mut session_has_event = false;
+    for turn in parse_updates_jsonl_turns(reader, meta, cutoff_date) {
+        if let Some(pid) = turn.prompt_id {
+            if !seen_prompt_ids.insert(pid) {
+                continue;
+            }
+        }
+        if !turn.records.is_empty() {
+            session_has_event = true;
+            out.extend(turn.records);
+        }
+    }
     session_has_event
 }
 
-fn scan_sessions_roots(
+pub(crate) fn collect_grok_session_candidates(
     roots: &[PathBuf],
-    cutoff_date: NaiveDate,
     cutoff_sys: SystemTime,
-) -> (u64, Vec<GrokUsageRecord>) {
-    let mut candidates: Vec<(String, PathBuf, GrokSessionMeta)> = Vec::new();
+) -> Vec<GrokCandidateSession> {
+    let mut out = Vec::new();
     let mut seen_paths = HashSet::new();
 
     for root in roots {
@@ -1151,20 +1196,68 @@ fn scan_sessions_roots(
                     continue;
                 }
                 let updates_path = sess_path.join("updates.jsonl");
-                if !updates_path.is_file() || !file_recently_modified(&updates_path, cutoff_sys) {
+                let summary_path = sess_path.join("summary.json");
+                if !updates_path.is_file()
+                    || (!file_recently_modified(&updates_path, cutoff_sys)
+                        && !file_recently_modified(&summary_path, cutoff_sys))
+                {
                     continue;
                 }
-                let canon = fs::canonicalize(&updates_path).unwrap_or_else(|_| updates_path.clone());
+                let canon =
+                    fs::canonicalize(&updates_path).unwrap_or_else(|_| updates_path.clone());
                 if !seen_paths.insert(canon) {
                     continue;
                 }
-                let meta = read_session_meta(&sess_path);
-                if meta.is_subagent_child {
-                    continue;
-                }
-                candidates.push((meta.created_at.clone(), updates_path, meta));
+                out.push(GrokCandidateSession {
+                    session_dir: sess_path,
+                    updates_path,
+                    summary_path,
+                });
             }
         }
+    }
+
+    out
+}
+
+pub(crate) fn parse_grok_session(
+    cand: &GrokCandidateSession,
+    cutoff_date: NaiveDate,
+) -> GrokParsedSession {
+    let meta = read_session_meta(&cand.session_dir);
+    if meta.is_subagent_child {
+        return GrokParsedSession {
+            created_at: meta.created_at,
+            is_subagent_child: true,
+            turns: Vec::new(),
+        };
+    }
+    let turns = match File::open(&cand.updates_path) {
+        Ok(file) => parse_updates_jsonl_turns(BufReader::new(file), &meta, cutoff_date),
+        Err(_) => Vec::new(),
+    };
+    GrokParsedSession {
+        created_at: meta.created_at,
+        is_subagent_child: false,
+        turns,
+    }
+}
+
+fn scan_sessions_roots(
+    roots: &[PathBuf],
+    cutoff_date: NaiveDate,
+    cutoff_sys: SystemTime,
+) -> (u64, Vec<GrokUsageRecord>) {
+    let mut candidates: Vec<(String, PathBuf, GrokSessionMeta)> = Vec::new();
+    for cand in collect_grok_session_candidates(roots, cutoff_sys) {
+        if !file_recently_modified(&cand.updates_path, cutoff_sys) {
+            continue;
+        }
+        let meta = read_session_meta(&cand.session_dir);
+        if meta.is_subagent_child {
+            continue;
+        }
+        candidates.push((meta.created_at.clone(), cand.updates_path, meta));
     }
 
     // Process older original sessions before newer forks so parent sessions claim `prompt_id`
@@ -1194,7 +1287,7 @@ pub fn scan_local_usage(
     cutoff_date: NaiveDate,
     cutoff_sys: SystemTime,
 ) -> (u64, Vec<GrokUsageRecord>) {
-    let roots = grok_session_roots();
+    let roots = default_grok_session_roots();
     if roots.is_empty() {
         return (0, Vec::new());
     }

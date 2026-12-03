@@ -7,7 +7,54 @@
     '-apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Helvetica Neue", sans-serif';
   const FONT_MONO = '"SF Mono", ui-monospace, Menlo, Consolas, monospace';
 
+  const ALL_AGENT_IDS = ["antigravity", "codex", "claude", "grok", "kimi", "minimax"];
+
   const THEMES = {
+    alabaster: {
+      isDark: false,
+      matBg: "#E6EAF1",
+      matDot: "rgba(15, 23, 42, 0.055)",
+      cardBgTop: "#FFFFFF",
+      cardBgBot: "#FFFFFF",
+      cardBorder: "rgba(15, 23, 42, 0.095)",
+      cardTopRim: "rgba(255, 255, 255, 0.95)",
+      shadow1: "rgba(15, 23, 42, 0.11)",
+      shadow2: "rgba(15, 23, 42, 0.055)",
+      ink1: "#141518",
+      ink2: "#5B616E",
+      ink3: "#8B919D",
+      accent: "#FF4522",
+      hairline: "rgba(20, 21, 24, 0.075)",
+      pillBg: "#F4F5F7",
+      pillBorder: "rgba(20, 21, 24, 0.07)",
+      trayBg: "#F6F7F9",
+      trayBorder: "rgba(20, 21, 24, 0.068)",
+      podBg: "#F6F8FA",
+      podBorderHigh: "rgba(22, 163, 74, 0.24)",
+      podBorderMid: "rgba(217, 119, 6, 0.24)",
+      podBorderLow: "rgba(20, 21, 24, 0.085)",
+      emerald: "#16A34A",
+      amber: "#D97706",
+      slate: "#8B919D",
+      tickOff: "rgba(20, 21, 24, 0.085)",
+      barTrack: "rgba(20, 21, 24, 0.065)",
+      skelBase: "#E5E9F1",
+      skelSheen: "rgba(255, 255, 255, 0.86)",
+      skelSubtle: "#ECEFF5",
+      rankBars: ["#FF4522", "#2A2E37", "#5B616E", "#828996", "#A3A9B5"],
+      heat: ["#EBEEF3", "#FFD7CC", "#FFA188", "#FF6A45", "#E83615"],
+      peakReticle: "rgba(20, 21, 24, 0.85)",
+      agentColors: {
+        claude: "#D97757",
+        codex: "#4F46E5",
+        antigravity: "#2563EB",
+        gemini: "#2563EB",
+        grok: "#1F2937",
+        kimi: "#1783FF",
+        minimax: "#E2167E",
+      },
+      watermarkAlpha: 0.56,
+    },
     obsidian: {
       isDark: true,
       matBg: "#090A0D",
@@ -36,6 +83,9 @@
       slate: "#94A3B8",
       tickOff: "rgba(255, 255, 255, 0.085)",
       barTrack: "rgba(255, 255, 255, 0.06)",
+      skelBase: "#222630",
+      skelSheen: "rgba(255, 255, 255, 0.16)",
+      skelSubtle: "#1B1E26",
       rankBars: [
         "#FF4522",
         "rgba(248, 250, 252, 0.56)",
@@ -51,54 +101,10 @@
         antigravity: "#3186FF",
         gemini: "#3186FF",
         grok: "#CBD5E1",
+        kimi: "#38BDF8",
+        minimax: "#F43F8E",
       },
       watermarkAlpha: 0.52,
-    },
-    alabaster: {
-      isDark: false,
-      matBg: "#ECEEF2",
-      matDot: "rgba(20, 21, 24, 0.045)",
-      cardBgTop: "#FFFFFF",
-      cardBgBot: "#FFFFFF",
-      cardBorder: "rgba(20, 21, 24, 0.09)",
-      cardTopRim: "rgba(255, 255, 255, 0.92)",
-      shadow1: "rgba(15, 23, 42, 0.075)",
-      shadow2: "rgba(15, 23, 42, 0.05)",
-      ink1: "#141518",
-      ink2: "#5B616E",
-      ink3: "#8B919D",
-      accent: "#FF4522",
-      hairline: "rgba(20, 21, 24, 0.075)",
-      pillBg: "#F4F5F7",
-      pillBorder: "rgba(20, 21, 24, 0.07)",
-      trayBg: "#F6F7F9",
-      trayBorder: "rgba(20, 21, 24, 0.068)",
-      podBg: "#F6F8FA",
-      podBorderHigh: "rgba(22, 163, 74, 0.24)",
-      podBorderMid: "rgba(217, 119, 6, 0.24)",
-      podBorderLow: "rgba(20, 21, 24, 0.085)",
-      emerald: "#16A34A",
-      amber: "#D97706",
-      slate: "#8B919D",
-      tickOff: "rgba(20, 21, 24, 0.085)",
-      barTrack: "rgba(20, 21, 24, 0.065)",
-      rankBars: [
-        "#FF4522",
-        "#2A2E37",
-        "#5B616E",
-        "#828996",
-        "#A3A9B5",
-      ],
-      heat: ["#EBEEF3", "#FFD7CC", "#FFA188", "#FF6A45", "#E83615"],
-      peakReticle: "rgba(20, 21, 24, 0.85)",
-      agentColors: {
-        claude: "#D97757",
-        codex: "#4F46E5",
-        antigravity: "#2563EB",
-        gemini: "#2563EB",
-        grok: "#1F2937",
-      },
-      watermarkAlpha: 0.56,
     },
   };
 
@@ -123,6 +129,8 @@
     codex: { name: "Codex", short: "Codex", icon: "./icons/codex-color.svg" },
     claude: { name: "Claude Code", short: "Claude", icon: "./icons/claude-color.svg" },
     grok: { name: "Grok", short: "Grok", icon: "./icons/grok-color.svg" },
+    kimi: { name: "Kimi Code", short: "Kimi", icon: "./icons/kimi-color.svg" },
+    minimax: { name: "MiniMax", short: "MiniMax", icon: "./icons/minimax-color.svg" },
   };
 
   const SOURCE_SHORT = {
@@ -131,9 +139,12 @@
     codex: "Codex",
     claude: "Claude",
     grok: "Grok",
+    kimi: "Kimi",
+    minimax: "MiniMax",
   };
 
   const iconCache = new Map();
+  const chassisCache = new Map();
   let iconListeners = [];
 
   function preloadIcons(onReady) {
@@ -158,6 +169,25 @@
       };
       img.src = meta.icon;
     }
+  }
+
+  function clamp01(v) {
+    return Math.max(0, Math.min(1, Number(v) || 0));
+  }
+
+  function easeOutCubic(t) {
+    const p = clamp01(t);
+    return 1 - Math.pow(1 - p, 3);
+  }
+
+  function easeOutQuart(t) {
+    const p = clamp01(t);
+    return 1 - Math.pow(1 - p, 4);
+  }
+
+  function easeInOutSine(t) {
+    const p = clamp01(t);
+    return -(Math.cos(Math.PI * p) - 1) / 2;
   }
 
   function trimTrailingZero(str) {
@@ -230,6 +260,8 @@
     if (scope === "codex") return addTotals(emptyTotals(), dayPoint.codex);
     if (scope === "claude") return addTotals(emptyTotals(), dayPoint.claude);
     if (scope === "grok") return addTotals(emptyTotals(), dayPoint.grok);
+    if (scope === "kimi") return addTotals(emptyTotals(), dayPoint.kimi);
+    if (scope === "minimax") return addTotals(emptyTotals(), dayPoint.minimax);
     return addTotals(emptyTotals(), dayPoint.totals);
   }
 
@@ -320,6 +352,8 @@
       codex: 0,
       antigravity: 0,
       grok: 0,
+      kimi: 0,
+      minimax: 0,
     };
 
     const cells = [];
@@ -329,7 +363,6 @@
     let peakCell = null;
 
     if (is30d) {
-      // Exact 30-day calendar matrix arranged chronologically in 10 columns x 3 rows
       for (let idx = 0; idx < 30; idx++) {
         const col = idx % cols;
         const row = Math.floor(idx / cols);
@@ -347,6 +380,8 @@
             (Number(pt.antigravity?.total_tokens) || 0) +
             (Number(pt.gemini?.total_tokens) || 0);
           agentTotals.grok += Number(pt.grok?.total_tokens) || 0;
+          agentTotals.kimi += Number(pt.kimi?.total_tokens) || 0;
+          agentTotals.minimax += Number(pt.minimax?.total_tokens) || 0;
         }
 
         const val = dayTot.total_tokens;
@@ -361,7 +396,6 @@
         cells.push(cell);
       }
     } else {
-      // Classic 13-week ISO Mon..Sun activity matrix (~90 days)
       for (let col = 0; col < cols; col++) {
         for (let row = 0; row < rows; row++) {
           const dayIdx = col * 7 + row;
@@ -384,6 +418,8 @@
               (Number(pt.antigravity?.total_tokens) || 0) +
               (Number(pt.gemini?.total_tokens) || 0);
             agentTotals.grok += Number(pt.grok?.total_tokens) || 0;
+            agentTotals.kimi += Number(pt.kimi?.total_tokens) || 0;
+            agentTotals.minimax += Number(pt.minimax?.total_tokens) || 0;
           }
 
           const val = dayTot.total_tokens;
@@ -400,7 +436,6 @@
       }
     }
 
-    // Outlier-resistant P90-anchored 5-step intensity scale
     if (activeValues.length > 0) {
       activeValues.sort((a, b) => a - b);
       const anchorIdx =
@@ -432,6 +467,8 @@
       { id: "codex", tokens: agentTotals.codex },
       { id: "antigravity", tokens: agentTotals.antigravity },
       { id: "grok", tokens: agentTotals.grok },
+      { id: "kimi", tokens: agentTotals.kimi },
+      { id: "minimax", tokens: agentTotals.minimax },
     ]
       .filter((a) => a.tokens > 0)
       .sort((a, b) => b.tokens - a.tokens);
@@ -501,7 +538,7 @@
     const entry = iconCache.get(id);
     if (!entry || !entry.loaded) return false;
     ctx.save();
-    if (id === "codex" || id === "grok") {
+    if (id === "codex" || id === "grok" || id === "kimi") {
       roundRectPath(ctx, x, y, size, size, 3.5);
       ctx.clip();
     }
@@ -544,33 +581,24 @@
   function formatSharePct(pct) {
     if (pct >= 99.95) return "100%";
     if (pct < 0.1 && pct > 0) return "<0.1%";
-    if (pct >= 10) return `${pct.toFixed(1)}%`;
     return `${pct.toFixed(1)}%`;
   }
 
-  function drawCard(canvas, options) {
-    if (!canvas) return null;
-    const {
-      report = null,
-      scope = "all",
-      range = "30d",
-      theme: themeName = "obsidian",
-      lang = "en",
-      loading = false,
-    } = options || {};
+  /**
+   * Cache static Studio Mat + Micro-Dot Grid + Card Chassis Shadow per theme
+   * on an offscreen canvas so animation frames blit the chassis in ~0.3ms
+   * instead of re-rendering ~1,000 dots and shadowBlur=40 every frame.
+   */
+  function getOrBuildChassisCanvas(themeKey, th, targetW, targetH) {
+    const cacheKey = `${themeKey}:${targetW}x${targetH}`;
+    const existing = chassisCache.get(cacheKey);
+    if (existing) return existing;
 
-    const th = THEMES[themeName] || THEMES.obsidian;
-    const isZh = lang === "zh";
-    const model = buildShareModel(report, scope, range);
-
-    const targetW = LOGICAL_W * EXPORT_SCALE;
-    const targetH = LOGICAL_H * EXPORT_SCALE;
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
-    }
-
-    const ctx = canvas.getContext("2d");
+    if (typeof document === "undefined") return null;
+    const off = document.createElement("canvas");
+    off.width = targetW;
+    off.height = targetH;
+    const ctx = off.getContext("2d");
     ctx.save();
     ctx.setTransform(EXPORT_SCALE, 0, 0, EXPORT_SCALE, 0, 0);
     ctx.imageSmoothingEnabled = true;
@@ -632,7 +660,6 @@
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Subtle specular catchlight along the top edge
     ctx.save();
     const rimGrad = ctx.createLinearGradient(cardX + 24, 0, cardX + cardW - 24, 0);
     rimGrad.addColorStop(0, "rgba(255,255,255,0)");
@@ -647,34 +674,148 @@
     ctx.stroke();
     ctx.restore();
 
+    ctx.restore();
+    chassisCache.set(cacheKey, off);
+    return off;
+  }
+
+  function drawShimmerCapsule(ctx, x, y, w, h, r, th, phaseSec, opts = {}) {
+    const baseFill = opts.fill || th.skelBase;
+    const sheenColor = opts.sheen || th.skelSheen;
+    roundRectPath(ctx, x, y, w, h, r);
+    ctx.fillStyle = baseFill;
+    ctx.fill();
+
+    // Diagonal travelling specular band across logical x-axis
+    const cycle = ((phaseSec * 0.72 + (opts.offset || 0)) % 1 + 1) % 1;
+    const bandCenter = -120 + cycle * 1140;
+    const bandHalf = 105;
+    if (bandCenter + bandHalf >= x && bandCenter - bandHalf <= x + w) {
+      ctx.save();
+      roundRectPath(ctx, x, y, w, h, r);
+      ctx.clip();
+      const grad = ctx.createLinearGradient(
+        bandCenter - bandHalf,
+        y,
+        bandCenter + bandHalf,
+        y + h * 0.45
+      );
+      grad.addColorStop(0, "rgba(255,255,255,0)");
+      grad.addColorStop(0.5, sheenColor);
+      grad.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(x, y, w, h);
+      ctx.restore();
+    }
+  }
+
+  function drawCard(canvas, options) {
+    if (!canvas) return null;
+    const {
+      report = null,
+      scope = "all",
+      range = "30d",
+      theme: rawThemeName = "alabaster",
+      lang = "en",
+      loading = false,
+      scanPhase = null,
+      scanProgress = null,
+      revealProgress = 1,
+    } = options || {};
+
+    const themeKey = THEMES[rawThemeName] ? rawThemeName : "alabaster";
+    const th = THEMES[themeKey];
+    const isZh = lang === "zh";
+    const isInitialScan = Boolean(loading && !report);
+    const phaseSec = typeof scanPhase === "number" ? scanPhase : 0.35;
+    const revP = isInitialScan ? 0 : clamp01(revealProgress);
+    const isRevealing = !isInitialScan && revP < 0.999;
+    const model = buildShareModel(report, scope, range);
+
+    const targetW = LOGICAL_W * EXPORT_SCALE;
+    const targetH = LOGICAL_H * EXPORT_SCALE;
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const ctx = canvas.getContext("2d");
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+
+    // 1 & 2. Blit cached Studio Mat + Card Chassis in ~0.3ms
+    const cachedChassis = getOrBuildChassisCanvas(themeKey, th, targetW, targetH);
+    if (cachedChassis) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(cachedChassis, 0, 0);
+    }
+    ctx.setTransform(EXPORT_SCALE, 0, 0, EXPORT_SCALE, 0, 0);
+
     // 3. Header Strip (y=48..74, center y=61)
     let curX = 64;
     const headerCy = 61;
+    const completedSet = new Set(
+      Array.isArray(scanProgress?.completedProviders) ? scanProgress.completedProviders : []
+    );
+    const activeSet = new Set(
+      Array.isArray(scanProgress?.activeProviders) ? scanProgress.activeProviders : []
+    );
 
     if (scope === "all") {
-      const iconsToDraw =
-        model.agentBreakdown.length > 0
+      const iconsToDraw = isInitialScan
+        ? ALL_AGENT_IDS
+        : model.agentBreakdown.length > 0
           ? model.agentBreakdown.map((a) => a.id)
-          : ["antigravity", "codex", "claude", "grok"];
-      for (const pid of iconsToDraw) {
-        roundRectPath(ctx, curX, headerCy - 11, 22, 22, 6);
-        ctx.fillStyle = th.pillBg;
-        ctx.fill();
-        ctx.strokeStyle = th.pillBorder;
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        drawProviderIcon(ctx, pid, curX + 3, headerCy - 8, 16);
+          : ALL_AGENT_IDS;
+      iconsToDraw.forEach((pid, idx) => {
+        ctx.save();
+        if (isInitialScan) {
+          const isDone = completedSet.has(pid);
+          const isActive =
+            activeSet.has(pid) ||
+            (!completedSet.size && idx === Math.floor(phaseSec * 3) % iconsToDraw.length);
+          const pulse = 0.5 + 0.5 * Math.sin(phaseSec * 5.2 - idx * 0.75);
+          roundRectPath(ctx, curX, headerCy - 11, 22, 22, 6);
+          ctx.fillStyle = th.pillBg;
+          ctx.fill();
+          ctx.strokeStyle = isDone
+            ? th.isDark
+              ? "rgba(34, 197, 94, 0.48)"
+              : "rgba(22, 163, 74, 0.42)"
+            : isActive
+              ? `rgba(255, 69, 34, ${(0.28 + pulse * 0.42).toFixed(3)})`
+              : th.pillBorder;
+          ctx.lineWidth = isDone || isActive ? 1.2 : 1;
+          ctx.stroke();
+          ctx.globalAlpha = isDone ? 1 : 0.46 + pulse * 0.44;
+          drawProviderIcon(ctx, pid, curX + 3, headerCy - 8, 16);
+        } else {
+          roundRectPath(ctx, curX, headerCy - 11, 22, 22, 6);
+          ctx.fillStyle = th.pillBg;
+          ctx.fill();
+          ctx.strokeStyle = th.pillBorder;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          drawProviderIcon(ctx, pid, curX + 3, headerCy - 8, 16);
+        }
+        ctx.restore();
         curX += 26;
-      }
+      });
       curX += 6;
     } else {
+      ctx.save();
+      const pulse = isInitialScan ? 0.5 + 0.5 * Math.sin(phaseSec * 5.2) : 1;
       roundRectPath(ctx, curX, headerCy - 11, 22, 22, 6);
       ctx.fillStyle = th.pillBg;
       ctx.fill();
-      ctx.strokeStyle = th.pillBorder;
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = isInitialScan
+        ? `rgba(255, 69, 34, ${(0.34 + pulse * 0.42).toFixed(3)})`
+        : th.pillBorder;
+      ctx.lineWidth = isInitialScan ? 1.25 : 1;
       ctx.stroke();
       drawProviderIcon(ctx, scope, curX + 3, headerCy - 8, 16);
+      ctx.restore();
       curX += 31;
     }
 
@@ -726,104 +867,160 @@
     ctx.fillStyle = th.ink3;
     ctx.fillText(isZh ? "总 TOKEN 消耗" : "TOTAL TOKENS", 64, 102);
 
-    const tokParts = formatTokensParts(model.totals.total_tokens, lang);
-    let numSize = 64;
-    let unitSize = isZh ? 40 : 44;
-    const unitGap = isZh ? 5 : 4;
-
-    const measureHero = (ns, us) => {
-      ctx.font = `800 ${ns}px ${FONT_SANS}`;
-      const nw = ctx.measureText(tokParts.num).width;
-      ctx.font = `700 ${us}px ${FONT_SANS}`;
-      const uw = tokParts.unit ? ctx.measureText(tokParts.unit).width + unitGap : 0;
-      return { nw, uw, total: nw + uw };
-    };
-
-    let dims = measureHero(numSize, unitSize);
-    if (dims.total > 516) {
-      numSize = 56;
-      unitSize = isZh ? 35 : 38;
-      dims = measureHero(numSize, unitSize);
-    }
-    if (dims.total > 516) {
-      numSize = 48;
-      unitSize = isZh ? 30 : 32;
-      dims = measureHero(numSize, unitSize);
-    }
-
-    const heroBaselineY = 160;
-    ctx.font = `800 ${numSize}px ${FONT_SANS}`;
-    ctx.fillStyle = th.ink1;
-    ctx.fillText(tokParts.num, 64, heroBaselineY);
-
-    if (tokParts.unit) {
-      ctx.font = `700 ${unitSize}px ${FONT_SANS}`;
-      ctx.fillStyle = th.accent;
-      ctx.fillText(tokParts.unit, 64 + dims.nw + unitGap, heroBaselineY - (isZh ? 2 : 0));
-    }
-
-    // Hero Left Sub-context: Multi-agent stacked bar when All & >=2 agents, else In/Out/Cache breakdown
-    if (scope === "all" && model.agentBreakdown.length >= 2) {
-      const barX = 64;
-      const barY = 175;
-      const barW = 460;
-      const barH = 5;
-      const segGap = 2.5;
-      const count = model.agentBreakdown.length;
-      const availW = barW - segGap * (count - 1);
-
-      const rawWidths = model.agentBreakdown.map((a) =>
-        Math.max(8, Math.round((a.pct / 100) * availW))
+    if (isInitialScan) {
+      // Animated Hero KPI capsule + accent unit capsule + travelling vermilion bar
+      drawShimmerCapsule(ctx, 64, 113, 214, 46, 12, th, phaseSec, { offset: 0.04 });
+      drawShimmerCapsule(
+        ctx,
+        286,
+        127,
+        46,
+        32,
+        9,
+        th,
+        phaseSec,
+        {
+          fill: th.isDark ? "rgba(255, 69, 34, 0.20)" : "rgba(255, 69, 34, 0.14)",
+          sheen: th.isDark ? "rgba(255, 140, 115, 0.34)" : "rgba(255, 255, 255, 0.72)",
+          offset: 0.12,
+        }
       );
-      const sumW = rawWidths.reduce((s, w) => s + w, 0);
-      rawWidths[0] = Math.max(8, rawWidths[0] + (availW - sumW));
 
-      let sx = barX;
-      model.agentBreakdown.forEach((a, idx) => {
-        const sw = rawWidths[idx];
-        roundRectPath(ctx, sx, barY, sw, barH, 2.5);
-        ctx.fillStyle = th.agentColors[a.id] || th.accent;
-        ctx.fill();
-        sx += sw + segGap;
-      });
+      const barX = 64;
+      const barY = 174;
+      const barW = 436;
+      const barH = 5;
+      roundRectPath(ctx, barX, barY, barW, barH, 2.5);
+      ctx.fillStyle = th.barTrack;
+      ctx.fill();
+
+      // Smooth back-and-forth / cyclic vermilion comet bar
+      const sweepRaw = (phaseSec * 0.78) % 1;
+      const sweepEased = easeInOutSine(sweepRaw);
+      const segW = 128;
+      const segX = barX - segW + sweepEased * (barW + segW * 2);
+      ctx.save();
+      roundRectPath(ctx, barX, barY, barW, barH, 2.5);
+      ctx.clip();
+      const barGrad = ctx.createLinearGradient(segX, 0, segX + segW, 0);
+      barGrad.addColorStop(0, "rgba(255, 69, 34, 0)");
+      barGrad.addColorStop(0.5, th.accent);
+      barGrad.addColorStop(1, "rgba(255, 69, 34, 0)");
+      ctx.fillStyle = barGrad;
+      ctx.fillRect(segX, barY, segW, barH);
+      ctx.restore();
 
       let lx = barX;
-      const ly = 196;
-      ctx.textBaseline = "alphabetic";
-      model.agentBreakdown.forEach((a) => {
-        const meta = AGENT_DISPLAY[a.id];
-        const color = th.agentColors[a.id] || th.accent;
-        ctx.beginPath();
-        ctx.arc(lx + 3, ly - 3.5, 3, 0, Math.PI * 2);
-        ctx.fillStyle = color;
-        ctx.fill();
-        lx += 11;
-
-        const nameTxt = meta ? meta.name : a.id;
-        ctx.font = `600 11.5px ${FONT_SANS}`;
-        ctx.fillStyle = th.ink2;
-        ctx.fillText(nameTxt, lx, ly);
-        lx += ctx.measureText(nameTxt).width + 5;
-
-        const pctTxt = `${Math.round(a.pct)}%`;
-        ctx.font = `600 11.5px ${FONT_MONO}`;
-        ctx.fillStyle = th.ink1;
-        ctx.fillText(pctTxt, lx, ly);
-        lx += ctx.measureText(pctTxt).width + 16;
+      [88, 76, 94].forEach((w, idx) => {
+        drawShimmerCapsule(ctx, lx, 187, w, 9, 4.5, th, phaseSec, {
+          fill: th.skelSubtle,
+          offset: 0.08 * idx,
+        });
+        lx += w + 14;
       });
     } else {
-      const inStr = formatTokensCompact(model.totals.input_tokens, lang);
-      const outStr = formatTokensCompact(
-        model.totals.output_tokens + model.totals.reasoning_tokens,
-        lang
-      );
-      const cacheStr = formatTokensCompact(model.totals.cached_input_tokens, lang);
-      const subText = isZh
-        ? `输入 ${inStr} · 输出 ${outStr} · 缓存 ${cacheStr}`
-        : `In ${inStr} · Out ${outStr} · Cache ${cacheStr}`;
-      ctx.font = `500 12px ${isZh ? FONT_SANS : FONT_MONO}`;
-      ctx.fillStyle = th.ink2;
-      ctx.fillText(subText, 64, 190);
+      const heroEase = isRevealing ? easeOutQuart(revP) : 1;
+      const shownTotal = isRevealing
+        ? Math.round(model.totals.total_tokens * heroEase)
+        : model.totals.total_tokens;
+      const tokParts = formatTokensParts(shownTotal, lang);
+      let numSize = 64;
+      let unitSize = isZh ? 40 : 44;
+      const unitGap = isZh ? 5 : 4;
+
+      const measureHero = (ns, us) => {
+        ctx.font = `800 ${ns}px ${FONT_SANS}`;
+        const nw = ctx.measureText(tokParts.num).width;
+        ctx.font = `700 ${us}px ${FONT_SANS}`;
+        const uw = tokParts.unit ? ctx.measureText(tokParts.unit).width + unitGap : 0;
+        return { nw, uw, total: nw + uw };
+      };
+
+      let dims = measureHero(numSize, unitSize);
+      if (dims.total > 516) {
+        numSize = 56;
+        unitSize = isZh ? 35 : 38;
+        dims = measureHero(numSize, unitSize);
+      }
+      if (dims.total > 516) {
+        numSize = 48;
+        unitSize = isZh ? 30 : 32;
+        dims = measureHero(numSize, unitSize);
+      }
+
+      const heroBaselineY = 160;
+      ctx.font = `800 ${numSize}px ${FONT_SANS}`;
+      ctx.fillStyle = th.ink1;
+      ctx.fillText(tokParts.num, 64, heroBaselineY);
+
+      if (tokParts.unit) {
+        ctx.font = `700 ${unitSize}px ${FONT_SANS}`;
+        ctx.fillStyle = th.accent;
+        ctx.fillText(tokParts.unit, 64 + dims.nw + unitGap, heroBaselineY - (isZh ? 2 : 0));
+      }
+
+      if (scope === "all" && model.agentBreakdown.length >= 2) {
+        const barX = 64;
+        const barY = 175;
+        const barW = Math.max(48, Math.round(460 * (isRevealing ? easeOutCubic(revP) : 1)));
+        const barH = 5;
+        const segGap = 2.5;
+        const count = model.agentBreakdown.length;
+        const availW = Math.max(count * 8, barW - segGap * (count - 1));
+
+        const rawWidths = model.agentBreakdown.map((a) =>
+          Math.max(8, Math.round((a.pct / 100) * availW))
+        );
+        const sumW = rawWidths.reduce((s, w) => s + w, 0);
+        rawWidths[0] = Math.max(8, rawWidths[0] + (availW - sumW));
+
+        let sx = barX;
+        model.agentBreakdown.forEach((a, idx) => {
+          const sw = rawWidths[idx];
+          roundRectPath(ctx, sx, barY, sw, barH, 2.5);
+          ctx.fillStyle = th.agentColors[a.id] || th.accent;
+          ctx.fill();
+          sx += sw + segGap;
+        });
+
+        let lx = barX;
+        const ly = 196;
+        ctx.textBaseline = "alphabetic";
+        model.agentBreakdown.forEach((a) => {
+          const meta = AGENT_DISPLAY[a.id];
+          const color = th.agentColors[a.id] || th.accent;
+          ctx.beginPath();
+          ctx.arc(lx + 3, ly - 3.5, 3, 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.fill();
+          lx += 11;
+
+          const nameTxt = meta ? meta.name : a.id;
+          ctx.font = `600 11.5px ${FONT_SANS}`;
+          ctx.fillStyle = th.ink2;
+          ctx.fillText(nameTxt, lx, ly);
+          lx += ctx.measureText(nameTxt).width + 5;
+
+          const pctTxt = `${Math.round(a.pct)}%`;
+          ctx.font = `600 11.5px ${FONT_MONO}`;
+          ctx.fillStyle = th.ink1;
+          ctx.fillText(pctTxt, lx, ly);
+          lx += ctx.measureText(pctTxt).width + 16;
+        });
+      } else {
+        const inStr = formatTokensCompact(model.totals.input_tokens, lang);
+        const outStr = formatTokensCompact(
+          model.totals.output_tokens + model.totals.reasoning_tokens,
+          lang
+        );
+        const cacheStr = formatTokensCompact(model.totals.cached_input_tokens, lang);
+        const subText = isZh
+          ? `输入 ${inStr} · 输出 ${outStr} · 缓存 ${cacheStr}`
+          : `In ${inStr} · Out ${outStr} · Cache ${cacheStr}`;
+        ctx.font = `500 12px ${isZh ? FONT_SANS : FONT_MONO}`;
+        ctx.fillStyle = th.ink2;
+        ctx.fillText(subText, 64, 190);
+      }
     }
 
     // 5. Hero Right: Machined Cache Efficiency Pod (616, 88, 280, 110, rx=16)
@@ -833,16 +1030,18 @@
     const podH = 110;
 
     const rate = model.cacheHitRate;
-    const tierColor =
-      rate == null
+    const tierColor = isInitialScan
+      ? th.accent
+      : rate == null
         ? th.slate
         : rate >= 70
           ? th.emerald
           : rate >= 35
             ? th.amber
             : th.slate;
-    const podBorder =
-      rate == null
+    const podBorder = isInitialScan
+      ? th.podBorderLow
+      : rate == null
         ? th.podBorderLow
         : rate >= 70
           ? th.podBorderHigh
@@ -857,7 +1056,7 @@
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    if (th.isDark && rate != null && rate >= 35) {
+    if (!isInitialScan && th.isDark && rate != null && rate >= 35) {
       ctx.save();
       roundRectPath(ctx, podX, podY, podW, podH, 16);
       ctx.clip();
@@ -879,10 +1078,15 @@
       ctx.restore();
     }
 
+    ctx.save();
+    if (isInitialScan) {
+      ctx.globalAlpha = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(phaseSec * 5.6));
+    }
     ctx.beginPath();
     ctx.arc(podX + 21, podY + 17, 3, 0, Math.PI * 2);
     ctx.fillStyle = tierColor;
     ctx.fill();
+    ctx.restore();
 
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
@@ -890,46 +1094,81 @@
     ctx.fillStyle = th.ink2;
     ctx.fillText(isZh ? "缓存命中率" : "CACHE HIT RATE", podX + 30, podY + 17.5);
 
-    ctx.textBaseline = "alphabetic";
-    if (rate == null) {
-      ctx.font = `800 36px ${FONT_SANS}`;
-      ctx.fillStyle = th.ink3;
-      ctx.fillText("--", podX + 18, podY + 60);
-    } else {
-      const rateNum = rate >= 99.95 ? "100" : rate <= 0 ? "0" : rate.toFixed(1);
-      ctx.font = `800 38px ${FONT_SANS}`;
-      ctx.fillStyle = th.ink1;
-      ctx.fillText(rateNum, podX + 18, podY + 60);
-      const rw = ctx.measureText(rateNum).width;
-      ctx.font = `700 22px ${FONT_SANS}`;
-      ctx.fillStyle = tierColor;
-      ctx.fillText("%", podX + 18 + rw + 2, podY + 59);
-    }
-
     const ticks = 20;
-    const filledTicks = rate == null ? 0 : Math.round((rate / 100) * ticks);
     const tickW = 8;
     const tickH = 9;
     const tickGap = 4.4;
     const tickStartX = podX + 18;
     const tickY = podY + 71;
-    for (let i = 0; i < ticks; i++) {
-      roundRectPath(ctx, tickStartX + i * (tickW + tickGap), tickY, tickW, tickH, 2);
-      ctx.fillStyle = i < filledTicks ? tierColor : th.tickOff;
-      ctx.fill();
-    }
 
-    const ratioText =
-      model.promptTotal > 0
-        ? isZh
-          ? `缓存 ${formatTokensCompact(model.totals.cached_input_tokens, lang)} / 总输入 ${formatTokensCompact(model.promptTotal, lang)}`
-          : `${formatTokensCompact(model.totals.cached_input_tokens, lang)} cached / ${formatTokensCompact(model.promptTotal, lang)} prompt`
-        : isZh
-          ? "暂无输入缓存样本"
-          : "No prompt cache data";
-    ctx.font = `500 10.5px ${isZh ? FONT_SANS : FONT_MONO}`;
-    ctx.fillStyle = th.ink3;
-    ctx.fillText(ratioText, podX + 18, podY + 98);
+    if (isInitialScan) {
+      drawShimmerCapsule(ctx, podX + 18, podY + 29, 108, 31, 9, th, phaseSec, {
+        offset: 0.22,
+      });
+
+      // 20-tick radar comet sweep across cache meter
+      const cometHead = ((phaseSec * 14.5) % 25) - 2.5;
+      for (let i = 0; i < ticks; i++) {
+        const dist = cometHead - i;
+        let intensity = 0;
+        if (dist >= -0.8 && dist <= 4.6) {
+          intensity = dist < 0 ? 1 + dist / 0.8 : Math.max(0, 1 - dist / 4.6);
+        }
+        roundRectPath(ctx, tickStartX + i * (tickW + tickGap), tickY, tickW, tickH, 2);
+        if (intensity > 0.04) {
+          const alpha = (0.2 + intensity * 0.78).toFixed(3);
+          ctx.fillStyle = `rgba(255, 69, 34, ${alpha})`;
+        } else {
+          ctx.fillStyle = th.tickOff;
+        }
+        ctx.fill();
+      }
+
+      drawShimmerCapsule(ctx, podX + 18, podY + 90, 168, 9, 4.5, th, phaseSec, {
+        fill: th.skelSubtle,
+        offset: 0.28,
+      });
+    } else {
+      const shownRate =
+        rate == null ? null : isRevealing ? rate * easeOutQuart(revP) : rate;
+
+      ctx.textBaseline = "alphabetic";
+      if (shownRate == null) {
+        ctx.font = `800 36px ${FONT_SANS}`;
+        ctx.fillStyle = th.ink3;
+        ctx.fillText("--", podX + 18, podY + 60);
+      } else {
+        const rateNum =
+          shownRate >= 99.95 ? "100" : shownRate <= 0 ? "0" : shownRate.toFixed(1);
+        ctx.font = `800 38px ${FONT_SANS}`;
+        ctx.fillStyle = th.ink1;
+        ctx.fillText(rateNum, podX + 18, podY + 60);
+        const rw = ctx.measureText(rateNum).width;
+        ctx.font = `700 22px ${FONT_SANS}`;
+        ctx.fillStyle = tierColor;
+        ctx.fillText("%", podX + 18 + rw + 2, podY + 59);
+      }
+
+      const filledTicks =
+        shownRate == null ? 0 : Math.round((shownRate / 100) * ticks);
+      for (let i = 0; i < ticks; i++) {
+        roundRectPath(ctx, tickStartX + i * (tickW + tickGap), tickY, tickW, tickH, 2);
+        ctx.fillStyle = i < filledTicks ? tierColor : th.tickOff;
+        ctx.fill();
+      }
+
+      const ratioText =
+        model.promptTotal > 0
+          ? isZh
+            ? `缓存 ${formatTokensCompact(model.totals.cached_input_tokens, lang)} / 总输入 ${formatTokensCompact(model.promptTotal, lang)}`
+            : `${formatTokensCompact(model.totals.cached_input_tokens, lang)} cached / ${formatTokensCompact(model.promptTotal, lang)} prompt`
+          : isZh
+            ? "暂无输入缓存样本"
+            : "No prompt cache data";
+      ctx.font = `500 10.5px ${isZh ? FONT_SANS : FONT_MONO}`;
+      ctx.fillStyle = th.ink3;
+      ctx.fillText(ratioText, podX + 18, podY + 98);
+    }
 
     // 6. PRIMARY CO-HERO: Top Models Leaderboard Module (64, 212, 832, 180, rx=16)
     const modX = 64;
@@ -944,7 +1183,6 @@
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Module Header
     const modHeadY = modY + 21;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
@@ -955,7 +1193,7 @@
     const modTitleW = ctx.measureText(modTitle).width;
 
     const topCount = model.topModels.length;
-    if (topCount > 0) {
+    if (topCount > 0 && !isInitialScan) {
       const badgeTxt = `TOP ${topCount}`;
       ctx.font = `700 9.5px ${FONT_MONO}`;
       const bw = Math.ceil(ctx.measureText(badgeTxt).width) + 12;
@@ -983,20 +1221,107 @@
     ctx.lineTo(modX + modW - 20, modY + 36.5);
     ctx.stroke();
 
-    // Model Rows (up to Top 5, smoothly spaced for 1..5 models)
-    if (topCount === 0) {
+    if (isInitialScan) {
+      // 5 structured skeleton rows + diagonal light-beam sweep across Top Models
+      const listTop = modY + 44;
+      const listH = modH - 54;
+      const rowStep = listH / 5;
+      const rankX = modX + 20;
+      const dotX = modX + 46;
+      const nameX = modX + 58;
+      const barX = modX + 356;
+      const barW = 286;
+      const skelNameWidths = [188, 158, 172, 138, 124];
+      const skelBarRatios = [0.82, 0.61, 0.46, 0.33, 0.22];
+      const skelSources = ["claude", "codex", "antigravity", "kimi", "grok"];
+
+      for (let idx = 0; idx < 5; idx++) {
+        const cy = listTop + idx * rowStep + rowStep / 2;
+        const isFirst = idx === 0;
+        const rowPulse = 0.5 + 0.5 * Math.sin(phaseSec * 4.4 - idx * 0.65);
+
+        if (isFirst) {
+          roundRectPath(ctx, modX + 12, cy - rowStep * 0.44, modW - 24, rowStep * 0.88, 8);
+          ctx.fillStyle = th.isDark
+            ? "rgba(255, 69, 34, 0.055)"
+            : "rgba(255, 69, 34, 0.04)";
+          ctx.fill();
+        }
+
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.font = `700 11px ${FONT_MONO}`;
+        ctx.fillStyle = isFirst ? th.accent : th.ink3;
+        ctx.fillText(`0${idx + 1}`, rankX, cy + 0.5);
+
+        ctx.save();
+        ctx.globalAlpha = 0.45 + rowPulse * 0.55;
+        ctx.beginPath();
+        ctx.arc(dotX, cy, 3, 0, Math.PI * 2);
+        ctx.fillStyle =
+          th.agentColors[scope === "all" ? skelSources[idx] : scope] || th.accent;
+        ctx.fill();
+        ctx.restore();
+
+        const nw = skelNameWidths[idx];
+        roundRectPath(ctx, nameX, cy - 5.5, nw, 11, 5.5);
+        ctx.fillStyle = th.skelBase;
+        ctx.fill();
+
+        if (scope === "all") {
+          roundRectPath(ctx, nameX + nw + 8, cy - 6.5, 36, 13, 4);
+          ctx.fillStyle = th.skelSubtle;
+          ctx.fill();
+        }
+
+        const barH = 6;
+        const barY = cy - barH / 2;
+        roundRectPath(ctx, barX, barY, barW, barH, 3);
+        ctx.fillStyle = th.barTrack;
+        ctx.fill();
+
+        const breathRatio = skelBarRatios[idx] * (0.9 + 0.1 * rowPulse);
+        const fillW = Math.max(14, Math.round(barW * breathRatio));
+        roundRectPath(ctx, barX, barY, fillW, barH, 3);
+        ctx.fillStyle = isFirst
+          ? th.isDark
+            ? "rgba(255, 69, 34, 0.58)"
+            : "rgba(255, 69, 34, 0.48)"
+          : th.skelBase;
+        ctx.fill();
+
+        roundRectPath(ctx, modX + 700, cy - 5.5, 48, 11, 5.5);
+        ctx.fillStyle = th.skelBase;
+        ctx.fill();
+
+        roundRectPath(ctx, modX + modW - 56, cy - 5, 36, 10, 5);
+        ctx.fillStyle = th.skelSubtle;
+        ctx.fill();
+      }
+
+      // Diagonal light-beam sweep across the 5 leaderboard rows
+      ctx.save();
+      roundRectPath(ctx, modX + 8, modY + 38, modW - 16, modH - 44, 12);
+      ctx.clip();
+      const beamCycle = ((phaseSec * 0.68) % 1 + 1) % 1;
+      const beamX = modX - 180 + beamCycle * (modW + 360);
+      const beamGrad = ctx.createLinearGradient(beamX - 95, modY + 38, beamX + 95, modY + modH);
+      beamGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
+      beamGrad.addColorStop(
+        0.5,
+        th.isDark ? "rgba(255, 255, 255, 0.085)" : "rgba(255, 255, 255, 0.72)"
+      );
+      beamGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+      ctx.fillStyle = beamGrad;
+      ctx.fillRect(modX, modY + 38, modW, modH - 38);
+      ctx.restore();
+    } else if (topCount === 0) {
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.font = `500 12px ${FONT_SANS}`;
       ctx.fillStyle = th.ink3;
       ctx.fillText(
-        loading
-          ? isZh
-            ? "正在离线扫描模型消耗数据…"
-            : "Scanning local model usage offline…"
-          : isZh
-            ? "该时间窗口内暂无模型使用记录"
-            : "No model usage records in this window",
+        isZh ? "该时间窗口内暂无模型使用记录" : "No model usage records in this window",
         modX + modW / 2,
         modY + 108
       );
@@ -1017,10 +1342,17 @@
       const pctRightX = modX + modW - 20;
 
       model.topModels.forEach((row, idx) => {
+        const rowP = isRevealing
+          ? easeOutCubic(clamp01((revP - idx * 0.075) / 0.68))
+          : 1;
         const cy = startY + idx * rowStep + rowStep / 2;
         const isFirst = idx === 0;
 
-        // Subtle highlight pill behind #1 row
+        ctx.save();
+        if (isRevealing) {
+          ctx.globalAlpha = 0.28 + 0.72 * rowP;
+        }
+
         if (isFirst) {
           roundRectPath(ctx, modX + 12, cy - rowStep * 0.44, modW - 24, rowStep * 0.88, 8);
           ctx.fillStyle = th.isDark
@@ -1029,20 +1361,17 @@
           ctx.fill();
         }
 
-        // Rank number 01..05
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.font = `700 11px ${FONT_MONO}`;
         ctx.fillStyle = isFirst ? th.accent : th.ink3;
         ctx.fillText(`0${idx + 1}`, rankX, cy + 0.5);
 
-        // Provider color dot
         ctx.beginPath();
         ctx.arc(dotX, cy, 3, 0, Math.PI * 2);
         ctx.fillStyle = th.agentColors[row.source] || th.accent;
         ctx.fill();
 
-        // Model name (+ compact source tag when scope === "all")
         let sourceTagW = 0;
         const srcLabel = scope === "all" ? SOURCE_SHORT[row.source] || "" : "";
         if (srcLabel) {
@@ -1051,7 +1380,7 @@
         }
         const maxNameW = barX - nameX - 16 - sourceTagW;
         ctx.font = `${isFirst ? 700 : 600} 12.5px ${FONT_SANS}`;
-        ctx.fillStyle = isFirst ? th.ink1 : th.ink1;
+        ctx.fillStyle = th.ink1;
         const clippedName = clipText(ctx, row.model, maxNameW);
         ctx.fillText(clippedName, nameX, cy + 0.5);
         const nameW = ctx.measureText(clippedName).width;
@@ -1072,28 +1401,27 @@
           ctx.textAlign = "left";
         }
 
-        // Proportional horizontal capsule bar
         const barH = 6;
         const barY = cy - barH / 2;
         roundRectPath(ctx, barX, barY, barW, barH, 3);
         ctx.fillStyle = th.barTrack;
         ctx.fill();
 
-        const fillW = Math.max(6, Math.round((row.tokens / maxModelTok) * barW));
+        const targetFillW = Math.max(6, Math.round((row.tokens / maxModelTok) * barW));
+        const fillW = Math.max(6, Math.round(targetFillW * rowP));
         roundRectPath(ctx, barX, barY, fillW, barH, 3);
         ctx.fillStyle = th.rankBars[idx] || th.rankBars[th.rankBars.length - 1];
         ctx.fill();
 
-        // Token count (right-aligned)
         ctx.textAlign = "right";
         ctx.font = `700 12.5px ${isZh ? FONT_SANS : FONT_MONO}`;
-        ctx.fillStyle = isFirst ? th.ink1 : th.ink1;
+        ctx.fillStyle = th.ink1;
         ctx.fillText(formatTokensCompact(row.tokens, lang), tokRightX, cy + 0.5);
 
-        // Share % (right-aligned)
         ctx.font = `600 11px ${FONT_MONO}`;
         ctx.fillStyle = isFirst ? th.accent : th.ink3;
         ctx.fillText(formatSharePct(row.sharePct), pctRightX, cy + 0.5);
+        ctx.restore();
       });
     }
 
@@ -1110,7 +1438,6 @@
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Compact tray header: Left title + Right Less/More legend
     const heatHeadY = trayY + 16;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
@@ -1144,8 +1471,7 @@
     ctx.fillStyle = th.ink3;
     ctx.fillText(lessText, swStartX - 6, heatHeadY);
 
-    // Compact Heatmap Matrix + Companion Telemetry
-    let gridX = trayX + 20;
+    const gridX = trayX + 20;
     let gridY, cellSize, cellGap, cellR;
     if (range === "30d") {
       cellSize = 18;
@@ -1161,52 +1487,74 @@
     const stride = cellSize + cellGap;
     const gridW = model.cols * cellSize + (model.cols - 1) * cellGap;
 
-    for (const c of model.cells) {
-      if (c.future) continue;
-      const cx = gridX + c.col * stride;
-      const cy = gridY + c.row * stride;
-      const isPeak = model.peakCell && model.peakCell === c;
-
-      if (isPeak && th.isDark) {
-        ctx.save();
-        ctx.shadowColor = "rgba(255, 69, 34, 0.44)";
-        ctx.shadowBlur = 5;
+    if (isInitialScan) {
+      // Diagonal sonar wave sweeping across heatmap cells
+      const maxDiag = model.cols + model.rows * 0.85 + 4.5;
+      const waveFront = ((phaseSec * 9.5) % (maxDiag + 3)) - 1.5;
+      for (const c of model.cells) {
+        if (c.future) continue;
+        const cx = gridX + c.col * stride;
+        const cy = gridY + c.row * stride;
+        const diag = c.col + c.row * 0.85;
+        const d = waveFront - diag;
+        let lvl = 0;
+        if (d >= -0.7 && d <= 3.6) {
+          const w = d < 0 ? 1 + d / 0.7 : Math.max(0, 1 - d / 3.6);
+          if (w > 0.72) lvl = 3;
+          else if (w > 0.38) lvl = 2;
+          else if (w > 0.12) lvl = 1;
+        }
         roundRectPath(ctx, cx, cy, cellSize, cellSize, cellR);
-        ctx.fillStyle = th.heat[c.level];
-        ctx.fill();
-        ctx.restore();
-      } else {
-        roundRectPath(ctx, cx, cy, cellSize, cellSize, cellR);
-        ctx.fillStyle = th.heat[c.level];
+        ctx.fillStyle = th.heat[lvl];
         ctx.fill();
       }
+    } else {
+      for (const c of model.cells) {
+        if (c.future) continue;
+        const cx = gridX + c.col * stride;
+        const cy = gridY + c.row * stride;
+        const isPeak = model.peakCell && model.peakCell === c;
+        const colRatio = model.cols > 1 ? c.col / (model.cols - 1) : 0;
+        const cellP = isRevealing
+          ? easeOutCubic(clamp01((revP - colRatio * 0.36) / 0.64))
+          : 1;
 
-      if (isPeak) {
-        const pad = 1.2;
-        roundRectPath(
-          ctx,
-          cx - pad,
-          cy - pad,
-          cellSize + pad * 2,
-          cellSize + pad * 2,
-          cellR + pad
-        );
-        ctx.strokeStyle = th.peakReticle;
-        ctx.lineWidth = 1.25;
-        ctx.stroke();
+        roundRectPath(ctx, cx, cy, cellSize, cellSize, cellR);
+        ctx.fillStyle = th.heat[0];
+        ctx.fill();
+
+        if (c.level > 0 && cellP > 0.02) {
+          ctx.save();
+          ctx.globalAlpha = cellP;
+          if (isPeak && th.isDark && cellP > 0.85) {
+            ctx.shadowColor = "rgba(255, 69, 34, 0.44)";
+            ctx.shadowBlur = 5;
+          }
+          roundRectPath(ctx, cx, cy, cellSize, cellSize, cellR);
+          ctx.fillStyle = th.heat[c.level];
+          ctx.fill();
+          ctx.restore();
+        }
+
+        if (isPeak && cellP > 0.75) {
+          ctx.save();
+          ctx.globalAlpha = clamp01((cellP - 0.75) / 0.25);
+          const pad = 1.2;
+          roundRectPath(
+            ctx,
+            cx - pad,
+            cy - pad,
+            cellSize + pad * 2,
+            cellSize + pad * 2,
+            cellR + pad
+          );
+          ctx.strokeStyle = th.peakReticle;
+          ctx.lineWidth = 1.25;
+          ctx.stroke();
+          ctx.restore();
+        }
       }
     }
-
-    // Companion stats right next to the compact heatmap
-    const activeValStr = String(model.activeDays);
-    const activeDenomStr = isZh ? `/${model.totalDays}天` : `/${model.totalDays}d`;
-    const peakValStr = model.peakCell
-      ? formatTokensCompact(model.peakCell.tokens, lang)
-      : "--";
-    const peakDateStr = model.peakCell ? formatShortDate(model.peakCell.date, lang) : "";
-    const avgValStr =
-      model.activeDays > 0 ? formatTokensCompact(model.activeAvg, lang) : "--";
-    const avgUnitStr = model.activeDays > 0 ? (isZh ? "/天" : "/d") : "";
 
     const divX = Math.round(gridX + gridW + 24);
     ctx.strokeStyle = th.hairline;
@@ -1219,10 +1567,19 @@
     const statsLeft = divX + 22;
     const statsRight = trayX + trayW - 20;
     const statsW = statsRight - statsLeft;
-
-    // 3 crisp horizontal telemetry columns beside 30D / 90D matrix
     const colW = statsW / 3;
-    const cols = [
+
+    const activeValStr = String(model.activeDays);
+    const activeDenomStr = isZh ? `/${model.totalDays}天` : `/${model.totalDays}d`;
+    const peakValStr = model.peakCell
+      ? formatTokensCompact(model.peakCell.tokens, lang)
+      : "--";
+    const peakDateStr = model.peakCell ? formatShortDate(model.peakCell.date, lang) : "";
+    const avgValStr =
+      model.activeDays > 0 ? formatTokensCompact(model.activeAvg, lang) : "--";
+    const avgUnitStr = model.activeDays > 0 ? (isZh ? "/天" : "/d") : "";
+
+    const statCols = [
       {
         label: isZh ? "活跃天数" : "ACTIVE DAYS",
         val: activeValStr,
@@ -1243,7 +1600,7 @@
       },
     ];
 
-    cols.forEach((c, i) => {
+    statCols.forEach((c, i) => {
       const cx = statsLeft + i * colW;
       if (i > 0) {
         ctx.strokeStyle = th.hairline;
@@ -1260,23 +1617,33 @@
       ctx.fillStyle = th.ink3;
       ctx.fillText(c.label, cx, trayY + 48);
 
-      ctx.font = `700 22px ${FONT_SANS}`;
-      ctx.fillStyle = th.ink1;
-      ctx.fillText(c.val, cx, trayY + 80);
-      const vw = ctx.measureText(c.val).width;
+      if (isInitialScan) {
+        drawShimmerCapsule(ctx, cx, trayY + 59, 64, 21, 6, th, phaseSec, {
+          offset: 0.14 + i * 0.09,
+        });
+        drawShimmerCapsule(ctx, cx, trayY + 93, 76, 9, 4.5, th, phaseSec, {
+          fill: th.skelSubtle,
+          offset: 0.18 + i * 0.09,
+        });
+      } else {
+        ctx.font = `700 22px ${FONT_SANS}`;
+        ctx.fillStyle = th.ink1;
+        ctx.fillText(c.val, cx, trayY + 80);
+        const vw = ctx.measureText(c.val).width;
 
-      if (c.sub) {
-        ctx.font = `500 11.5px ${isZh ? FONT_SANS : FONT_MONO}`;
+        if (c.sub) {
+          ctx.font = `500 11.5px ${isZh ? FONT_SANS : FONT_MONO}`;
+          ctx.fillStyle = th.ink3;
+          ctx.fillText(c.sub, cx + vw + 4, trayY + 79);
+        }
+
+        ctx.font = `500 10.5px ${isZh ? FONT_SANS : FONT_MONO}`;
         ctx.fillStyle = th.ink3;
-        ctx.fillText(c.sub, cx + vw + 4, trayY + 79);
+        ctx.fillText(c.meta, cx, trayY + 104);
       }
-
-      ctx.font = `500 10.5px ${isZh ? FONT_SANS : FONT_MONO}`;
-      ctx.fillStyle = th.ink3;
-      ctx.fillText(c.meta, cx, trayY + 104);
     });
 
-    // 8. Whisper-Quiet Bottom-Right GitHub URL + VibeBar Maker's Stamp (bottom-left stays clean)
+    // 8. Whisper-Quiet Bottom-Right GitHub URL + VibeBar Maker's Stamp
     ctx.save();
     ctx.globalAlpha = th.watermarkAlpha;
     const wmRight = 896;
@@ -1311,7 +1678,6 @@
     ctx.fill();
     ctx.restore();
 
-    // Subtle GitHub repo address right to the left of the VibeBar mark
     ctx.save();
     ctx.globalAlpha = th.watermarkAlpha * 0.82;
     ctx.font = `500 10.5px ${FONT_MONO}`;
@@ -1326,6 +1692,25 @@
     return model;
   }
 
+  /**
+   * Render a guaranteed static, settled, zero-overlay 1920x1200 PNG onto a dedicated
+   * offscreen canvas so live scanning skeletons or reveal animations can NEVER leak
+   * into clipboard copies or saved PNG exports.
+   */
+  function exportPngDataUrl(options) {
+    const offscreen = document.createElement("canvas");
+    offscreen.width = LOGICAL_W * EXPORT_SCALE;
+    offscreen.height = LOGICAL_H * EXPORT_SCALE;
+    drawCard(offscreen, {
+      ...(options || {}),
+      loading: false,
+      scanPhase: null,
+      scanProgress: null,
+      revealProgress: 1,
+    });
+    return offscreen.toDataURL("image/png");
+  }
+
   window.VibeBarShareCard = {
     LOGICAL_W,
     LOGICAL_H,
@@ -1334,5 +1719,6 @@
     suggestDefaultRange,
     buildShareModel,
     drawCard,
+    exportPngDataUrl,
   };
 })();

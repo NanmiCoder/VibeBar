@@ -1,0 +1,2283 @@
+//! Unified file-level incremental offline token scanner & persisted index (`token-index-v1.json.zst`).
+//!
+//! Key guarantees:
+//! - Pure offline read-only local log & SQLite scanning (zero OAuth, zero network).
+//! - Per-file `(mtime_secs, mtime_nanos, byte_len)` change stamps + 2s hot-file grace window:
+//!   unchanged historical session files are never opened, decompressed, or parsed again.
+//! - Exact cross-file deduplication preserved across all 6 CLI providers (Antigravity + Gemini CLI,
+//!   Codex, Claude Code, Grok, Kimi Code, MiniMax).
+//! - Per-provider parser versioning: bumping one provider never invalidates the other 5.
+//! - Strictly bounded worker pool (`<= 4` concurrent file parsers total across all providers).
+//! - Single-flight coalescing + generous freshness TTL (`150s`) + 0-change disk-write skip.
+
+use chrono::{Duration as ChronoDuration, Local, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::claude_quota::{self, ProviderTokenRecord as ClaudeTokenRecord};
+use crate::codex_quota;
+use crate::grok_quota;
+use crate::kimi_quota;
+use crate::minimax_quota::{self, MinimaxDbPaths};
+use crate::storage::{
+    ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEX, PROVIDER_GROK,
+    PROVIDER_KIMI, PROVIDER_MINIMAX,
+};
+use crate::token_usage::{
+    self, AntigravityCandidate, HeatmapUsageReport, LocalTokenUsageReport, TokenTotals, UsageEvent,
+    HEATMAP_SCAN_DAYS, HEATMAP_SCHEMA_VERSION, SCAN_DAYS,
+};
+
+// Re-alias chrono::Duration cleanly without colliding with std::time::Duration
+type Days = ChronoDuration;
+
+pub const TOKEN_INDEX_FILENAME: &str = "token-index-v1.json.zst";
+pub const TOKEN_INDEX_FORMAT_VERSION: u32 = 1;
+/// Retain turns from the last 105 days inside any parsed file entry so a file parsed during
+/// a Today or 30D scan never needs to be re-parsed when the user later opens 98D Share Studio.
+const PARSE_RETENTION_DAYS: i64 = 105;
+/// Files modified within 2 seconds of `scan_started` are parsed immediately for live accuracy
+/// and flagged `hot_on_last_scan = true` so they are re-verified once they settle (>2s old).
+const HOT_FILE_GRACE_SECS: u64 = 2;
+/// Maximum allowed decompressed index size (128 MiB) to guard against corrupt archives.
+const MAX_DECOMPRESSED_INDEX_BYTES: u64 = 128 * 1024 * 1024;
+/// Strict upper bound on concurrent file-parsing worker threads to keep CPU & SSD IOPS gentle.
+const MAX_SCAN_WORKERS: usize = 4;
+/// Default freshness window for non-forced Overview / Models / Share queries (2.5 minutes).
+pub const UI_FRESHNESS_TTL: Duration = Duration::from_secs(150);
+/// Coalesce window for back-to-back `force = true` requests (e.g. Manual Refresh firing both
+/// Overview and Share simultaneously).
+const FORCE_COALESCE_WINDOW: Duration = Duration::from_secs(2);
+/// Reuse window for Tray Today watcher right after a full/all-provider scan just ran.
+const TODAY_FAST_REUSE_TTL: Duration = Duration::from_secs(15);
+
+static SCAN_ID_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn expected_parser_version(provider: &str) -> u32 {
+    match provider {
+        PROVIDER_ANTIGRAVITY => 1,
+        PROVIDER_CODEX => 1,
+        PROVIDER_CLAUDE => 1,
+        PROVIDER_GROK => 1,
+        PROVIDER_KIMI => 1,
+        PROVIDER_MINIMAX => 1,
+        _ => 1,
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HeatmapScanProgressPayload {
+    pub scan_id: u64,
+    pub completed: usize,
+    pub total: usize,
+    pub provider: String,
+    pub completed_providers: Vec<String>,
+    pub active_providers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TokenScanStats {
+    pub sync_runs: u64,
+    pub files_parsed: u64,
+    pub files_cached: u64,
+    pub entries_pruned: u64,
+    pub index_writes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScanRoots {
+    pub home_dir: Option<PathBuf>,
+    pub codex_dir: Option<PathBuf>,
+    pub claude_projects_dir: Option<PathBuf>,
+    pub grok_roots: Vec<PathBuf>,
+    pub kimi_sessions_dir: Option<PathBuf>,
+    pub minimax_dbs: Option<MinimaxDbPaths>,
+}
+
+impl ScanRoots {
+    pub fn from_env() -> Self {
+        Self {
+            home_dir: dirs::home_dir(),
+            codex_dir: codex_quota::default_codex_dir(),
+            claude_projects_dir: claude_quota::default_claude_projects_dir(),
+            grok_roots: grok_quota::default_grok_session_roots(),
+            kimi_sessions_dir: kimi_quota::default_kimi_sessions_dir(),
+            minimax_dbs: minimax_quota::default_minimax_db_paths(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn under_home(home: &Path) -> Self {
+        Self {
+            home_dir: Some(home.to_path_buf()),
+            codex_dir: Some(home.join(".codex")),
+            claude_projects_dir: Some(home.join(".claude").join("projects")),
+            grok_roots: vec![
+                home.join(".grok").join("sessions"),
+                home.join(".grok").join("archived_sessions"),
+            ],
+            kimi_sessions_dir: Some(home.join(".kimi-code").join("sessions")),
+            minimax_dbs: Some(minimax_quota::minimax_db_paths_under(&home.join(".minimax"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileStamp {
+    pub mtime_secs: i64,
+    pub mtime_nanos: u32,
+    pub byte_len: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DailyModelTotals {
+    pub local_date: NaiveDate,
+    pub model: String,
+    pub totals: TokenTotals,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GeminiIndexedTurn {
+    pub local_date: NaiveDate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msg_id: Option<String>,
+    pub model: String,
+    pub totals: TokenTotals,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CodexIndexedTurn {
+    pub local_date: NaiveDate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resp_id: Option<String>,
+    pub model: String,
+    pub totals: TokenTotals,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClaudeIndexedTurn {
+    pub local_date: NaiveDate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msg_id: Option<String>,
+    pub model: String,
+    pub totals: TokenTotals,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GrokIndexedTurn {
+    pub local_date: NaiveDate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_id: Option<String>,
+    pub models: Vec<(String, TokenTotals)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "k")]
+pub enum IndexedPayload {
+    Antigravity {
+        db_path: String,
+        daily: Vec<DailyModelTotals>,
+    },
+    Gemini {
+        path: String,
+        session_id: String,
+        turns: Vec<GeminiIndexedTurn>,
+    },
+    Codex {
+        path: String,
+        is_zstd: bool,
+        logical_name: String,
+        turns: Vec<CodexIndexedTurn>,
+    },
+    Claude {
+        path: String,
+        turns: Vec<ClaudeIndexedTurn>,
+    },
+    Grok {
+        updates_path: String,
+        created_at: String,
+        is_subagent_child: bool,
+        turns: Vec<GrokIndexedTurn>,
+    },
+    Kimi {
+        session_key: String,
+        daily: Vec<DailyModelTotals>,
+    },
+    Minimax {
+        daily: Vec<DailyModelTotals>,
+        session_dates: Vec<(String, NaiveDate)>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IndexedEntry {
+    pub stamp: Vec<Option<FileStamp>>,
+    pub mtime_secs: i64,
+    pub mtime_nanos: u32,
+    #[serde(default)]
+    pub hot_on_last_scan: bool,
+    pub payload: IndexedPayload,
+}
+
+impl IndexedEntry {
+    fn modified_since(&self, cutoff: (i64, u32)) -> bool {
+        (self.mtime_secs, self.mtime_nanos) >= cutoff
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProviderIndexSection {
+    pub parser_version: u32,
+    /// Maximum horizon (in days, e.g. 1, 30, 98) already indexed on disk for this provider.
+    #[serde(default)]
+    pub covered_days: i64,
+    pub entries: BTreeMap<String, IndexedEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TokenIndex {
+    pub format_version: u32,
+    pub providers: BTreeMap<String, ProviderIndexSection>,
+}
+
+impl Default for TokenIndex {
+    fn default() -> Self {
+        let mut providers = BTreeMap::new();
+        for &p in ALL_PROVIDERS {
+            providers.insert(
+                p.to_string(),
+                ProviderIndexSection {
+                    parser_version: expected_parser_version(p),
+                    covered_days: 0,
+                    entries: BTreeMap::new(),
+                },
+            );
+        }
+        Self {
+            format_version: TOKEN_INDEX_FORMAT_VERSION,
+            providers,
+        }
+    }
+}
+
+impl TokenIndex {
+    /// Enforce format & per-provider parser versions. Returns `true` if any section was reset.
+    pub fn sanitize_versions(&mut self) -> bool {
+        if self.format_version != TOKEN_INDEX_FORMAT_VERSION {
+            *self = Self::default();
+            return true;
+        }
+        let mut mutated = false;
+        for &prov in ALL_PROVIDERS {
+            let expected = expected_parser_version(prov);
+            match self.providers.get_mut(prov) {
+                Some(sec) => {
+                    if sec.parser_version != expected {
+                        sec.parser_version = expected;
+                        sec.covered_days = 0;
+                        sec.entries.clear();
+                        mutated = true;
+                    }
+                }
+                None => {
+                    self.providers.insert(
+                        prov.to_string(),
+                        ProviderIndexSection {
+                            parser_version: expected,
+                            covered_days: 0,
+                            entries: BTreeMap::new(),
+                        },
+                    );
+                    mutated = true;
+                }
+            }
+        }
+        mutated
+    }
+}
+
+fn system_time_to_tuple(st: SystemTime) -> (i64, u32) {
+    match st.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(d) => (d.as_secs() as i64, d.subsec_nanos()),
+        Err(e) => {
+            let d = e.duration();
+            if d.subsec_nanos() == 0 {
+                (-(d.as_secs() as i64), 0)
+            } else {
+                (-(d.as_secs() as i64) - 1, 1_000_000_000 - d.subsec_nanos())
+            }
+        }
+    }
+}
+
+fn stat_file(path: &Path) -> Option<(FileStamp, SystemTime)> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta.modified().ok()?;
+    let (mtime_secs, mtime_nanos) = system_time_to_tuple(mtime);
+    Some((
+        FileStamp {
+            mtime_secs,
+            mtime_nanos,
+            byte_len: meta.len(),
+        },
+        mtime,
+    ))
+}
+
+fn is_mtime_hot(mtime: SystemTime, scan_started: SystemTime) -> bool {
+    match scan_started.duration_since(mtime) {
+        Ok(age) => age < Duration::from_secs(HOT_FILE_GRACE_SECS),
+        Err(_) => true,
+    }
+}
+
+fn inspect_composite_paths(
+    paths: &[&Path],
+    scan_started: SystemTime,
+) -> (Vec<Option<FileStamp>>, (i64, u32), bool) {
+    let mut stamps = Vec::with_capacity(paths.len());
+    let mut max_mtime: (i64, u32) = (i64::MIN, 0);
+    let mut any_hot = false;
+    for p in paths {
+        if let Some((st, mtime)) = stat_file(p) {
+            if (st.mtime_secs, st.mtime_nanos) > max_mtime {
+                max_mtime = (st.mtime_secs, st.mtime_nanos);
+            }
+            if is_mtime_hot(mtime, scan_started) {
+                any_hot = true;
+            }
+            stamps.push(Some(st));
+        } else {
+            stamps.push(None);
+        }
+    }
+    (stamps, max_mtime, any_hot)
+}
+
+fn load_index_from_disk(path: &Path) -> Option<TokenIndex> {
+    let file = File::open(path).ok()?;
+    let decoder = zstd::stream::read::Decoder::new(file).ok()?;
+    let mut json_bytes = Vec::new();
+    decoder
+        .take(MAX_DECOMPRESSED_INDEX_BYTES + 1)
+        .read_to_end(&mut json_bytes)
+        .ok()?;
+    if json_bytes.len() as u64 > MAX_DECOMPRESSED_INDEX_BYTES {
+        return None;
+    }
+    let mut index: TokenIndex = serde_json::from_slice(&json_bytes).ok()?;
+    let _ = index.sanitize_versions();
+    Some(index)
+}
+
+fn save_index_to_disk(path: &Path, index: &TokenIndex) -> Result<(), String> {
+    let json_bytes =
+        serde_json::to_vec(index).map_err(|e| format!("Failed to serialize token index: {e}"))?;
+    let compressed = zstd::stream::encode_all(json_bytes.as_slice(), 3)
+        .map_err(|e| format!("Failed to compress token index: {e}"))?;
+    crate::storage::write_atomic_bytes(path, &compressed)
+}
+
+fn aggregate_daily_models<I>(iter: I) -> Vec<DailyModelTotals>
+where
+    I: IntoIterator<Item = (NaiveDate, String, TokenTotals)>,
+{
+    let mut map: BTreeMap<(NaiveDate, String), TokenTotals> = BTreeMap::new();
+    for (date, model, tot) in iter {
+        if tot.total_tokens == 0 {
+            continue;
+        }
+        map.entry((date, model)).or_default().add(&tot);
+    }
+    map.into_iter()
+        .map(|((local_date, model), totals)| DailyModelTotals {
+            local_date,
+            model,
+            totals,
+        })
+        .collect()
+}
+
+enum DirtyJobSpec {
+    Antigravity {
+        entry_key: String,
+        cand: AntigravityCandidate,
+        stamp: Vec<Option<FileStamp>>,
+        mtime: (i64, u32),
+        hot: bool,
+    },
+    Gemini {
+        entry_key: String,
+        path: PathBuf,
+        stamp: Vec<Option<FileStamp>>,
+        mtime: (i64, u32),
+        hot: bool,
+    },
+    Codex {
+        entry_key: String,
+        path: PathBuf,
+        stamp: Vec<Option<FileStamp>>,
+        mtime: (i64, u32),
+        hot: bool,
+    },
+    Claude {
+        entry_key: String,
+        path: PathBuf,
+        stamp: Vec<Option<FileStamp>>,
+        mtime: (i64, u32),
+        hot: bool,
+    },
+    Grok {
+        entry_key: String,
+        cand: grok_quota::GrokCandidateSession,
+        stamp: Vec<Option<FileStamp>>,
+        mtime: (i64, u32),
+        hot: bool,
+    },
+    Kimi {
+        entry_key: String,
+        cand: kimi_quota::KimiCandidateFile,
+        stamp: Vec<Option<FileStamp>>,
+        mtime: (i64, u32),
+        hot: bool,
+    },
+    Minimax {
+        entry_key: String,
+        paths: MinimaxDbPaths,
+        stamp: Vec<Option<FileStamp>>,
+        mtime: (i64, u32),
+        hot: bool,
+    },
+}
+
+struct DirtyJob {
+    provider_idx: usize,
+    provider: &'static str,
+    spec: DirtyJobSpec,
+}
+
+impl DirtyJob {
+    fn execute(&self, retention_cutoff_date: NaiveDate) -> (&'static str, String, IndexedEntry) {
+        match &self.spec {
+            DirtyJobSpec::Antigravity {
+                entry_key,
+                cand,
+                stamp,
+                mtime,
+                hot,
+            } => {
+                let evs = token_usage::scan_single_antigravity_session(
+                    &cand.uuid,
+                    &cand.db_path,
+                    &cand.transcript_full,
+                    &cand.transcript_compact,
+                    retention_cutoff_date,
+                );
+                let daily = aggregate_daily_models(
+                    evs.into_iter().map(|e| (e.local_date, e.model, e.totals)),
+                );
+                (
+                    self.provider,
+                    entry_key.clone(),
+                    IndexedEntry {
+                        stamp: stamp.clone(),
+                        mtime_secs: mtime.0,
+                        mtime_nanos: mtime.1,
+                        hot_on_last_scan: *hot,
+                        payload: IndexedPayload::Antigravity {
+                            db_path: cand.db_path.to_string_lossy().into_owned(),
+                            daily,
+                        },
+                    },
+                )
+            }
+            DirtyJobSpec::Gemini {
+                entry_key,
+                path,
+                stamp,
+                mtime,
+                hot,
+            } => {
+                let (session_id, parsed_turns) =
+                    token_usage::parse_gemini_candidate_file(path, retention_cutoff_date);
+                let turns = parsed_turns
+                    .into_iter()
+                    .map(|t| GeminiIndexedTurn {
+                        local_date: t.local_date,
+                        msg_id: t.msg_id,
+                        model: t.model,
+                        totals: t.totals,
+                    })
+                    .collect();
+                (
+                    self.provider,
+                    entry_key.clone(),
+                    IndexedEntry {
+                        stamp: stamp.clone(),
+                        mtime_secs: mtime.0,
+                        mtime_nanos: mtime.1,
+                        hot_on_last_scan: *hot,
+                        payload: IndexedPayload::Gemini {
+                            path: path.to_string_lossy().into_owned(),
+                            session_id,
+                            turns,
+                        },
+                    },
+                )
+            }
+            DirtyJobSpec::Codex {
+                entry_key,
+                path,
+                stamp,
+                mtime,
+                hot,
+            } => {
+                let tagged = codex_quota::parse_codex_rollout_file(path, retention_cutoff_date);
+                let turns = tagged
+                    .into_iter()
+                    .filter(|(_, rec)| rec.total_tokens > 0)
+                    .map(|(resp_id, rec)| CodexIndexedTurn {
+                        local_date: rec.local_date,
+                        resp_id,
+                        model: token_usage::pretty_model_name(&rec.model),
+                        totals: TokenTotals {
+                            input_tokens: rec.input_tokens,
+                            cached_input_tokens: rec.cached_input_tokens,
+                            output_tokens: rec.output_tokens,
+                            reasoning_tokens: rec.reasoning_tokens,
+                            total_tokens: rec.total_tokens,
+                            turns: rec.turns,
+                        },
+                    })
+                    .collect();
+                (
+                    self.provider,
+                    entry_key.clone(),
+                    IndexedEntry {
+                        stamp: stamp.clone(),
+                        mtime_secs: mtime.0,
+                        mtime_nanos: mtime.1,
+                        hot_on_last_scan: *hot,
+                        payload: IndexedPayload::Codex {
+                            path: path.to_string_lossy().into_owned(),
+                            is_zstd: codex_quota::is_zstd_rollout_file(path),
+                            logical_name: codex_quota::logical_rollout_name(path),
+                            turns,
+                        },
+                    },
+                )
+            }
+            DirtyJobSpec::Claude {
+                entry_key,
+                path,
+                stamp,
+                mtime,
+                hot,
+            } => {
+                let parsed = claude_quota::parse_claude_jsonl_file(path, retention_cutoff_date);
+                let turns = parsed
+                    .into_iter()
+                    .filter(|(_, rec)| rec.total_tokens > 0)
+                    .map(|(msg_id, rec)| ClaudeIndexedTurn {
+                        local_date: rec.local_date,
+                        msg_id,
+                        model: token_usage::pretty_model_name(&rec.model),
+                        totals: TokenTotals {
+                            input_tokens: rec.input_tokens,
+                            cached_input_tokens: rec.cached_input_tokens,
+                            output_tokens: rec.output_tokens,
+                            reasoning_tokens: rec.reasoning_tokens,
+                            total_tokens: rec.total_tokens,
+                            turns: rec.turns,
+                        },
+                    })
+                    .collect();
+                (
+                    self.provider,
+                    entry_key.clone(),
+                    IndexedEntry {
+                        stamp: stamp.clone(),
+                        mtime_secs: mtime.0,
+                        mtime_nanos: mtime.1,
+                        hot_on_last_scan: *hot,
+                        payload: IndexedPayload::Claude {
+                            path: path.to_string_lossy().into_owned(),
+                            turns,
+                        },
+                    },
+                )
+            }
+            DirtyJobSpec::Grok {
+                entry_key,
+                cand,
+                stamp,
+                mtime,
+                hot,
+            } => {
+                let parsed = grok_quota::parse_grok_session(cand, retention_cutoff_date);
+                let turns = parsed
+                    .turns
+                    .into_iter()
+                    .map(|t| GrokIndexedTurn {
+                        local_date: t.local_date,
+                        prompt_id: t.prompt_id,
+                        models: t
+                            .records
+                            .into_iter()
+                            .filter(|r| r.total_tokens > 0)
+                            .map(|r| {
+                                (
+                                    token_usage::pretty_model_name(&r.model),
+                                    TokenTotals {
+                                        input_tokens: r.input_tokens,
+                                        cached_input_tokens: r.cached_input_tokens,
+                                        output_tokens: r.output_tokens,
+                                        reasoning_tokens: r.reasoning_tokens,
+                                        total_tokens: r.total_tokens,
+                                        turns: r.turns,
+                                    },
+                                )
+                            })
+                            .collect(),
+                    })
+                    .collect();
+                (
+                    self.provider,
+                    entry_key.clone(),
+                    IndexedEntry {
+                        stamp: stamp.clone(),
+                        mtime_secs: mtime.0,
+                        mtime_nanos: mtime.1,
+                        hot_on_last_scan: *hot,
+                        payload: IndexedPayload::Grok {
+                            updates_path: cand.updates_path.to_string_lossy().into_owned(),
+                            created_at: parsed.created_at,
+                            is_subagent_child: parsed.is_subagent_child,
+                            turns,
+                        },
+                    },
+                )
+            }
+            DirtyJobSpec::Kimi {
+                entry_key,
+                cand,
+                stamp,
+                mtime,
+                hot,
+            } => {
+                let recs = kimi_quota::parse_kimi_wire_file(&cand.wire_path, retention_cutoff_date);
+                let daily = aggregate_daily_models(recs.into_iter().map(|r| {
+                    (
+                        r.local_date,
+                        token_usage::pretty_model_name(&r.model),
+                        TokenTotals {
+                            input_tokens: r.input_tokens,
+                            cached_input_tokens: r.cached_input_tokens,
+                            output_tokens: r.output_tokens,
+                            reasoning_tokens: r.reasoning_tokens,
+                            total_tokens: r.total_tokens,
+                            turns: r.turns,
+                        },
+                    )
+                }));
+                (
+                    self.provider,
+                    entry_key.clone(),
+                    IndexedEntry {
+                        stamp: stamp.clone(),
+                        mtime_secs: mtime.0,
+                        mtime_nanos: mtime.1,
+                        hot_on_last_scan: *hot,
+                        payload: IndexedPayload::Kimi {
+                            session_key: cand.session_key.clone(),
+                            daily,
+                        },
+                    },
+                )
+            }
+            DirtyJobSpec::Minimax {
+                entry_key,
+                paths,
+                stamp,
+                mtime,
+                hot,
+            } => {
+                let retention_sys = SystemTime::UNIX_EPOCH;
+                let rows =
+                    minimax_quota::scan_minimax_dbs_rows(paths, retention_cutoff_date, retention_sys);
+                let mut sess_dates_set: HashSet<(String, NaiveDate)> = HashSet::new();
+                let mut tuples = Vec::with_capacity(rows.len());
+                for row in rows {
+                    if !row.session_id.is_empty() {
+                        sess_dates_set.insert((row.session_id, row.local_date));
+                    }
+                    let r = row.record;
+                    tuples.push((
+                        r.local_date,
+                        token_usage::pretty_model_name(&r.model),
+                        TokenTotals {
+                            input_tokens: r.input_tokens,
+                            cached_input_tokens: r.cached_input_tokens,
+                            output_tokens: r.output_tokens,
+                            reasoning_tokens: r.reasoning_tokens,
+                            total_tokens: r.total_tokens,
+                            turns: r.turns,
+                        },
+                    ));
+                }
+                let daily = aggregate_daily_models(tuples);
+                let mut session_dates: Vec<(String, NaiveDate)> = sess_dates_set.into_iter().collect();
+                session_dates.sort();
+                (
+                    self.provider,
+                    entry_key.clone(),
+                    IndexedEntry {
+                        stamp: stamp.clone(),
+                        mtime_secs: mtime.0,
+                        mtime_nanos: mtime.1,
+                        hot_on_last_scan: *hot,
+                        payload: IndexedPayload::Minimax {
+                            daily,
+                            session_dates,
+                        },
+                    },
+                )
+            }
+        }
+    }
+}
+
+fn cutoff_sys_for_horizon(today: NaiveDate, horizon_days: i64, now_sys: SystemTime) -> SystemTime {
+    if horizon_days <= 1 {
+        token_usage::today_cutoff_system_time(today)
+    } else if horizon_days <= SCAN_DAYS {
+        now_sys
+            .checked_sub(Duration::from_secs((SCAN_DAYS as u64 + 1) * 86_400))
+            .unwrap_or(SystemTime::UNIX_EPOCH)
+    } else {
+        now_sys
+            .checked_sub(Duration::from_secs((HEATMAP_SCAN_DAYS as u64 + 2) * 86_400))
+            .unwrap_or(SystemTime::UNIX_EPOCH)
+    }
+}
+
+fn is_cache_hit(
+    existing: Option<&IndexedEntry>,
+    stamp: &[Option<FileStamp>],
+    hot_now: bool,
+) -> bool {
+    let Some(ex) = existing else {
+        return false;
+    };
+    !ex.hot_on_last_scan && !hot_now && ex.stamp.as_slice() == stamp
+}
+
+struct ProviderDiscoveryPlan {
+    provider: &'static str,
+    horizon_days: i64,
+    scan_cutoff_tuple: (i64, u32),
+    seen_keys: HashSet<String>,
+    dirty_specs: Vec<DirtyJobSpec>,
+    cached_hits: u64,
+}
+
+fn discover_provider_plan(
+    provider: &'static str,
+    horizon_days: i64,
+    today: NaiveDate,
+    scan_started: SystemTime,
+    roots: &ScanRoots,
+    existing_section: &ProviderIndexSection,
+) -> ProviderDiscoveryPlan {
+    let scan_cutoff_sys = cutoff_sys_for_horizon(today, horizon_days, scan_started);
+    let scan_cutoff_tuple = system_time_to_tuple(scan_cutoff_sys);
+    let mut seen_keys = HashSet::new();
+    let mut dirty_specs = Vec::new();
+    let mut cached_hits = 0u64;
+
+    match provider {
+        PROVIDER_ANTIGRAVITY => {
+            if let Some(ref home) = roots.home_dir {
+                for cand in token_usage::collect_antigravity_candidates(home, scan_cutoff_sys) {
+                    let entry_key = format!("agy:{}", cand.key);
+                    let (stamp, mtime, hot) = inspect_composite_paths(
+                        &[
+                            &cand.db_path,
+                            &cand.wal_path,
+                            &cand.transcript_full,
+                            &cand.transcript_compact,
+                        ],
+                        scan_started,
+                    );
+                    if mtime.0 == i64::MIN {
+                        continue;
+                    }
+                    seen_keys.insert(entry_key.clone());
+                    let existing = existing_section.entries.get(&entry_key);
+                    let same_db_path = existing.is_some_and(|e| match &e.payload {
+                        IndexedPayload::Antigravity { db_path, .. } => {
+                            db_path == &cand.db_path.to_string_lossy()
+                        }
+                        _ => false,
+                    });
+                    if same_db_path && is_cache_hit(existing, &stamp, hot) {
+                        cached_hits += 1;
+                    } else {
+                        dirty_specs.push(DirtyJobSpec::Antigravity {
+                            entry_key,
+                            cand,
+                            stamp,
+                            mtime,
+                            hot,
+                        });
+                    }
+                }
+
+                for path in token_usage::collect_gemini_candidates(home, scan_cutoff_sys) {
+                    let entry_key = format!("gem:{}", path.to_string_lossy());
+                    let (stamp, mtime, hot) = inspect_composite_paths(&[&path], scan_started);
+                    if mtime.0 == i64::MIN {
+                        continue;
+                    }
+                    seen_keys.insert(entry_key.clone());
+                    let existing = existing_section.entries.get(&entry_key);
+                    if is_cache_hit(existing, &stamp, hot) {
+                        cached_hits += 1;
+                    } else {
+                        dirty_specs.push(DirtyJobSpec::Gemini {
+                            entry_key,
+                            path,
+                            stamp,
+                            mtime,
+                            hot,
+                        });
+                    }
+                }
+            }
+        }
+        PROVIDER_CODEX => {
+            if let Some(ref codex_dir) = roots.codex_dir {
+                for path in
+                    codex_quota::collect_codex_rollout_candidates(codex_dir, scan_cutoff_sys)
+                {
+                    let entry_key = path.to_string_lossy().into_owned();
+                    let (stamp, mtime, hot) = inspect_composite_paths(&[&path], scan_started);
+                    if mtime.0 == i64::MIN {
+                        continue;
+                    }
+                    seen_keys.insert(entry_key.clone());
+                    let existing = existing_section.entries.get(&entry_key);
+                    if is_cache_hit(existing, &stamp, hot) {
+                        cached_hits += 1;
+                    } else {
+                        dirty_specs.push(DirtyJobSpec::Codex {
+                            entry_key,
+                            path,
+                            stamp,
+                            mtime,
+                            hot,
+                        });
+                    }
+                }
+            }
+        }
+        PROVIDER_CLAUDE => {
+            if let Some(ref projects_dir) = roots.claude_projects_dir {
+                for path in
+                    claude_quota::collect_claude_jsonl_candidates(projects_dir, scan_cutoff_sys)
+                {
+                    let entry_key = path.to_string_lossy().into_owned();
+                    let (stamp, mtime, hot) = inspect_composite_paths(&[&path], scan_started);
+                    if mtime.0 == i64::MIN {
+                        continue;
+                    }
+                    seen_keys.insert(entry_key.clone());
+                    let existing = existing_section.entries.get(&entry_key);
+                    if is_cache_hit(existing, &stamp, hot) {
+                        cached_hits += 1;
+                    } else {
+                        dirty_specs.push(DirtyJobSpec::Claude {
+                            entry_key,
+                            path,
+                            stamp,
+                            mtime,
+                            hot,
+                        });
+                    }
+                }
+            }
+        }
+        PROVIDER_GROK => {
+            for cand in
+                grok_quota::collect_grok_session_candidates(&roots.grok_roots, scan_cutoff_sys)
+            {
+                let entry_key = cand.updates_path.to_string_lossy().into_owned();
+                let Some((_, updates_st)) = stat_file(&cand.updates_path) else {
+                    continue;
+                };
+                let updates_mtime = system_time_to_tuple(updates_st);
+                let (stamp, _, hot) = inspect_composite_paths(
+                    &[&cand.updates_path, &cand.summary_path],
+                    scan_started,
+                );
+                seen_keys.insert(entry_key.clone());
+                let existing = existing_section.entries.get(&entry_key);
+                if is_cache_hit(existing, &stamp, hot) {
+                    cached_hits += 1;
+                } else {
+                    dirty_specs.push(DirtyJobSpec::Grok {
+                        entry_key,
+                        cand,
+                        stamp,
+                        mtime: updates_mtime,
+                        hot,
+                    });
+                }
+            }
+        }
+        PROVIDER_KIMI => {
+            if let Some(ref sessions_dir) = roots.kimi_sessions_dir {
+                for cand in kimi_quota::collect_kimi_wire_candidates(sessions_dir, scan_cutoff_sys)
+                {
+                    let entry_key = cand.wire_path.to_string_lossy().into_owned();
+                    let (stamp, mtime, hot) =
+                        inspect_composite_paths(&[&cand.wire_path], scan_started);
+                    if mtime.0 == i64::MIN {
+                        continue;
+                    }
+                    seen_keys.insert(entry_key.clone());
+                    let existing = existing_section.entries.get(&entry_key);
+                    if is_cache_hit(existing, &stamp, hot) {
+                        cached_hits += 1;
+                    } else {
+                        dirty_specs.push(DirtyJobSpec::Kimi {
+                            entry_key,
+                            cand,
+                            stamp,
+                            mtime,
+                            hot,
+                        });
+                    }
+                }
+            }
+        }
+        PROVIDER_MINIMAX => {
+            if let Some(ref db_paths) = roots.minimax_dbs {
+                let (stamp, mtime, hot) = inspect_composite_paths(
+                    &[
+                        &db_paths.v2_db,
+                        &db_paths.v2_wal,
+                        &db_paths.legacy_db,
+                        &db_paths.legacy_wal,
+                    ],
+                    scan_started,
+                );
+                if mtime.0 != i64::MIN {
+                    let entry_key = String::from("minimax:dbs");
+                    seen_keys.insert(entry_key.clone());
+                    let existing = existing_section.entries.get(&entry_key);
+                    if is_cache_hit(existing, &stamp, hot) {
+                        cached_hits += 1;
+                    } else {
+                        dirty_specs.push(DirtyJobSpec::Minimax {
+                            entry_key,
+                            paths: db_paths.clone(),
+                            stamp,
+                            mtime,
+                            hot,
+                        });
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    ProviderDiscoveryPlan {
+        provider,
+        horizon_days,
+        scan_cutoff_tuple,
+        seen_keys,
+        dirty_specs,
+        cached_hits,
+    }
+}
+
+struct SyncOutcome {
+    parsed_files: u64,
+    cached_hits: u64,
+    pruned_entries: u64,
+    mutated: bool,
+}
+
+fn execute_sync_plans<F>(
+    index: &mut TokenIndex,
+    mut plans: Vec<ProviderDiscoveryPlan>,
+    progress_providers: &[&'static str],
+    scan_id: u64,
+    today: NaiveDate,
+    scan_started: SystemTime,
+    on_progress: F,
+) -> SyncOutcome
+where
+    F: Fn(HeatmapScanProgressPayload) + Send + Sync,
+{
+    let retention_cutoff_date = today - Days::days(PARSE_RETENTION_DAYS);
+    let retention_cutoff_sys = scan_started
+        .checked_sub(Duration::from_secs(
+            (PARSE_RETENTION_DAYS as u64 + 2) * 86_400,
+        ))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let retention_cutoff_tuple = system_time_to_tuple(retention_cutoff_sys);
+
+    // Order plans from fewest dirty files to most dirty files so fast/cached providers
+    // complete immediately and advance progress indicators smoothly while heavier logs stream.
+    plans.sort_by_key(|p| p.dirty_specs.len());
+
+    let total_progress = progress_providers.len();
+    let progress_tracker: Mutex<Vec<String>> = Mutex::new(Vec::with_capacity(total_progress));
+
+    let emit_provider_done = |prov: &'static str| {
+        if total_progress == 0 || !progress_providers.contains(&prov) {
+            return;
+        }
+        let payload = {
+            let mut done = progress_tracker.lock().unwrap();
+            if done.iter().any(|p| p == prov) {
+                return;
+            }
+            done.push(prov.to_string());
+            let completed_providers = done.clone();
+            let active_providers: Vec<String> = progress_providers
+                .iter()
+                .filter(|&&p| !completed_providers.iter().any(|c| c == p))
+                .map(|&p| p.to_string())
+                .collect();
+            HeatmapScanProgressPayload {
+                scan_id,
+                completed: completed_providers.len(),
+                total: total_progress,
+                provider: prov.to_string(),
+                completed_providers,
+                active_providers,
+            }
+        };
+        on_progress(payload);
+    };
+
+    // Any progress provider that wasn't even in `plans` (already fresh in RAM) finishes first.
+    let planned_set: HashSet<&'static str> = plans.iter().map(|p| p.provider).collect();
+    for &prov in progress_providers {
+        if !planned_set.contains(prov) {
+            emit_provider_done(prov);
+        }
+    }
+
+    let mut remaining_per_plan: Vec<AtomicUsize> = Vec::with_capacity(plans.len());
+    let mut flat_jobs: Vec<DirtyJob> = Vec::new();
+    let mut cached_hits = 0u64;
+
+    for (idx, plan) in plans.iter_mut().enumerate() {
+        cached_hits += plan.cached_hits;
+        let count = plan.dirty_specs.len();
+        remaining_per_plan.push(AtomicUsize::new(count));
+        if count == 0 {
+            emit_provider_done(plan.provider);
+        } else {
+            let specs = std::mem::take(&mut plan.dirty_specs);
+            for spec in specs {
+                flat_jobs.push(DirtyJob {
+                    provider_idx: idx,
+                    provider: plan.provider,
+                    spec,
+                });
+            }
+        }
+    }
+
+    let parsed_files = flat_jobs.len() as u64;
+    let parsed_entries: Vec<(&'static str, String, IndexedEntry)> = if flat_jobs.is_empty() {
+        Vec::new()
+    } else if flat_jobs.len() == 1 {
+        let job = &flat_jobs[0];
+        let out = job.execute(retention_cutoff_date);
+        if remaining_per_plan[job.provider_idx].fetch_sub(1, Ordering::AcqRel) == 1 {
+            emit_provider_done(job.provider);
+        }
+        vec![out]
+    } else {
+        let worker_count = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(MAX_SCAN_WORKERS)
+            .clamp(1, MAX_SCAN_WORKERS)
+            .min(flat_jobs.len());
+        let cursor = AtomicUsize::new(0);
+        let cursor_ref = &cursor;
+        let jobs_ref = &flat_jobs;
+        let rem_ref = &remaining_per_plan;
+        let emit_ref = &emit_provider_done;
+
+        std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(worker_count);
+            for _ in 0..worker_count {
+                handles.push(s.spawn(move || {
+                    let mut local_out = Vec::new();
+                    loop {
+                        let i = cursor_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some(job) = jobs_ref.get(i) else {
+                            break;
+                        };
+                        let res = job.execute(retention_cutoff_date);
+                        if rem_ref[job.provider_idx].fetch_sub(1, Ordering::AcqRel) == 1 {
+                            emit_ref(job.provider);
+                        }
+                        local_out.push(res);
+                    }
+                    local_out
+                }));
+            }
+            let mut merged = Vec::with_capacity(flat_jobs.len());
+            for h in handles {
+                if let Ok(part) = h.join() {
+                    merged.extend(part);
+                }
+            }
+            merged
+        })
+    };
+
+    let mut mutated = parsed_files > 0;
+    for (provider, key, entry) in parsed_entries {
+        if let Some(section) = index.providers.get_mut(provider) {
+            section.entries.insert(key, entry);
+        }
+    }
+
+    let mut pruned_entries = 0u64;
+    for plan in &plans {
+        let Some(section) = index.providers.get_mut(plan.provider) else {
+            continue;
+        };
+        let before = section.entries.len();
+        section.entries.retain(|key, entry| {
+            if plan.seen_keys.contains(key) {
+                return true;
+            }
+            if !entry.modified_since(retention_cutoff_tuple) {
+                return false;
+            }
+            if plan.provider == PROVIDER_MINIMAX {
+                // `minimax:dbs` is only absent from `seen_keys` when both SQLite files are gone.
+                return false;
+            }
+            if entry.modified_since(plan.scan_cutoff_tuple) {
+                return false;
+            }
+            true
+        });
+        let removed = before.saturating_sub(section.entries.len()) as u64;
+        if removed > 0 {
+            pruned_entries += removed;
+            mutated = true;
+        }
+        if plan.horizon_days > section.covered_days {
+            section.covered_days = plan.horizon_days;
+            mutated = true;
+        }
+    }
+
+    SyncOutcome {
+        parsed_files,
+        cached_hits,
+        pruned_entries,
+        mutated,
+    }
+}
+
+#[derive(Default)]
+struct ProjectedData {
+    events: Vec<UsageEvent>,
+    antigravity_sessions: u64,
+    gemini_sessions: u64,
+    codex_sessions: u64,
+    claude_sessions: u64,
+    grok_sessions: u64,
+    kimi_sessions: u64,
+    minimax_sessions: u64,
+}
+
+fn project_from_index(
+    index: &TokenIndex,
+    filter: &str,
+    query_cutoff_date: NaiveDate,
+    query_cutoff_sys: SystemTime,
+) -> ProjectedData {
+    let cutoff_tuple = system_time_to_tuple(query_cutoff_sys);
+    let mut out = ProjectedData::default();
+
+    let want_agy = filter == "all" || filter == PROVIDER_ANTIGRAVITY;
+    let want_codex = filter == "all" || filter == PROVIDER_CODEX;
+    let want_claude = filter == "all" || filter == PROVIDER_CLAUDE;
+    let want_grok = filter == "all" || filter == PROVIDER_GROK;
+    let want_kimi = filter == "all" || filter == PROVIDER_KIMI;
+    let want_minimax = filter == "all" || filter == PROVIDER_MINIMAX;
+
+    if want_agy {
+        if let Some(sec) = index.providers.get(PROVIDER_ANTIGRAVITY) {
+            // Collect `.jsonl` Gemini paths so superseded `.json` siblings are skipped even across partial syncs.
+            let mut gemini_jsonl_stems: HashSet<String> = HashSet::new();
+            for entry in sec.entries.values() {
+                if let IndexedPayload::Gemini { path, .. } = &entry.payload {
+                    if let Some(stem) = path.strip_suffix(".jsonl") {
+                        gemini_jsonl_stems.insert(stem.to_string());
+                    }
+                }
+            }
+
+            let mut seen_gemini_msgs: HashSet<(String, String)> = HashSet::new();
+            for entry in sec.entries.values() {
+                if !entry.modified_since(cutoff_tuple) {
+                    continue;
+                }
+                match &entry.payload {
+                    IndexedPayload::Antigravity { daily, .. } => {
+                        let mut has_any = false;
+                        for row in daily {
+                            if row.local_date < query_cutoff_date {
+                                continue;
+                            }
+                            has_any = true;
+                            out.events.push(UsageEvent {
+                                local_date: row.local_date,
+                                source: "antigravity",
+                                model: row.model.clone(),
+                                totals: row.totals.clone(),
+                            });
+                        }
+                        if has_any {
+                            out.antigravity_sessions += 1;
+                        }
+                    }
+                    IndexedPayload::Gemini {
+                        path,
+                        session_id,
+                        turns,
+                    } => {
+                        if let Some(stem) = path.strip_suffix(".json") {
+                            if gemini_jsonl_stems.contains(stem) {
+                                continue;
+                            }
+                        }
+                        let mut session_has_event = false;
+                        for turn in turns {
+                            if turn.local_date < query_cutoff_date {
+                                continue;
+                            }
+                            if let Some(ref msg_id) = turn.msg_id {
+                                if !session_id.is_empty()
+                                    && !seen_gemini_msgs
+                                        .insert((session_id.clone(), msg_id.clone()))
+                                {
+                                    continue;
+                                }
+                            }
+                            session_has_event = true;
+                            out.events.push(UsageEvent {
+                                local_date: turn.local_date,
+                                source: "gemini",
+                                model: turn.model.clone(),
+                                totals: turn.totals.clone(),
+                            });
+                        }
+                        if session_has_event {
+                            out.gemini_sessions += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if want_codex {
+        if let Some(sec) = index.providers.get(PROVIDER_CODEX) {
+            let mut codex_entries: Vec<(&str, bool, &str, &[CodexIndexedTurn])> = sec
+                .entries
+                .values()
+                .filter(|e| e.modified_since(cutoff_tuple))
+                .filter_map(|e| match &e.payload {
+                    IndexedPayload::Codex {
+                        path,
+                        is_zstd,
+                        logical_name,
+                        turns,
+                    } => Some((
+                        path.as_str(),
+                        *is_zstd,
+                        logical_name.as_str(),
+                        turns.as_slice(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+
+            codex_entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
+
+            let mut seen_logical: HashSet<&str> = HashSet::new();
+            let mut seen_resp_ids: HashSet<&str> = HashSet::new();
+
+            for (_, _, logical_name, turns) in codex_entries {
+                if !logical_name.is_empty() && !seen_logical.insert(logical_name) {
+                    continue;
+                }
+                let mut file_accepted = false;
+                for turn in turns {
+                    if turn.local_date < query_cutoff_date || turn.totals.total_tokens == 0 {
+                        continue;
+                    }
+                    if let Some(ref id) = turn.resp_id {
+                        if !seen_resp_ids.insert(id.as_str()) {
+                            continue;
+                        }
+                    }
+                    file_accepted = true;
+                    out.events.push(UsageEvent {
+                        local_date: turn.local_date,
+                        source: "codex",
+                        model: turn.model.clone(),
+                        totals: turn.totals.clone(),
+                    });
+                }
+                if file_accepted {
+                    out.codex_sessions += 1;
+                }
+            }
+        }
+    }
+
+    if want_claude {
+        if let Some(sec) = index.providers.get(PROVIDER_CLAUDE) {
+            // `BTreeMap` iterates keys in sorted lexicographical path order, matching `files.sort()`.
+            let mut deduped: Vec<ClaudeTokenRecord> = Vec::new();
+            let mut id_to_idx: HashMap<&str, usize> = HashMap::new();
+
+            for entry in sec.entries.values() {
+                if !entry.modified_since(cutoff_tuple) {
+                    continue;
+                }
+                let IndexedPayload::Claude { turns, .. } = &entry.payload else {
+                    continue;
+                };
+                let mut file_has_usage = false;
+                for turn in turns {
+                    if turn.local_date < query_cutoff_date || turn.totals.total_tokens == 0 {
+                        continue;
+                    }
+                    let rec = ClaudeTokenRecord {
+                        local_date: turn.local_date,
+                        model: turn.model.clone(),
+                        input_tokens: turn.totals.input_tokens,
+                        cached_input_tokens: turn.totals.cached_input_tokens,
+                        output_tokens: turn.totals.output_tokens,
+                        reasoning_tokens: turn.totals.reasoning_tokens,
+                        total_tokens: turn.totals.total_tokens,
+                        turns: turn.totals.turns,
+                    };
+                    if let Some(ref id) = turn.msg_id {
+                        if let Some(&idx) = id_to_idx.get(id.as_str()) {
+                            if claude_quota::claude_record_wins(&rec, &deduped[idx]) {
+                                deduped[idx] = rec;
+                            }
+                        } else {
+                            id_to_idx.insert(id.as_str(), deduped.len());
+                            deduped.push(rec);
+                            file_has_usage = true;
+                        }
+                    } else {
+                        deduped.push(rec);
+                        file_has_usage = true;
+                    }
+                }
+                if file_has_usage {
+                    out.claude_sessions += 1;
+                }
+            }
+
+            for rec in deduped {
+                out.events.push(UsageEvent {
+                    local_date: rec.local_date,
+                    source: "claude",
+                    model: rec.model,
+                    totals: TokenTotals {
+                        input_tokens: rec.input_tokens,
+                        cached_input_tokens: rec.cached_input_tokens,
+                        output_tokens: rec.output_tokens,
+                        reasoning_tokens: rec.reasoning_tokens,
+                        total_tokens: rec.total_tokens,
+                        turns: rec.turns,
+                    },
+                });
+            }
+        }
+    }
+
+    if want_grok {
+        if let Some(sec) = index.providers.get(PROVIDER_GROK) {
+            let mut grok_sessions: Vec<(&str, &str, &[GrokIndexedTurn])> = sec
+                .entries
+                .values()
+                .filter(|e| e.modified_since(cutoff_tuple))
+                .filter_map(|e| match &e.payload {
+                    IndexedPayload::Grok {
+                        updates_path,
+                        created_at,
+                        is_subagent_child,
+                        turns,
+                    } if !*is_subagent_child => {
+                        Some((created_at.as_str(), updates_path.as_str(), turns.as_slice()))
+                    }
+                    _ => None,
+                })
+                .collect();
+
+            grok_sessions.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
+
+            let mut seen_prompts: HashSet<&str> = HashSet::new();
+            for (_, _, turns) in grok_sessions {
+                let mut session_has_event = false;
+                for turn in turns {
+                    if turn.local_date < query_cutoff_date {
+                        continue;
+                    }
+                    if let Some(ref pid) = turn.prompt_id {
+                        if !seen_prompts.insert(pid.as_str()) {
+                            continue;
+                        }
+                    }
+                    for (model, totals) in &turn.models {
+                        if totals.total_tokens == 0 {
+                            continue;
+                        }
+                        session_has_event = true;
+                        out.events.push(UsageEvent {
+                            local_date: turn.local_date,
+                            source: "grok",
+                            model: model.clone(),
+                            totals: totals.clone(),
+                        });
+                    }
+                }
+                if session_has_event {
+                    out.grok_sessions += 1;
+                }
+            }
+        }
+    }
+
+    if want_kimi {
+        if let Some(sec) = index.providers.get(PROVIDER_KIMI) {
+            let mut counted_sessions: HashSet<&str> = HashSet::new();
+            for entry in sec.entries.values() {
+                if !entry.modified_since(cutoff_tuple) {
+                    continue;
+                }
+                let IndexedPayload::Kimi { session_key, daily } = &entry.payload else {
+                    continue;
+                };
+                let mut has_usage = false;
+                for row in daily {
+                    if row.local_date < query_cutoff_date || row.totals.total_tokens == 0 {
+                        continue;
+                    }
+                    has_usage = true;
+                    out.events.push(UsageEvent {
+                        local_date: row.local_date,
+                        source: "kimi",
+                        model: row.model.clone(),
+                        totals: row.totals.clone(),
+                    });
+                }
+                if has_usage {
+                    counted_sessions.insert(session_key.as_str());
+                }
+            }
+            out.kimi_sessions = counted_sessions.len() as u64;
+        }
+    }
+
+    if want_minimax {
+        if let Some(sec) = index.providers.get(PROVIDER_MINIMAX) {
+            let mut seen_sessions: HashSet<&str> = HashSet::new();
+            for entry in sec.entries.values() {
+                if !entry.modified_since(cutoff_tuple) {
+                    continue;
+                }
+                let IndexedPayload::Minimax {
+                    daily,
+                    session_dates,
+                } = &entry.payload
+                else {
+                    continue;
+                };
+                for (sess_id, dt) in session_dates {
+                    if *dt >= query_cutoff_date && !sess_id.is_empty() {
+                        seen_sessions.insert(sess_id.as_str());
+                    }
+                }
+                for row in daily {
+                    if row.local_date < query_cutoff_date || row.totals.total_tokens == 0 {
+                        continue;
+                    }
+                    out.events.push(UsageEvent {
+                        local_date: row.local_date,
+                        source: "minimax",
+                        model: row.model.clone(),
+                        totals: row.totals.clone(),
+                    });
+                }
+            }
+            out.minimax_sessions = seen_sessions.len() as u64;
+        }
+    }
+
+    out
+}
+
+#[derive(Clone, Copy)]
+struct RuntimeSyncMeta {
+    synced_at: Instant,
+    synced_date: NaiveDate,
+    horizon_days: i64,
+}
+
+type ProgressListener = Arc<dyn Fn(HeatmapScanProgressPayload) + Send + Sync>;
+
+struct ManagerInner {
+    loaded: bool,
+    index: TokenIndex,
+    sync_meta: BTreeMap<String, RuntimeSyncMeta>,
+    last_today_sync: Option<(Instant, NaiveDate)>,
+    sync_epoch: u64,
+    saved_heatmap_epoch: u64,
+    saved_token_epochs: BTreeMap<String, u64>,
+    scan_in_flight: bool,
+    pending_max_days: i64,
+    active_listeners: Vec<ProgressListener>,
+    stats: TokenScanStats,
+}
+
+#[derive(Clone)]
+pub struct TokenIndexManager {
+    inner: Arc<(Mutex<ManagerInner>, Condvar)>,
+    index_path: PathBuf,
+    custom_roots: Option<ScanRoots>,
+    freshness_ttl: Duration,
+}
+
+impl TokenIndexManager {
+    pub fn new_default() -> Self {
+        let index_path = crate::storage::app_data_dir().join(TOKEN_INDEX_FILENAME);
+        Self::with_config(index_path, None, UI_FRESHNESS_TTL)
+    }
+
+    pub fn with_config(
+        index_path: PathBuf,
+        custom_roots: Option<ScanRoots>,
+        freshness_ttl: Duration,
+    ) -> Self {
+        Self {
+            inner: Arc::new((
+                Mutex::new(ManagerInner {
+                    loaded: false,
+                    index: TokenIndex::default(),
+                    sync_meta: BTreeMap::new(),
+                    last_today_sync: None,
+                    sync_epoch: 0,
+                    saved_heatmap_epoch: 0,
+                    saved_token_epochs: BTreeMap::new(),
+                    scan_in_flight: false,
+                    pending_max_days: 0,
+                    active_listeners: Vec::new(),
+                    stats: TokenScanStats::default(),
+                }),
+                Condvar::new(),
+            )),
+            index_path,
+            custom_roots,
+            freshness_ttl,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn stats(&self) -> TokenScanStats {
+        self.inner.0.lock().unwrap().stats
+    }
+
+    fn resolve_roots(&self) -> ScanRoots {
+        self.custom_roots
+            .clone()
+            .unwrap_or_else(ScanRoots::from_env)
+    }
+
+    fn providers_for_filter(filter: &str) -> Vec<&'static str> {
+        match filter {
+            PROVIDER_ANTIGRAVITY => vec![PROVIDER_ANTIGRAVITY],
+            PROVIDER_CODEX => vec![PROVIDER_CODEX],
+            PROVIDER_CLAUDE => vec![PROVIDER_CLAUDE],
+            PROVIDER_GROK => vec![PROVIDER_GROK],
+            PROVIDER_KIMI => vec![PROVIDER_KIMI],
+            PROVIDER_MINIMAX => vec![PROVIDER_MINIMAX],
+            _ => ALL_PROVIDERS.to_vec(),
+        }
+    }
+
+    fn provider_needs_sync(
+        inner: &ManagerInner,
+        prov: &str,
+        required_days: i64,
+        today: NaiveDate,
+        force: bool,
+        ttl: Duration,
+    ) -> bool {
+        let Some(meta) = inner.sync_meta.get(prov) else {
+            return true;
+        };
+        if meta.synced_date != today || meta.horizon_days < required_days {
+            return true;
+        }
+        let window = if force { FORCE_COALESCE_WINDOW.min(ttl) } else { ttl };
+        meta.synced_at.elapsed() >= window
+    }
+
+    /// Ensure `target_providers` are synced up to `required_days`, coalescing concurrent scans
+    /// via Single-Flight and skipping disk I/O completely when fresh within TTL.
+    /// Returns `(did_sync_disk, scan_duration_ms)`.
+    fn ensure_synced(
+        &self,
+        target_providers: &[&'static str],
+        required_days: i64,
+        force: bool,
+        effective_ttl: Duration,
+        progress_listener: Option<ProgressListener>,
+    ) -> (bool, u64) {
+        let started = Instant::now();
+        let (lock, cvar) = &*self.inner;
+        let mut guard = lock.lock().unwrap();
+
+        // Lazy-load persisted index once outside the lock if not yet loaded.
+        if !guard.loaded {
+            if guard.scan_in_flight {
+                while guard.scan_in_flight {
+                    guard = cvar.wait(guard).unwrap();
+                }
+            } else {
+                guard.scan_in_flight = true;
+                let path = self.index_path.clone();
+                drop(guard);
+                let disk_index = load_index_from_disk(&path).unwrap_or_default();
+                guard = lock.lock().unwrap();
+                guard.index = disk_index;
+                guard.loaded = true;
+                guard.scan_in_flight = false;
+                cvar.notify_all();
+            }
+        }
+
+        loop {
+            let today = Local::now().date_naive();
+            let stale_provs: Vec<&'static str> = if required_days <= 1 {
+                let today_fresh = guard.last_today_sync.is_some_and(|(at, dt)| {
+                    let window = if force {
+                        FORCE_COALESCE_WINDOW.min(effective_ttl)
+                    } else {
+                        effective_ttl
+                    };
+                    dt == today && at.elapsed() < window
+                });
+                if today_fresh {
+                    Vec::new()
+                } else {
+                    target_providers.to_vec()
+                }
+            } else {
+                target_providers
+                    .iter()
+                    .copied()
+                    .filter(|&p| {
+                        Self::provider_needs_sync(
+                            &guard,
+                            p,
+                            required_days,
+                            today,
+                            force,
+                            effective_ttl,
+                        )
+                    })
+                    .collect()
+            };
+
+            if stale_provs.is_empty() {
+                return (false, started.elapsed().as_millis() as u64);
+            }
+
+            if guard.scan_in_flight {
+                guard.pending_max_days = guard.pending_max_days.max(required_days);
+                if let Some(ref listener) = progress_listener {
+                    guard.active_listeners.push(Arc::clone(listener));
+                }
+                while guard.scan_in_flight {
+                    guard = cvar.wait(guard).unwrap();
+                }
+                // Loop and re-evaluate: if the in-flight scan already satisfied our providers &
+                // horizon, `stale_provs` will now be empty and we return in 0ms!
+                continue;
+            }
+
+            guard.scan_in_flight = true;
+            if let Some(ref listener) = progress_listener {
+                guard.active_listeners.push(Arc::clone(listener));
+            }
+
+            // When `force == true`, sync all 6 providers up to at least their already-indexed
+            // horizon so concurrent Overview (30D) + Share (98D) manual refreshes coalesce into 1 scan.
+            let sync_provs: Vec<&'static str> = if force {
+                ALL_PROVIDERS.to_vec()
+            } else {
+                stale_provs
+            };
+
+            let base_days = required_days.max(guard.pending_max_days);
+            guard.pending_max_days = 0;
+
+            let mut working_index = guard.index.clone();
+            drop(guard);
+
+            let scan_started_sys = SystemTime::now();
+            let scan_today = Local::now().date_naive();
+            let roots = self.resolve_roots();
+            let scan_id = SCAN_ID_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+
+            let mut plans = Vec::with_capacity(sync_provs.len());
+            let mut synced_horizons: Vec<(&'static str, i64)> = Vec::with_capacity(sync_provs.len());
+            for &prov in &sync_provs {
+                let already_covered = working_index
+                    .providers
+                    .get(prov)
+                    .map(|s| s.covered_days)
+                    .unwrap_or(0);
+                // Keep Today watcher lightweight (`required_days == 1` only stats today's files
+                // even if 98D was previously indexed); for 30D/98D or `force`, preserve wider coverage.
+                let prov_horizon = if required_days <= 1 && !force {
+                    1
+                } else if force {
+                    base_days.max(already_covered).max(SCAN_DAYS)
+                } else {
+                    base_days
+                };
+                synced_horizons.push((prov, prov_horizon));
+                let existing_sec = working_index
+                    .providers
+                    .get(prov)
+                    .cloned()
+                    .unwrap_or_default();
+                plans.push(discover_provider_plan(
+                    prov,
+                    prov_horizon,
+                    scan_today,
+                    scan_started_sys,
+                    &roots,
+                    &existing_sec,
+                ));
+            }
+
+            let inner_ref = &self.inner;
+            let outcome = execute_sync_plans(
+                &mut working_index,
+                plans,
+                ALL_PROVIDERS,
+                scan_id,
+                scan_today,
+                scan_started_sys,
+                |payload| {
+                    let listeners = {
+                        let g = inner_ref.0.lock().unwrap();
+                        g.active_listeners.clone()
+                    };
+                    for cb in listeners {
+                        cb(payload.clone());
+                    }
+                },
+            );
+
+            // Persist compressed index ONLY when at least 1 entry changed, was pruned, or expanded horizon.
+            let mut wrote_disk = false;
+            if outcome.mutated {
+                if save_index_to_disk(&self.index_path, &working_index).is_ok() {
+                    wrote_disk = true;
+                }
+            }
+
+            let finished_instant = Instant::now();
+            guard = lock.lock().unwrap();
+            guard.index = working_index;
+            if synced_horizons.len() == ALL_PROVIDERS.len() {
+                guard.last_today_sync = Some((finished_instant, scan_today));
+            }
+            for (prov, prov_horizon) in synced_horizons {
+                if prov_horizon > 1 {
+                    let prev_h = guard
+                        .sync_meta
+                        .get(prov)
+                        .filter(|m| m.synced_date == scan_today)
+                        .map(|m| m.horizon_days)
+                        .unwrap_or(0);
+                    guard.sync_meta.insert(
+                        prov.to_string(),
+                        RuntimeSyncMeta {
+                            synced_at: finished_instant,
+                            synced_date: scan_today,
+                            horizon_days: prov_horizon.max(prev_h),
+                        },
+                    );
+                }
+            }
+            guard.sync_epoch = guard.sync_epoch.wrapping_add(1).max(1);
+            guard.stats.sync_runs += 1;
+            guard.stats.files_parsed += outcome.parsed_files;
+            guard.stats.files_cached += outcome.cached_hits;
+            guard.stats.entries_pruned += outcome.pruned_entries;
+            if wrote_disk {
+                guard.stats.index_writes += 1;
+            }
+            guard.active_listeners.clear();
+            guard.scan_in_flight = false;
+            cvar.notify_all();
+
+            return (true, started.elapsed().as_millis() as u64);
+        }
+    }
+
+    /// Query 30D / 7D / Today usage report for `"all"` or a single provider.
+    /// Returns `(report, should_save_snapshot)`.
+    pub fn local_token_usage(
+        &self,
+        provider_filter: Option<&str>,
+        force: bool,
+    ) -> (LocalTokenUsageReport, bool) {
+        let started = Instant::now();
+        let filter = token_usage::normalize_provider_filter(provider_filter);
+        let targets = Self::providers_for_filter(filter);
+        let _ = self.ensure_synced(&targets, SCAN_DAYS, force, self.freshness_ttl, None);
+
+        let today = Local::now().date_naive();
+        let cutoff_date = today - Days::days(SCAN_DAYS - 1);
+        let cutoff_sys = cutoff_sys_for_horizon(today, SCAN_DAYS, SystemTime::now());
+
+        let (projected, should_save) = {
+            let mut guard = self.inner.0.lock().unwrap();
+            let proj = project_from_index(&guard.index, filter, cutoff_date, cutoff_sys);
+            let epoch = guard.sync_epoch;
+            let save = epoch > 0 && guard.saved_token_epochs.get(filter).copied() != Some(epoch);
+            if save {
+                guard.saved_token_epochs.insert(filter.to_string(), epoch);
+            }
+            (proj, save)
+        };
+
+        let report = LocalTokenUsageReport {
+            provider_filter: filter.to_string(),
+            scanned_at: Utc::now().to_rfc3339(),
+            scan_duration_ms: started.elapsed().as_millis() as u64,
+            antigravity_sessions: projected.antigravity_sessions,
+            gemini_sessions: projected.gemini_sessions,
+            codex_sessions: projected.codex_sessions,
+            claude_sessions: projected.claude_sessions,
+            grok_sessions: projected.grok_sessions,
+            kimi_sessions: projected.kimi_sessions,
+            minimax_sessions: projected.minimax_sessions,
+            today: token_usage::aggregate_range(&projected.events, today, 1),
+            last_7d: token_usage::aggregate_range(&projected.events, today, 7),
+            last_30d: token_usage::aggregate_range(&projected.events, today, SCAN_DAYS),
+        };
+        (report, should_save)
+    }
+
+    /// Query 98-day (14 ISO weeks) Share Studio heatmap + 30D/90D Top Models report,
+    /// streaming per-provider completion events when a disk sync executes.
+    /// Returns `(report, should_save_snapshot)`.
+    pub fn heatmap_token_usage<F>(
+        &self,
+        force: bool,
+        on_progress: F,
+    ) -> (HeatmapUsageReport, bool)
+    where
+        F: Fn(HeatmapScanProgressPayload) + Send + Sync + 'static,
+    {
+        let started = Instant::now();
+        let listener: ProgressListener = Arc::new(on_progress);
+        let _ = self.ensure_synced(
+            ALL_PROVIDERS,
+            HEATMAP_SCAN_DAYS,
+            force,
+            self.freshness_ttl,
+            Some(listener),
+        );
+
+        let today = Local::now().date_naive();
+        let cutoff_date = today - Days::days(HEATMAP_SCAN_DAYS - 1);
+        let cutoff_sys = cutoff_sys_for_horizon(today, HEATMAP_SCAN_DAYS, SystemTime::now());
+
+        let (projected, should_save) = {
+            let mut guard = self.inner.0.lock().unwrap();
+            let proj = project_from_index(&guard.index, "all", cutoff_date, cutoff_sys);
+            let epoch = guard.sync_epoch;
+            let save = epoch > 0 && guard.saved_heatmap_epoch != epoch;
+            if save {
+                guard.saved_heatmap_epoch = epoch;
+            }
+            (proj, save)
+        };
+
+        let report = HeatmapUsageReport {
+            schema_version: HEATMAP_SCHEMA_VERSION,
+            today: today.format("%Y-%m-%d").to_string(),
+            days_scanned: HEATMAP_SCAN_DAYS as u32,
+            scanned_at: Utc::now().to_rfc3339(),
+            scan_duration_ms: started.elapsed().as_millis() as u64,
+            daily: token_usage::aggregate_heatmap_daily(
+                &projected.events,
+                today,
+                HEATMAP_SCAN_DAYS,
+            ),
+            models_30d: token_usage::aggregate_top_models(
+                &projected.events,
+                today - Days::days(29),
+                today,
+            ),
+            models_90d: token_usage::aggregate_top_models(
+                &projected.events,
+                token_usage::iso_weeks_start_date(today, 13),
+                today,
+            ),
+        };
+        (report, should_save)
+    }
+
+    /// Ultra-lightweight Today total tokens scan for the macOS menu bar watcher.
+    /// Only stats files modified since `local_midnight - 1h` and only parses files whose
+    /// `(mtime, size)` changed since the previous tick.
+    /// Returns `(today_ymd, total_tokens, any_files_parsed)`.
+    pub fn scan_today_total_tokens(&self, force: bool) -> (String, u64, bool) {
+        let before_parsed = self.inner.0.lock().unwrap().stats.files_parsed;
+        let _ = self.ensure_synced(ALL_PROVIDERS, 1, force, TODAY_FAST_REUSE_TTL, None);
+        let today = Local::now().date_naive();
+        let cutoff_sys = token_usage::today_cutoff_system_time(today);
+
+        let (total_tokens, after_parsed) = {
+            let guard = self.inner.0.lock().unwrap();
+            let projected = project_from_index(&guard.index, "all", today, cutoff_sys);
+            let sum = projected
+                .events
+                .into_iter()
+                .filter(|ev| ev.local_date == today)
+                .fold(0u64, |acc, ev| acc.saturating_add(ev.totals.total_tokens));
+            (sum, guard.stats.files_parsed)
+        };
+
+        (
+            today.format("%Y-%m-%d").to_string(),
+            total_tokens,
+            after_parsed > before_parsed,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn make_temp_test_dir(prefix: &str) -> PathBuf {
+        let seq = TEST_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!(
+            "vibebar-{prefix}-{}-{}",
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp test dir");
+        dir
+    }
+
+    fn write_backdated_file(path: &Path, content: &str, secs_ago: u64) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create parent dirs");
+        }
+        fs::write(path, content).expect("write test file");
+        let old = SystemTime::now()
+            .checked_sub(Duration::from_secs(secs_ago))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let f = fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open for set_modified");
+        let _ = f.set_modified(old);
+    }
+
+    fn sample_kimi_line(model: &str, input_other: u64, cache_read: u64, output: u64) -> String {
+        let ts_ms = Utc::now().timestamp_millis();
+        format!(
+            "{{\"type\":\"usage.record\",\"agentId\":\"main\",\"model\":\"kimi-code/{model}\",\"usage\":{{\"inputOther\":{input_other},\"output\":{output},\"inputCacheRead\":{cache_read},\"inputCacheCreation\":0}},\"usageScope\":\"turn\",\"time\":{ts_ms}}}\n"
+        )
+    }
+
+    fn sample_claude_line(msg_id: &str, model: &str, input: u64, cache_read: u64, output: u64) -> String {
+        let ts = Utc::now().to_rfc3339();
+        format!(
+            "{{\"type\":\"assistant\",\"timestamp\":\"{ts}\",\"message\":{{\"id\":\"{msg_id}\",\"model\":\"{model}\",\"usage\":{{\"input_tokens\":{input},\"cache_read_input_tokens\":{cache_read},\"cache_creation_input_tokens\":0,\"output_tokens\":{output}}}}}}}\n"
+        )
+    }
+
+    #[test]
+    fn incremental_cache_hit_skips_reparse_and_avoids_disk_write() {
+        let root = make_temp_test_dir("inc-hit");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let kimi_file = home.join(".kimi-code/sessions/wd_a/sess_1/agents/main/wire.jsonl");
+        write_backdated_file(&kimi_file, &sample_kimi_line("k3", 1000, 4000, 500), 60);
+
+        let mgr1 = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        let (rep1, _) = mgr1.heatmap_token_usage(true, |_| {});
+        let s1 = mgr1.stats();
+        assert_eq!(s1.files_parsed, 1);
+        assert_eq!(s1.index_writes, 1);
+        assert!(index_path.is_file());
+        let total1: u64 = rep1.daily.iter().map(|d| d.kimi.total_tokens).sum();
+        assert_eq!(total1, 5500);
+
+        // Fresh manager simulates app restart: loads zstd index from disk, stats file, parses 0 files & writes 0 times
+        let mgr2 = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        let (rep2, _) = mgr2.heatmap_token_usage(true, |_| {});
+        let s2 = mgr2.stats();
+        assert_eq!(s2.files_parsed, 0, "unchanged file must not be re-parsed");
+        assert_eq!(s2.files_cached, 1, "unchanged file must hit incremental cache");
+        assert_eq!(s2.index_writes, 0, "0 dirty files must not write index to disk");
+        let total2: u64 = rep2.daily.iter().map(|d| d.kimi.total_tokens).sum();
+        assert_eq!(total2, total1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dirty_file_only_reparses_changed_file_and_prunes_deleted_file() {
+        let root = make_temp_test_dir("inc-dirty-prune");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let f1 = home.join(".kimi-code/sessions/wd_a/sess_1/agents/main/wire.jsonl");
+        let f2 = home.join(".kimi-code/sessions/wd_a/sess_2/agents/main/wire.jsonl");
+        write_backdated_file(&f1, &sample_kimi_line("k3", 1000, 0, 200), 120);
+        write_backdated_file(&f2, &sample_kimi_line("k3", 2000, 0, 300), 120);
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        let (rep1, _) = mgr.heatmap_token_usage(true, |_| {});
+        assert_eq!(rep1.daily.iter().map(|d| d.kimi.total_tokens).sum::<u64>(), 3500);
+        assert_eq!(mgr.stats().files_parsed, 2);
+
+        // Mutate only f2 -> f1 stays cached, only f2 is re-parsed
+        write_backdated_file(
+            &f2,
+            &format!(
+                "{}{}",
+                sample_kimi_line("k3", 2000, 0, 300),
+                sample_kimi_line("k3", 500, 0, 100)
+            ),
+            60,
+        );
+        let (rep2, _) = mgr.heatmap_token_usage(true, |_| {});
+        assert_eq!(rep2.daily.iter().map(|d| d.kimi.total_tokens).sum::<u64>(), 4100);
+        let s2 = mgr.stats();
+        assert_eq!(s2.files_parsed, 3, "only the 1 modified file should be re-parsed");
+        assert_eq!(s2.files_cached, 1, "unchanged f1 should hit cache");
+
+        // Delete f1 -> pruned from index & totals reflect only f2
+        fs::remove_file(&f1).expect("remove f1");
+        let (rep3, _) = mgr.heatmap_token_usage(true, |_| {});
+        assert_eq!(rep3.daily.iter().map(|d| d.kimi.total_tokens).sum::<u64>(), 2900);
+        assert_eq!(mgr.stats().entries_pruned, 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn claude_cross_file_dedup_matches_winner_rule_incrementally() {
+        let root = make_temp_test_dir("inc-claude-dedup");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let f1 = home.join(".claude/projects/proj_a/sess_1.jsonl");
+        let f2 = home.join(".claude/projects/proj_a/sess_2.jsonl");
+        // Same msg_id across two files: f2 has higher output_tokens (800 > 100) so f2 must win
+        write_backdated_file(&f1, &sample_claude_line("msg_shared", "claude-sonnet-4", 500, 1000, 100), 90);
+        write_backdated_file(&f2, &sample_claude_line("msg_shared", "claude-sonnet-4", 500, 1000, 800), 90);
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        let (rep, _) = mgr.local_token_usage(Some("claude"), true);
+        assert_eq!(rep.today.claude.output_tokens, 800);
+        assert_eq!(rep.today.claude.total_tokens, 2300);
+        assert_eq!(rep.today.claude.turns, 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn freshness_ttl_prevents_redundant_scans_until_forced() {
+        let root = make_temp_test_dir("inc-ttl");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let f1 = home.join(".kimi-code/sessions/wd_a/sess_1/agents/main/wire.jsonl");
+        write_backdated_file(&f1, &sample_kimi_line("k3", 1000, 0, 200), 60);
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(180),
+        );
+        let _ = mgr.heatmap_token_usage(false, |_| {});
+        assert_eq!(mgr.stats().sync_runs, 1);
+
+        // Switching between Overview and Share within TTL performs 0 additional disk syncs
+        let _ = mgr.local_token_usage(Some("all"), false);
+        let _ = mgr.local_token_usage(Some("kimi"), false);
+        let _ = mgr.heatmap_token_usage(false, |_| {});
+        assert_eq!(
+            mgr.stats().sync_runs,
+            1,
+            "non-forced calls within TTL must reuse in-memory index with 0 disk scans"
+        );
+
+        // Back-to-back force within FORCE_COALESCE_WINDOW (2s) coalesces to prevent double scans
+        let _ = mgr.heatmap_token_usage(true, |_| {});
+        assert_eq!(mgr.stats().sync_runs, 1);
+
+        // Once past FORCE_COALESCE_WINDOW, explicit manual refresh forces a fresh sync
+        {
+            let mut guard = mgr.inner.0.lock().unwrap();
+            let past = Instant::now()
+                .checked_sub(FORCE_COALESCE_WINDOW + Duration::from_secs(1))
+                .unwrap();
+            for meta in guard.sync_meta.values_mut() {
+                meta.synced_at = past;
+            }
+        }
+        let _ = mgr.heatmap_token_usage(true, |_| {});
+        assert_eq!(mgr.stats().sync_runs, 2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn corrupt_index_file_recovers_gracefully() {
+        let root = make_temp_test_dir("inc-corrupt");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let f1 = home.join(".kimi-code/sessions/wd_a/sess_1/agents/main/wire.jsonl");
+        write_backdated_file(&f1, &sample_kimi_line("k3", 700, 300, 100), 60);
+        fs::write(&index_path, b"not valid zstd garbage!!!").expect("write corrupt index");
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        let (rep, _) = mgr.heatmap_token_usage(true, |_| {});
+        assert_eq!(rep.daily.iter().map(|d| d.kimi.total_tokens).sum::<u64>(), 1100);
+        assert_eq!(mgr.stats().files_parsed, 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore = "benchmarks real cold vs warm incremental scan on this machine"]
+    fn live_benchmark_cold_vs_warm_incremental() {
+        let tmp = make_temp_test_dir("live-bench");
+        let index_path = tmp.join("token-index-v1.json.zst");
+
+        let t0 = Instant::now();
+        let mgr1 = TokenIndexManager::with_config(index_path.clone(), None, Duration::from_secs(150));
+        let progress_ticks: Arc<Mutex<Vec<(usize, usize, String)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let progress_clone = Arc::clone(&progress_ticks);
+        let (cold_hm, _) = mgr1.heatmap_token_usage(true, move |p| {
+            progress_clone
+                .lock()
+                .unwrap()
+                .push((p.completed, p.total, p.provider));
+        });
+        let cold_ms = t0.elapsed().as_millis();
+        let cold_stats = mgr1.stats();
+
+        // Instant in-memory Overview projection within TTL
+        let t1 = Instant::now();
+        let (mem_local, _) = mgr1.local_token_usage(Some("all"), false);
+        let mem_local_ms = t1.elapsed().as_millis();
+
+        // Fresh process restart -> loads persisted zstd index & runs forced incremental sync
+        let t2 = Instant::now();
+        let mgr2 = TokenIndexManager::with_config(index_path.clone(), None, Duration::from_secs(150));
+        let (warm_hm, _) = mgr2.heatmap_token_usage(true, |_| {});
+        let warm_ms = t2.elapsed().as_millis();
+        let warm_stats = mgr2.stats();
+
+        // Today fast tray tick
+        let t3 = Instant::now();
+        let (today_ymd, today_toks, any_parsed) = mgr2.scan_today_total_tokens(false);
+        let today_ms = t3.elapsed().as_millis();
+
+        let cold_total: u64 = cold_hm.daily.iter().map(|d| d.totals.total_tokens).sum();
+        let warm_total: u64 = warm_hm.daily.iter().map(|d| d.totals.total_tokens).sum();
+        let index_kb = fs::metadata(&index_path).map(|m| m.len() / 1024).unwrap_or(0);
+
+        let ticks_snapshot = progress_ticks.lock().unwrap().clone();
+        println!("COLD 98D: {cold_ms}ms | total={cold_total} | stats={cold_stats:?} | index={index_kb}KB");
+        println!("PROGRESS TICKS: {ticks_snapshot:?}");
+        println!("IN-MEM 30D OVERVIEW (TTL HIT): {mem_local_ms}ms | 30d_total={}", mem_local.last_30d.totals.total_tokens);
+        println!("WARM RESTART INCREMENTAL 98D: {warm_ms}ms | total={warm_total} | stats={warm_stats:?}");
+        println!("TRAY TODAY TICK: {today_ms}ms | date={today_ymd} | tokens={today_toks} | any_parsed={any_parsed}");
+
+        assert!(!ticks_snapshot.is_empty());
+        assert_eq!(warm_hm.daily.len(), cold_hm.daily.len());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

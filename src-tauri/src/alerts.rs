@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use crate::pty_quota::{QuotaSnapshot, QuotaWindow};
 use crate::storage::{
     normalize_provider, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEX, PROVIDER_GROK,
+    PROVIDER_KIMI, PROVIDER_MINIMAX,
 };
 
 pub const DEFAULT_ALERT_THRESHOLDS: &[u32] = &[10, 5];
@@ -118,6 +119,20 @@ pub fn short_group_name_for(provider: &str, name: &str) -> String {
         PROVIDER_GROK => {
             if upper.is_empty() || upper == "GROK" || upper == "GROK MODELS" {
                 "Grok".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        PROVIDER_KIMI => {
+            if upper.is_empty() || upper == "KIMI" || upper == "KIMI CODE" {
+                "Kimi Code".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        PROVIDER_MINIMAX => {
+            if upper.is_empty() || upper == "MINIMAX" || upper == "MINIMAX GENERAL" {
+                "MiniMax".to_string()
             } else {
                 trimmed.to_string()
             }
@@ -313,6 +328,8 @@ impl AlertTracker {
             PROVIDER_CODEX => ("CODEX", "Codex", QuotaWindowKind::Weekly),
             PROVIDER_CLAUDE => ("CLAUDE MODELS", "Claude Code", QuotaWindowKind::FiveHour),
             PROVIDER_GROK => ("GROK", "Grok", QuotaWindowKind::Weekly),
+            PROVIDER_KIMI => ("KIMI CODE", "Kimi Code", QuotaWindowKind::Weekly),
+            PROVIDER_MINIMAX => ("MINIMAX GENERAL", "MiniMax", QuotaWindowKind::Weekly),
             _ => ("GEMINI MODELS", "Gemini", QuotaWindowKind::FiveHour),
         };
 
