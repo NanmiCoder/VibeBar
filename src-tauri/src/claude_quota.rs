@@ -3,7 +3,7 @@ use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, NaiveTime, Tim
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -38,6 +38,8 @@ struct AuthStatus {
     auth_method: Option<String>,
     #[serde(rename = "apiProvider", default)]
     api_provider: Option<String>,
+    #[serde(rename = "apiKeySource", default)]
+    pub api_key_source: Option<String>,
     #[serde(default)]
     email: Option<String>,
     #[serde(rename = "orgName", default)]
@@ -477,8 +479,9 @@ fn build_claude_command(
     };
 
     cmd.current_dir(sandbox_dir)
-        // Always unset CLAUDECODE so nested invocation succeeds cleanly.
+        // Always unset CLAUDECODE / remote session env vars so nested invocation succeeds cleanly.
         .env_remove("CLAUDECODE")
+        .env_remove("CLAUDE_CODE_REMOTE_SESSION_ID")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -668,6 +671,7 @@ fn is_valid_auth_status(auth: &AuthStatus) -> bool {
     auth.logged_in.is_some()
         || auth.auth_method.is_some()
         || auth.api_provider.is_some()
+        || auth.api_key_source.is_some()
         || auth.email.is_some()
         || auth.org_name.is_some()
         || auth.subscription_type.is_some()
@@ -708,6 +712,11 @@ fn is_api_key_auth(auth: &AuthStatus) -> bool {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    let has_api_key_source = auth
+        .api_key_source
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"));
 
     if matches!(
         method.as_str(),
@@ -715,13 +724,19 @@ fn is_api_key_auth(auth: &AuthStatus) -> bool {
             | "api_key"
             | "api-key"
             | "anthropic_api_key"
+            | "oauth_token"
             | "console"
             | "bedrock"
             | "vertex"
             | "foundry"
+            | "gateway"
     ) || method.contains("apikey")
         || method.contains("api_key")
     {
+        return true;
+    }
+
+    if provider == "gateway" || has_api_key_source {
         return true;
     }
 
@@ -743,6 +758,15 @@ fn format_plan_label(auth: &AuthStatus) -> Option<String> {
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
+        let method = auth
+            .auth_method
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if provider == "gateway" || method == "gateway" {
+            return Some("Gateway".to_string());
+        }
         return Some(match provider.as_str() {
             "bedrock" => "AWS Bedrock".to_string(),
             "vertex" => "Google Vertex".to_string(),
@@ -1144,15 +1168,28 @@ fn is_logged_out_message(text: &str) -> bool {
 
 fn is_api_key_usage_message(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.contains("api key")
-        || lower.contains("console account")
-        || lower.contains("only available for claude.ai")
-        || lower.contains("only available for subscription")
+    if lower.contains("invalid api key")
+        || lower.contains("unauthorized")
+        || lower.contains("authentication")
+        || lower.contains("401")
+        || lower.contains("not logged in")
+        || lower.contains("not signed in")
+        || lower.contains("expired")
+    {
+        return false;
+    }
+    lower.contains("estimated cost:")
+        || lower.contains("spend (utc):")
+        || lower.contains("spend limit:")
+        || lower.contains("only available for")
         || lower.contains("only available with a claude")
         || lower.contains("not available for api")
+        || lower.contains("api billing")
+        || lower.contains("console account")
         || lower.contains("pay-as-you-go")
         || lower.contains("aws bedrock")
         || lower.contains("google vertex")
+        || lower.contains("azure foundry")
 }
 
 fn parse_usage_text_with_now(
@@ -1407,6 +1444,16 @@ fn assemble_quota_snapshot_from_outputs(
             plan,
             groups,
         ));
+    }
+
+    if result_text
+        .to_ascii_lowercase()
+        .contains("currently using your subscription")
+    {
+        return Err(
+            "Claude CLI could not fetch live subscription usage (network or rate-limit API error). Please retry."
+                .to_string(),
+        );
     }
 
     if is_api_key_usage_message(result_text) || is_api_key_usage_message(usage_stderr) {
@@ -1802,10 +1849,31 @@ fn parse_claude_assistant_line(
     ))
 }
 
+/// Resolve the canonical parent session key for a Claude JSONL transcript so that
+/// `<project>/<sessionId>.jsonl` and `<project>/<sessionId>/subagents/**/*.jsonl`
+/// collapse to the same logical session.
+pub(crate) fn claude_session_key(path: &Path) -> PathBuf {
+    let mut cur = path.parent();
+    while let Some(dir) = cur {
+        if dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("subagents"))
+        {
+            if let Some(parent_session_dir) = dir.parent() {
+                return parent_session_dir.to_path_buf();
+            }
+        }
+        cur = dir.parent();
+    }
+    path.with_extension("")
+}
+
 /// Parse a single Claude JSONL file into compact per-file records for incremental indexing.
-/// Deduplicates streaming updates of the same `(message.id, local_date)` within the file
-/// using `claude_record_wins` and aggregates unkeyed (`None`) lines by `(local_date, model)`,
-/// preserving exact cross-file deduplication semantics for any `query_cutoff_date >= cutoff_date`.
+/// Deduplicates streaming updates of the same `message.id` within the file (even across local
+/// midnight) using `claude_record_wins` and aggregates unkeyed (`None`) lines by
+/// `(local_date, model)`, preserving exact cross-file deduplication semantics for any
+/// `query_cutoff_date >= cutoff_date`.
 pub(crate) fn parse_claude_jsonl_file(
     path: &Path,
     cutoff_date: NaiveDate,
@@ -1816,7 +1884,7 @@ pub(crate) fn parse_claude_jsonl_file(
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut raw_line = Vec::new();
     let mut out: Vec<(Option<String>, ProviderTokenRecord)> = Vec::new();
-    let mut keyed_idx: HashMap<(String, NaiveDate), usize> = HashMap::new();
+    let mut keyed_idx: HashMap<String, usize> = HashMap::new();
     let mut unkeyed_idx: HashMap<(NaiveDate, String), usize> = HashMap::new();
 
     loop {
@@ -1834,13 +1902,12 @@ pub(crate) fn parse_claude_jsonl_file(
         };
 
         if let Some(id) = msg_id {
-            let key = (id.clone(), record.local_date);
-            if let Some(&idx) = keyed_idx.get(&key) {
+            if let Some(&idx) = keyed_idx.get(&id) {
                 if claude_record_wins(&record, &out[idx].1) {
                     out[idx].1 = record;
                 }
             } else {
-                keyed_idx.insert(key, out.len());
+                keyed_idx.insert(id.clone(), out.len());
                 out.push((Some(id), record));
             }
         } else {
@@ -1917,11 +1984,11 @@ fn scan_local_usage_in_dir(
             })
         };
 
-    let mut sessions_with_usage: u64 = 0;
+    let mut seen_sessions: HashSet<PathBuf> = HashSet::new();
     let mut records: Vec<ProviderTokenRecord> = Vec::new();
     let mut id_to_idx: HashMap<String, usize> = HashMap::new();
 
-    for parsed in per_file {
+    for (path, parsed) in files.iter().zip(per_file) {
         let mut file_has_usage = false;
         for (msg_id, record) in parsed {
             if let Some(id) = msg_id {
@@ -1940,11 +2007,11 @@ fn scan_local_usage_in_dir(
             }
         }
         if file_has_usage {
-            sessions_with_usage += 1;
+            seen_sessions.insert(claude_session_key(path));
         }
     }
 
-    (sessions_with_usage, records)
+    (seen_sessions.len() as u64, records)
 }
 
 /// Pure offline read-only scan of `~/.claude/projects` (including `subagents/*.jsonl` and nested
@@ -2292,7 +2359,8 @@ Extra usage: 50% used ($25.00 / $50.00) · resets Jan 1
 
         let _ = fs::remove_dir_all(&root);
 
-        assert_eq!(sessions, 2);
+        // `sess-1.jsonl` and `sess-1/subagents/agent-1.jsonl` collapse to 1 logical session.
+        assert_eq!(sessions, 1);
         assert_eq!(records.len(), 3);
 
         let dup_rec = records
@@ -2366,9 +2434,9 @@ Extra usage: 50% used ($25.00 / $50.00) · resets Jan 1
 
         let _ = fs::remove_dir_all(&root);
 
-        // Global dedup collapses msg_shared into 1 record; acompact only mirrored msg_shared
-        // without contributing any new unique message, so 2 unique sessions contributed usage.
-        assert_eq!(sessions, 2);
+        // Global dedup collapses msg_shared into 1 record and all subagent files under `sess-main`
+        // collapse into 1 logical parent session.
+        assert_eq!(sessions, 1);
         assert_eq!(records.len(), 2);
 
         let shared = records
@@ -2387,6 +2455,160 @@ Extra usage: 50% used ($25.00 / $50.00) · resets Jan 1
         assert_eq!(deep.cached_input_tokens, 300);
         assert_eq!(deep.output_tokens, 120);
         assert_eq!(deep.total_tokens, 520);
+    }
+
+    #[test]
+    fn recognizes_oauth_token_gateway_and_api_key_source_auth_modes() {
+        let oauth_token = AuthStatus {
+            logged_in: Some(true),
+            auth_method: Some("oauth_token".into()),
+            api_provider: Some("firstParty".into()),
+            ..Default::default()
+        };
+        assert!(is_api_key_auth(&oauth_token));
+        assert_eq!(format_plan_label(&oauth_token).as_deref(), Some("API Key"));
+
+        let gateway = AuthStatus {
+            logged_in: Some(true),
+            auth_method: Some("claude.ai".into()),
+            api_provider: Some("gateway".into()),
+            ..Default::default()
+        };
+        assert!(is_api_key_auth(&gateway));
+        assert_eq!(format_plan_label(&gateway).as_deref(), Some("Gateway"));
+
+        let from_source = AuthStatus {
+            logged_in: Some(true),
+            auth_method: Some("none".into()),
+            api_key_source: Some("ANTHROPIC_API_KEY".into()),
+            ..Default::default()
+        };
+        assert!(is_api_key_auth(&from_source));
+        assert_eq!(format_plan_label(&from_source).as_deref(), Some("API Key"));
+
+        let source_none = AuthStatus {
+            logged_in: Some(true),
+            auth_method: Some("claude.ai".into()),
+            api_key_source: Some("none".into()),
+            subscription_type: Some("pro".into()),
+            ..Default::default()
+        };
+        assert!(!is_api_key_auth(&source_none));
+        assert_eq!(
+            format_plan_label(&source_none).as_deref(),
+            Some("Claude Pro")
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_api_key_and_handles_transient_subscription_usage_error() {
+        let now = fixed_local_now(2026, 12, 1, 8, 0);
+
+        // "Invalid API key" must NOT be misclassified as a healthy API Key snapshot!
+        assert!(!is_api_key_usage_message("Invalid API key · Please run /login"));
+        assert!(!is_api_key_usage_message("Error 401 Unauthorized: API key expired"));
+        assert!(is_api_key_usage_message("Estimated cost: $1.24\nSpend (UTC): $3.50"));
+        assert!(is_api_key_usage_message("Spend limit: $100.00"));
+        assert!(is_api_key_usage_message("API billing is managed in Console."));
+
+        let invalid_key_json = serde_json::json!({
+            "is_error": true,
+            "result": "Invalid API key"
+        })
+        .to_string();
+        let err1 = assemble_quota_snapshot_from_outputs(QuotaAssemblyInput {
+            claude_display: "/usr/local/bin/claude",
+            cli_version: None,
+            auth: None,
+            usage_raw_stdout: &invalid_key_json,
+            usage_stderr: "",
+            usage_success: false,
+            now_local: now,
+            local_iana_tz: None,
+        })
+        .expect_err("Invalid API key must return Err");
+        assert!(err1.contains("Invalid API key"), "got: {err1}");
+
+        // Subscription header without quota windows => transient network/rate-limit API error.
+        let sub_no_windows = serde_json::json!({
+            "is_error": false,
+            "local_command": "usage",
+            "result": "You are currently using your subscription to power your Claude Code usage\n"
+        })
+        .to_string();
+        let err2 = assemble_quota_snapshot_from_outputs(QuotaAssemblyInput {
+            claude_display: "/usr/local/bin/claude",
+            cli_version: None,
+            auth: None,
+            usage_raw_stdout: &sub_no_windows,
+            usage_stderr: "",
+            usage_success: true,
+            now_local: now,
+            local_iana_tz: None,
+        })
+        .expect_err("subscription without quota windows must return transient fetch error");
+        assert!(
+            err2.contains("could not fetch live subscription usage"),
+            "got: {err2}"
+        );
+    }
+
+    #[test]
+    fn deduplicates_cross_midnight_message_id_and_collapses_claude_session_key() {
+        let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = env::temp_dir().join(format!(
+            "agy-usage-claude-midnight-test-{}-{}",
+            std::process::id(),
+            seq
+        ));
+        fs::create_dir_all(&root).unwrap();
+
+        // Build two timestamps guaranteed to land on two different local calendar dates (24h apart).
+        let day1 = resolve_local_datetime(
+            NaiveDate::from_ymd_opt(2026, 12, 1)
+                .unwrap()
+                .and_hms_opt(23, 59, 58)
+                .unwrap(),
+        )
+        .unwrap()
+        .to_rfc3339();
+        let day2 = resolve_local_datetime(
+            NaiveDate::from_ymd_opt(2026, 12, 2)
+                .unwrap()
+                .and_hms_opt(0, 0, 2)
+                .unwrap(),
+        )
+        .unwrap()
+        .to_rfc3339();
+
+        let file_path = root.join("sess-midnight.jsonl");
+        let content = format!(
+            concat!(
+                "{{\"type\":\"assistant\",\"timestamp\":\"{d1}\",\"message\":{{\"id\":\"msg_xmid\",\"model\":\"claude-sonnet-4-5\",\"usage\":{{\"input_tokens\":100,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":20}}}}}}\n",
+                "{{\"type\":\"assistant\",\"timestamp\":\"{d2}\",\"message\":{{\"id\":\"msg_xmid\",\"model\":\"claude-sonnet-4-5\",\"usage\":{{\"input_tokens\":100,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":90}}}}}}\n"
+            ),
+            d1 = day1,
+            d2 = day2
+        );
+        fs::write(&file_path, content).unwrap();
+
+        let parsed = parse_claude_jsonl_file(
+            &file_path,
+            NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+        );
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(parsed.len(), 1, "cross-midnight message.id must produce 1 record");
+        assert_eq!(parsed[0].1.output_tokens, 90);
+        assert_eq!(parsed[0].1.total_tokens, 190);
+
+        // Verify claude_session_key collapses subagents and nested workflow subagents to parent session.
+        let main_path = Path::new("/tmp/proj/sess-abc.jsonl");
+        let sub_path = Path::new("/tmp/proj/sess-abc/subagents/agent-1.jsonl");
+        let wf_path = Path::new("/tmp/proj/sess-abc/subagents/workflows/wf-1/agent-2.jsonl");
+        assert_eq!(claude_session_key(main_path), PathBuf::from("/tmp/proj/sess-abc"));
+        assert_eq!(claude_session_key(sub_path), PathBuf::from("/tmp/proj/sess-abc"));
+        assert_eq!(claude_session_key(wf_path), PathBuf::from("/tmp/proj/sess-abc"));
     }
 
     #[test]

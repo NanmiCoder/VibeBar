@@ -133,22 +133,64 @@ pub fn normalize_proxy_url(raw: &str) -> Result<Url, String> {
     }
 }
 
-fn detect_env_proxy() -> Option<String> {
-    for key in [
-        "HTTPS_PROXY",
-        "https_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-        "HTTP_PROXY",
-        "http_proxy",
-    ] {
-        if let Ok(val) = env::var(key) {
-            if let Ok(url) = normalize_proxy_url(&val) {
-                return Some(url.to_string());
+fn format_host_port(host: &str, port: &str) -> String {
+    let host = host.trim();
+    let port = port.trim();
+    if host.contains(':') && !host.starts_with('[') && !host.ends_with(']') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn normalize_no_proxy_entries<'a>(raw_entries: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut cleaned: Vec<String> = Vec::new();
+    for raw in raw_entries {
+        for part in raw.split([',', ';']) {
+            for token in part.split_whitespace() {
+                let trimmed = token.trim();
+                if trimmed.is_empty()
+                    || trimmed == "*"
+                    || trimmed.eq_ignore_ascii_case("<local>")
+                {
+                    continue;
+                }
+                if !cleaned
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+                {
+                    cleaned.push(trimmed.to_string());
+                }
             }
         }
     }
-    None
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned.join(","))
+    }
+}
+
+fn detect_env_proxy_from<FProbe>(
+    entries: &[(&str, String)],
+    mut probe_reachable: FProbe,
+) -> (Option<String>, bool)
+where
+    FProbe: FnMut(&Url) -> bool,
+{
+    let mut saw_unreachable = false;
+    for (_, val) in entries {
+        if val.trim().is_empty() {
+            continue;
+        }
+        if let Ok(url) = normalize_proxy_url(val) {
+            if probe_reachable(&url) {
+                return (Some(url.to_string()), false);
+            }
+            saw_unreachable = true;
+        }
+    }
+    (None, saw_unreachable)
 }
 
 #[allow(dead_code)]
@@ -184,24 +226,61 @@ pub fn parse_macos_scutil_proxy(output: &str) -> Option<String> {
     }
 
     if https_enabled && !https_host.is_empty() && !https_port.is_empty() {
-        let candidate = format!("http://{https_host}:{https_port}");
+        let candidate = format!("http://{}", format_host_port(&https_host, &https_port));
         if let Ok(url) = normalize_proxy_url(&candidate) {
             return Some(url.to_string());
         }
     }
     if http_enabled && !http_host.is_empty() && !http_port.is_empty() {
-        let candidate = format!("http://{http_host}:{http_port}");
+        let candidate = format!("http://{}", format_host_port(&http_host, &http_port));
         if let Ok(url) = normalize_proxy_url(&candidate) {
             return Some(url.to_string());
         }
     }
     if socks_enabled && !socks_host.is_empty() && !socks_port.is_empty() {
-        let candidate = format!("socks5h://{socks_host}:{socks_port}");
+        let candidate = format!("socks5h://{}", format_host_port(&socks_host, &socks_port));
         if let Ok(url) = normalize_proxy_url(&candidate) {
             return Some(url.to_string());
         }
     }
     None
+}
+
+#[allow(dead_code)]
+pub fn parse_macos_scutil_no_proxy(output: &str) -> Option<String> {
+    let mut in_exceptions = false;
+    let mut items: Vec<&str> = Vec::new();
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if !in_exceptions {
+            if let Some((k, v)) = trimmed.split_once(':') {
+                if k.trim() == "ExceptionsList" && v.contains('{') {
+                    in_exceptions = true;
+                }
+            }
+            continue;
+        }
+
+        if trimmed.starts_with('}') {
+            in_exceptions = false;
+            continue;
+        }
+
+        if let Some((idx, val)) = trimmed.split_once(':') {
+            let idx = idx.trim();
+            if !idx.is_empty() && idx.chars().all(|c| c.is_ascii_digit()) {
+                items.push(val.trim());
+            }
+        }
+    }
+
+    normalize_no_proxy_entries(items)
+}
+
+#[allow(dead_code)]
+pub fn parse_windows_proxy_override(raw: &str) -> Option<String> {
+    normalize_no_proxy_entries(std::iter::once(raw))
 }
 
 #[allow(dead_code)]
@@ -311,8 +390,96 @@ pub fn detect_os_system_proxy() -> Option<String> {
     None
 }
 
+#[cfg(target_os = "macos")]
+pub fn detect_os_system_no_proxy() -> Option<String> {
+    if let Ok(out) = std::process::Command::new("/usr/sbin/scutil")
+        .arg("--proxy")
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            return parse_macos_scutil_no_proxy(&text);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+pub fn detect_os_system_no_proxy() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let out = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+
+    if let Ok(out) = out {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut enabled = false;
+            let mut override_raw = String::new();
+            for line in text.lines() {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() >= 3 {
+                    match cols[0] {
+                        "ProxyEnable" => {
+                            enabled = cols[2].eq_ignore_ascii_case("0x1") || cols[2] == "1";
+                        }
+                        "ProxyOverride" => {
+                            override_raw = cols[2..].join(" ");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if enabled {
+                return parse_windows_proxy_override(&override_raw);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn detect_os_system_no_proxy() -> Option<String> {
+    None
+}
+
+fn detect_system_proxy_state() -> (Option<String>, bool) {
+    let os_raw = detect_os_system_proxy();
+    let has_os = os_raw.is_some();
+    if let Some(os_proxy) = os_raw {
+        if let Ok(url) = normalize_proxy_url(&os_proxy) {
+            if crate::cli_proxy::is_proxy_url_reachable(&url) {
+                return (Some(os_proxy), false);
+            }
+        }
+    }
+    let env_entries: Vec<(&'static str, String)> = [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+    ]
+    .iter()
+    .filter_map(|&key| env::var(key).ok().map(|v| (key, v)))
+    .collect();
+    let (env_proxy, saw_unreachable_env) =
+        detect_env_proxy_from(&env_entries, crate::cli_proxy::is_proxy_url_reachable);
+    if env_proxy.is_some() {
+        return (env_proxy, false);
+    }
+    (None, has_os || saw_unreachable_env)
+}
+
 pub fn detect_system_proxy() -> Option<String> {
-    detect_os_system_proxy().or_else(detect_env_proxy)
+    detect_system_proxy_state().0
 }
 
 fn resolve_proxy_choice(
@@ -443,7 +610,42 @@ async fn check_latest_github_tag_fallback(choice: &ProxyChoice) -> Result<Option
 
 fn looks_like_missing_manifest_error(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
-    lower.contains("could not fetch a valid release json") || lower.contains("empty release")
+    lower.contains("could not fetch a valid release json")
+        || lower.contains("empty release")
+        || lower.contains("none of the fallback platforms")
+        || (lower.contains("in the response `platforms` object")
+            && (lower.contains("was not found") || lower.contains("were found")))
+        || lower.contains("targetsnotfound")
+}
+
+fn is_updater_network_error(err: &tauri_plugin_updater::Error) -> bool {
+    matches!(
+        err,
+        tauri_plugin_updater::Error::Reqwest(_) | tauri_plugin_updater::Error::Network(_)
+    ) || crate::cli_proxy::looks_like_transient_network_error(&err.to_string())
+}
+
+fn apply_check_error(
+    inner: &mut UpdaterInner,
+    prev_status: String,
+    prev_had_available: bool,
+    silent: bool,
+    active_proxy_label: Option<String>,
+    now_iso: String,
+    err: String,
+) {
+    inner.busy = false;
+    inner.effective_proxy = active_proxy_label;
+    inner.last_checked_at = Some(now_iso);
+    inner.last_error = Some(err);
+    if prev_had_available {
+        // Keep previously discovered update available & installable on transient check failure.
+        inner.status = "available".to_string();
+    } else if silent {
+        inner.status = prev_status;
+    } else {
+        inner.status = "error".to_string();
+    }
 }
 
 fn build_updater<R: Runtime>(
@@ -478,11 +680,17 @@ async fn check_with_choice<R: Runtime>(
         Ok(opt) => Ok(CheckOutcome::Manifest(opt)),
         Err(err) => {
             let err_str = err.to_string();
-            if looks_like_missing_manifest_error(&err_str) {
-                // `tauri-plugin-updater` maps all non-2xx statuses (including 404 when a release
-                // predates `latest.json`, as well as 403/429/502/503) to ReleaseNotFound.
-                // Verify via `/releases/latest` redirect so real HTTP errors still surface and
-                // trigger direct fallback instead of falsely reporting `up_to_date`.
+            let use_tag_fallback = matches!(
+                err,
+                tauri_plugin_updater::Error::ReleaseNotFound
+                    | tauri_plugin_updater::Error::TargetNotFound(_)
+                    | tauri_plugin_updater::Error::TargetsNotFound(_)
+            ) || looks_like_missing_manifest_error(&err_str);
+            if use_tag_fallback {
+                // `tauri-plugin-updater` maps non-2xx manifest fetches to ReleaseNotFound and
+                // missing platform keys (e.g. Linux or generic target fallback) to
+                // TargetNotFound/TargetsNotFound. Verify via `/releases/latest` redirect so real
+                // HTTP errors still surface and missing-target builds get a clean GitHub Releases link.
                 let tag_opt = check_latest_github_tag_fallback(choice).await?;
                 Ok(CheckOutcome::TagFallback(tag_opt))
             } else {
@@ -497,6 +705,15 @@ impl UpdateManager {
         let detected = detect_system_proxy();
         self.inner.lock().unwrap().detected_system_proxy = detected.clone();
         detected
+    }
+
+    async fn refresh_system_proxy_state_async(&self) -> (Option<String>, bool) {
+        let (detected, had_unreachable_proxy) =
+            tauri::async_runtime::spawn_blocking(detect_system_proxy_state)
+                .await
+                .unwrap_or((None, false));
+        self.inner.lock().unwrap().detected_system_proxy = detected.clone();
+        (detected, had_unreachable_proxy)
     }
 
     fn snapshot_cached<R: Runtime>(
@@ -531,12 +748,22 @@ impl UpdateManager {
         }
     }
 
+    #[allow(dead_code)]
     pub fn snapshot<R: Runtime>(
         &self,
         app: &AppHandle<R>,
         skipped_version: Option<&str>,
     ) -> UpdateStatusSnapshot {
         let _ = self.refresh_system_proxy();
+        self.snapshot_cached(app, skipped_version)
+    }
+
+    pub async fn snapshot_async<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        skipped_version: Option<&str>,
+    ) -> UpdateStatusSnapshot {
+        let _ = self.refresh_system_proxy_state_async().await;
         self.snapshot_cached(app, skipped_version)
     }
 
@@ -557,35 +784,79 @@ impl UpdateManager {
         custom_proxy: Option<&str>,
         skipped_version: Option<&str>,
     ) -> UpdateStatusSnapshot {
-        {
+        self.check_for_updates_with_mode(app, proxy_mode, custom_proxy, skipped_version, false)
+            .await
+    }
+
+    pub async fn check_for_updates_silent<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        proxy_mode: &str,
+        custom_proxy: Option<&str>,
+        skipped_version: Option<&str>,
+    ) -> UpdateStatusSnapshot {
+        self.check_for_updates_with_mode(app, proxy_mode, custom_proxy, skipped_version, true)
+            .await
+    }
+
+    pub async fn check_for_updates_with_mode<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        proxy_mode: &str,
+        custom_proxy: Option<&str>,
+        skipped_version: Option<&str>,
+        silent: bool,
+    ) -> UpdateStatusSnapshot {
+        let (prev_status, prev_had_available) = {
             let mut guard = self.inner.lock().unwrap();
             if guard.busy {
                 drop(guard);
                 return self.snapshot_cached(app, skipped_version);
             }
+            let prev_status = guard.status.clone();
+            let prev_had_available =
+                guard.status == "available" && guard.available_version.is_some();
             guard.busy = true;
-            guard.status = "checking".to_string();
-            guard.last_error = None;
+            if !silent {
+                guard.status = "checking".to_string();
+                guard.last_error = None;
+            }
             guard.downloaded_bytes = 0;
             guard.total_bytes = None;
+            (prev_status, prev_had_available)
+        };
+        let (detected_sys, had_unreachable_proxy) = self.refresh_system_proxy_state_async().await;
+        if !silent {
+            let _ = self.emit_snapshot(app, skipped_version);
         }
-        let detected_sys = self.refresh_system_proxy();
-        let _ = self.emit_snapshot(app, skipped_version);
 
         let resolved = resolve_proxy_choice(proxy_mode, custom_proxy, detected_sys.as_deref());
-        let (primary_choice, primary_proxy_label) = match resolved {
+        let (mut primary_choice, primary_proxy_label) = match resolved {
             Ok(pair) => pair,
             Err(err) => {
                 {
                     let mut guard = self.inner.lock().unwrap();
                     guard.busy = false;
-                    guard.status = "error".to_string();
-                    guard.last_error = Some(err);
                     guard.last_checked_at = Some(Utc::now().to_rfc3339());
+                    guard.last_error = Some(err);
+                    if silent && prev_had_available {
+                        guard.status = "available".to_string();
+                    } else if silent {
+                        guard.status = prev_status;
+                    } else {
+                        guard.status = "error".to_string();
+                    }
                 }
                 return self.emit_snapshot(app, skipped_version);
             }
         };
+
+        if proxy_mode == "system"
+            && matches!(primary_choice, ProxyChoice::SystemDefault)
+            && had_unreachable_proxy
+        {
+            primary_choice = ProxyChoice::Direct;
+        }
 
         let mut active_proxy_label = primary_proxy_label;
         let mut res = check_with_choice(app, &primary_choice).await;
@@ -668,106 +939,27 @@ impl UpdateManager {
             }
             Err(err) => {
                 let mut guard = self.inner.lock().unwrap();
-                guard.busy = false;
-                guard.status = "error".to_string();
-                guard.effective_proxy = active_proxy_label;
-                guard.last_checked_at = Some(now_iso);
-                guard.last_error = Some(err);
+                apply_check_error(
+                    &mut guard,
+                    prev_status,
+                    prev_had_available,
+                    silent,
+                    active_proxy_label,
+                    now_iso,
+                    err,
+                );
             }
         }
 
         self.emit_snapshot(app, skipped_version)
     }
 
-    pub async fn download_and_install<R: Runtime>(
+    async fn download_update_bytes<R: Runtime>(
         &self,
         app: &AppHandle<R>,
-        proxy_mode: &str,
-        custom_proxy: Option<&str>,
+        pending: &Update,
         skipped_version: Option<&str>,
-    ) -> Result<UpdateStatusSnapshot, String> {
-        #[cfg(target_os = "macos")]
-        if is_current_exe_non_updatable() {
-            return Err(
-                "Please move VibeBar.app to a writable Applications folder before running in-app updates."
-                    .to_string(),
-            );
-        }
-
-        if configured_pubkey(app).is_none() {
-            return Err(
-                "In-app signature verification key is not configured for this build. Please download the latest release from GitHub."
-                    .to_string(),
-            );
-        }
-
-        let detected_sys = self.refresh_system_proxy();
-        let (choice, proxy_label) =
-            resolve_proxy_choice(proxy_mode, custom_proxy, detected_sys.as_deref())?;
-
-        {
-            let mut guard = self.inner.lock().unwrap();
-            if guard.busy {
-                return Err("An update operation is already in progress.".to_string());
-            }
-            guard.busy = true;
-            guard.status = "downloading".to_string();
-            guard.downloaded_bytes = 0;
-            guard.total_bytes = None;
-            guard.last_error = None;
-        }
-        let _ = self.emit_snapshot(app, skipped_version);
-
-        // Use short CHECK_TIMEOUT_SECS for manifest fetch so dead proxies fall back quickly,
-        // then explicitly set `pending.timeout = Some(DOWNLOAD_TIMEOUT_SECS)` for the binary stream.
-        let fetch_pending = async |c: &ProxyChoice| -> Result<Option<Update>, String> {
-            let updater = build_updater(app, c, Duration::from_secs(CHECK_TIMEOUT_SECS))?;
-            updater.check().await.map_err(|e| e.to_string())
-        };
-
-        let mut active_proxy_label = proxy_label;
-        let mut check_res = fetch_pending(&choice).await;
-        if check_res.is_err()
-            && proxy_mode == "system"
-            && matches!(choice, ProxyChoice::Explicit(_))
-        {
-            let direct_res = fetch_pending(&ProxyChoice::Direct).await;
-            if direct_res.is_ok() {
-                active_proxy_label = None;
-                check_res = direct_res;
-            }
-        }
-
-        let mut pending = match check_res {
-            Ok(Some(u)) => {
-                self.inner.lock().unwrap().effective_proxy = active_proxy_label;
-                u
-            }
-            Ok(None) => {
-                {
-                    let mut guard = self.inner.lock().unwrap();
-                    guard.busy = false;
-                    guard.status = "up_to_date".to_string();
-                    guard.effective_proxy = active_proxy_label;
-                }
-                return Ok(self.emit_snapshot(app, skipped_version));
-            }
-            Err(msg) => {
-                {
-                    let mut guard = self.inner.lock().unwrap();
-                    guard.busy = false;
-                    guard.status = "error".to_string();
-                    guard.last_error = Some(msg.clone());
-                }
-                let _ = self.emit_snapshot(app, skipped_version);
-                return Err(msg);
-            }
-        };
-
-        // `Updater::update_from_release` initializes `Update.timeout = None`; set it explicitly
-        // so stalled CDN/proxy binary downloads time out cleanly instead of locking `busy` forever.
-        pending.timeout = Some(Duration::from_secs(DOWNLOAD_TIMEOUT_SECS));
-
+    ) -> Result<Vec<u8>, tauri_plugin_updater::Error> {
         let inner_progress = self.inner.clone();
         let app_progress = app.clone();
         let skipped_owned = skipped_version.map(str::to_string);
@@ -779,8 +971,8 @@ impl UpdateManager {
         let skipped_finish = skipped_version.map(str::to_string);
         let mgr_finish = self.clone();
 
-        let install_res = pending
-            .download_and_install(
+        pending
+            .download(
                 move |chunk_len, content_len| {
                     let should_emit = {
                         let mut guard = inner_progress.lock().unwrap();
@@ -809,7 +1001,180 @@ impl UpdateManager {
                     let _ = mgr_finish.emit_snapshot(&app_finish, skipped_finish.as_deref());
                 },
             )
+            .await
+    }
+
+    pub async fn download_and_install<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        proxy_mode: &str,
+        custom_proxy: Option<&str>,
+        skipped_version: Option<&str>,
+    ) -> Result<UpdateStatusSnapshot, String> {
+        #[cfg(target_os = "macos")]
+        if is_current_exe_non_updatable() {
+            return Err(
+                "Please move VibeBar.app to a writable Applications folder before running in-app updates."
+                    .to_string(),
+            );
+        }
+
+        if configured_pubkey(app).is_none() {
+            return Err(
+                "In-app signature verification key is not configured for this build. Please download the latest release from GitHub."
+                    .to_string(),
+            );
+        }
+
+        {
+            let mut guard = self.inner.lock().unwrap();
+            if guard.busy {
+                return Err("An update operation is already in progress.".to_string());
+            }
+            guard.busy = true;
+            guard.status = "downloading".to_string();
+            guard.downloaded_bytes = 0;
+            guard.total_bytes = None;
+            guard.last_error = None;
+        }
+
+        let (detected_sys, had_unreachable_proxy) = self.refresh_system_proxy_state_async().await;
+        let (mut choice, proxy_label) =
+            match resolve_proxy_choice(proxy_mode, custom_proxy, detected_sys.as_deref()) {
+                Ok(pair) => pair,
+                Err(err) => {
+                    {
+                        let mut guard = self.inner.lock().unwrap();
+                        guard.busy = false;
+                        guard.status = "error".to_string();
+                        guard.last_error = Some(err.clone());
+                    }
+                    let _ = self.emit_snapshot(app, skipped_version);
+                    return Err(err);
+                }
+            };
+
+        if proxy_mode == "system"
+            && matches!(choice, ProxyChoice::SystemDefault)
+            && had_unreachable_proxy
+        {
+            choice = ProxyChoice::Direct;
+        }
+
+        let _ = self.emit_snapshot(app, skipped_version);
+
+        // Use short CHECK_TIMEOUT_SECS for manifest fetch so dead proxies fall back quickly,
+        // then explicitly set `pending.timeout = Some(DOWNLOAD_TIMEOUT_SECS)` for the binary stream.
+        let fetch_pending = async |c: &ProxyChoice| -> Result<Option<Update>, String> {
+            let updater = build_updater(app, c, Duration::from_secs(CHECK_TIMEOUT_SECS))?;
+            updater.check().await.map_err(|e| e.to_string())
+        };
+
+        let mut active_proxy_label = proxy_label;
+        let mut used_direct = matches!(choice, ProxyChoice::Direct);
+        let mut check_res = fetch_pending(&choice).await;
+        let should_retry_check_direct = match &check_res {
+            Err(err_msg) => {
+                !used_direct
+                    && matches!(choice, ProxyChoice::Explicit(_))
+                    && (proxy_mode == "system"
+                        || crate::cli_proxy::looks_like_transient_network_error(err_msg))
+            }
+            Ok(_) => false,
+        };
+        if should_retry_check_direct {
+            let direct_res = fetch_pending(&ProxyChoice::Direct).await;
+            if direct_res.is_ok() {
+                active_proxy_label = None;
+                used_direct = true;
+                check_res = direct_res;
+            }
+        }
+
+        let mut pending = match check_res {
+            Ok(Some(u)) => {
+                {
+                    let mut guard = self.inner.lock().unwrap();
+                    guard.available_version = Some(u.version.clone());
+                    guard.notes = u.body.clone();
+                    guard.pub_date = u.date.map(|d| d.to_string());
+                    guard.can_auto_install = true;
+                    guard.effective_proxy = active_proxy_label.clone();
+                }
+                u
+            }
+            Ok(None) => {
+                {
+                    let mut guard = self.inner.lock().unwrap();
+                    guard.busy = false;
+                    guard.status = "up_to_date".to_string();
+                    guard.available_version = None;
+                    guard.notes = None;
+                    guard.pub_date = None;
+                    guard.can_auto_install = false;
+                    guard.effective_proxy = active_proxy_label;
+                }
+                return Ok(self.emit_snapshot(app, skipped_version));
+            }
+            Err(msg) => {
+                {
+                    let mut guard = self.inner.lock().unwrap();
+                    guard.busy = false;
+                    guard.status = "error".to_string();
+                    guard.downloaded_bytes = 0;
+                    guard.total_bytes = None;
+                    guard.last_error = Some(msg.clone());
+                }
+                let _ = self.emit_snapshot(app, skipped_version);
+                return Err(msg);
+            }
+        };
+
+        // `Updater::update_from_release` initializes `Update.timeout = None`; set it explicitly
+        // so stalled CDN/proxy binary downloads time out cleanly instead of locking `busy` forever.
+        pending.timeout = Some(Duration::from_secs(DOWNLOAD_TIMEOUT_SECS));
+
+        let mut download_res = self
+            .download_update_bytes(app, &pending, skipped_version)
             .await;
+
+        // If binary download via an explicit proxy (System or Custom mode) fails with a network
+        // error, automatically retry once directly.
+        let should_retry_download_direct = match &download_res {
+            Err(first_err) => {
+                !used_direct
+                    && !pending.no_proxy
+                    && matches!(choice, ProxyChoice::Explicit(_))
+                    && is_updater_network_error(first_err)
+            }
+            Ok(_) => false,
+        };
+        if should_retry_download_direct {
+            {
+                let mut guard = self.inner.lock().unwrap();
+                guard.status = "downloading".to_string();
+                guard.downloaded_bytes = 0;
+                guard.total_bytes = None;
+                guard.effective_proxy = None;
+            }
+            let _ = self.emit_snapshot(app, skipped_version);
+
+            pending.proxy = None;
+            pending.no_proxy = true;
+            let direct_res = self
+                .download_update_bytes(app, &pending, skipped_version)
+                .await;
+            if direct_res.is_ok() {
+                download_res = direct_res;
+            } else {
+                self.inner.lock().unwrap().effective_proxy = active_proxy_label;
+            }
+        }
+
+        let install_res = match download_res {
+            Ok(bytes) => pending.install(&bytes),
+            Err(e) => Err(e),
+        };
 
         match install_res {
             Ok(()) => {
@@ -826,9 +1191,13 @@ impl UpdateManager {
             Err(e) => {
                 let msg = e.to_string();
                 {
+                    // Preserve `available_version`, `notes`, `pub_date`, and `can_auto_install`
+                    // so the user can retry installation without re-checking.
                     let mut guard = self.inner.lock().unwrap();
                     guard.busy = false;
                     guard.status = "error".to_string();
+                    guard.downloaded_bytes = 0;
+                    guard.total_bytes = None;
                     guard.last_error = Some(msg.clone());
                 }
                 let _ = self.emit_snapshot(app, skipped_version);
@@ -956,9 +1325,109 @@ mod tests {
     }
 
     #[test]
-    fn missing_manifest_matcher_does_not_swallow_unrelated_not_found_errors() {
+    fn parses_macos_scutil_proxy_ipv6_hosts_with_brackets() {
+        let ipv6_https = r#"
+<dictionary> {
+  HTTPSEnable : 1
+  HTTPSPort : 7897
+  HTTPSProxy : ::1
+}
+"#;
+        assert_eq!(
+            parse_macos_scutil_proxy(ipv6_https).as_deref(),
+            Some("http://[::1]:7897/")
+        );
+
+        let ipv6_socks = r#"
+<dictionary> {
+  HTTPEnable : 0
+  HTTPSEnable : 0
+  SOCKSEnable : 1
+  SOCKSPort : 1080
+  SOCKSProxy : fe80::1
+}
+"#;
+        assert_eq!(
+            parse_macos_scutil_proxy(ipv6_socks).as_deref(),
+            Some("socks5h://[fe80::1]:1080")
+        );
+
+        assert_eq!(format_host_port("::1", "7897"), "[::1]:7897");
+        assert_eq!(format_host_port("[::1]", "7897"), "[::1]:7897");
+        assert_eq!(format_host_port("127.0.0.1", "7897"), "127.0.0.1:7897");
+    }
+
+    #[test]
+    fn parses_macos_exceptions_list_and_windows_proxy_override() {
+        let scutil = r#"
+<dictionary> {
+  ExceptionsList : <array> {
+    0 : 127.0.0.1
+    1 : 192.168.0.0/16
+    2 : localhost
+    3 : *.local
+    4 : <local>
+    5 : ::1
+    6 : *
+    7 : LOCALHOST
+  }
+  HTTPEnable : 1
+  HTTPPort : 7897
+  HTTPProxy : 127.0.0.1
+}
+"#;
+        assert_eq!(
+            parse_macos_scutil_no_proxy(scutil).as_deref(),
+            Some("127.0.0.1,192.168.0.0/16,localhost,*.local,::1")
+        );
+
+        assert_eq!(
+            parse_windows_proxy_override("localhost;127.*;10.*;*.local;<local>;*;LOCALHOST")
+                .as_deref(),
+            Some("localhost,127.*,10.*,*.local")
+        );
+        assert_eq!(parse_windows_proxy_override("<local>;*"), None);
+    }
+
+    #[test]
+    fn env_proxy_detection_skips_unreachable_loopback_proxies() {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("bind live loopback port");
+        let live_port = listener.local_addr().unwrap().port();
+        let dead_listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        drop(dead_listener);
+
+        let dead_only = vec![("HTTPS_PROXY", format!("http://127.0.0.1:{dead_port}"))];
+        assert_eq!(
+            detect_env_proxy_from(&dead_only, crate::cli_proxy::is_proxy_url_reachable),
+            (None, true)
+        );
+
+        let mixed = vec![
+            ("HTTPS_PROXY", format!("http://127.0.0.1:{dead_port}")),
+            ("HTTP_PROXY", format!("http://127.0.0.1:{live_port}")),
+        ];
+        assert_eq!(
+            detect_env_proxy_from(&mixed, crate::cli_proxy::is_proxy_url_reachable),
+            (Some(format!("http://127.0.0.1:{live_port}/")), false)
+        );
+    }
+
+    #[test]
+    fn missing_manifest_matcher_handles_targets_not_found_without_swallowing_dns_errors() {
         assert!(looks_like_missing_manifest_error(
             "Could not fetch a valid release JSON from the remote"
+        ));
+        assert!(looks_like_missing_manifest_error(
+            "None of the fallback platforms `[\"windows-x86_64-msi\", \"windows-x86_64\"]` were found in the response `platforms` object"
+        ));
+        assert!(looks_like_missing_manifest_error(
+            "the platform `linux-x86_64` was not found in the response `platforms` object"
+        ));
+        assert!(looks_like_missing_manifest_error(
+            "TargetsNotFound([\"linux-x86_64\"])"
         ));
         assert!(!looks_like_missing_manifest_error(
             "target darwin-aarch64 not found in manifest"
@@ -966,6 +1435,65 @@ mod tests {
         assert!(!looks_like_missing_manifest_error(
             "dns lookup failed: host not found"
         ));
+    }
+
+    #[test]
+    fn check_error_preserves_available_update_and_silent_state() {
+        let mut inner = UpdaterInner {
+            status: "checking".to_string(),
+            available_version: Some("0.2.0".to_string()),
+            can_auto_install: true,
+            busy: true,
+            ..UpdaterInner::default()
+        };
+        apply_check_error(
+            &mut inner,
+            "available".to_string(),
+            true,
+            true,
+            None,
+            "2026-01-01T00:00:00Z".to_string(),
+            "network timeout".to_string(),
+        );
+        assert!(!inner.busy);
+        assert_eq!(inner.status, "available");
+        assert_eq!(inner.available_version.as_deref(), Some("0.2.0"));
+        assert!(inner.can_auto_install);
+
+        // Silent check from up_to_date keeps up_to_date instead of flashing red error.
+        let mut silent_inner = UpdaterInner {
+            status: "up_to_date".to_string(),
+            busy: true,
+            ..UpdaterInner::default()
+        };
+        apply_check_error(
+            &mut silent_inner,
+            "up_to_date".to_string(),
+            false,
+            true,
+            None,
+            "2026-01-01T00:00:00Z".to_string(),
+            "connection refused".to_string(),
+        );
+        assert_eq!(silent_inner.status, "up_to_date");
+
+        // Interactive check with no known available update surfaces error state.
+        let mut interactive_inner = UpdaterInner {
+            status: "checking".to_string(),
+            busy: true,
+            ..UpdaterInner::default()
+        };
+        apply_check_error(
+            &mut interactive_inner,
+            "idle".to_string(),
+            false,
+            false,
+            None,
+            "2026-01-01T00:00:00Z".to_string(),
+            "connection refused".to_string(),
+        );
+        assert_eq!(interactive_inner.status, "error");
+        assert_eq!(interactive_inner.last_error.as_deref(), Some("connection refused"));
     }
 
     #[test]

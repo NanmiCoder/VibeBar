@@ -239,8 +239,16 @@
 
         <!-- Error Banner -->
         <div class="error-banner hidden" id="error-banner" role="alert">
-          <span class="error-dot"></span>
+          <span class="error-dot" aria-hidden="true"></span>
           <span class="error-text" id="error-text"></span>
+          <div class="error-actions">
+            <button type="button" class="error-action-btn" id="btn-error-retry"></button>
+            <button type="button" class="error-dismiss-btn" id="btn-error-dismiss" aria-label="Dismiss">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true">
+                <path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
         </div>
 
       <!-- Floating Low-Quota Alert Toast Stack -->
@@ -371,7 +379,7 @@
               <div class="share-scan-copy">
                 <div class="share-scan-top">
                   <span class="share-scan-title" id="share-scan-title"></span>
-                  <span class="share-scan-count" id="share-scan-count">0/6</span>
+                  <span class="share-scan-count" id="share-scan-count">0/7</span>
                 </div>
                 <div class="share-scan-track" aria-hidden="true">
                   <div class="share-scan-fill" id="share-scan-fill" style="width: 8%"></div>
@@ -456,7 +464,7 @@
             <div class="card-head">
               <div class="alert-head-left">
                 <h2 class="card-title" id="lbl-updates"></h2>
-                <span class="chip-muted" id="badge-update-version">v0.1.8</span>
+                <span class="chip-muted" id="badge-update-version">v0.1.9</span>
               </div>
               <label class="mini-switch" for="opt-auto-updates" id="lbl-auto-updates-wrap">
                 <input type="checkbox" id="opt-auto-updates" />

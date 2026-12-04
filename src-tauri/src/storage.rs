@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -51,7 +52,8 @@ pub fn normalize_tray_provider(raw: &str) -> &'static str {
         "grok" => PROVIDER_GROK,
         "kimi" => PROVIDER_KIMI,
         "minimax" | "mmx" => PROVIDER_MINIMAX,
-        "codebuddy" | "cbc" | "workbuddy" => PROVIDER_CODEBUDDY,
+        // CodeBuddy is local-tokens-only (no quota % pool) and intentionally omitted from
+        // the UI tray quota provider selector, so normalize it to "active".
         _ => "active",
     }
 }
@@ -232,12 +234,14 @@ impl AppSettings {
 /// - Legacy configs lacking `refresh_mode` with `refresh_interval_minutes == 0` (old default)
 ///   upgrade to the new default `"random"` (`"balanced"` tier).
 pub fn parse_settings_json(raw: &str) -> Option<AppSettings> {
-    let val: Value = serde_json::from_str(raw).ok()?;
-    let has_refresh_mode = val
-        .as_object()
-        .map(|obj| obj.contains_key("refresh_mode"))
-        .unwrap_or(false);
-    let legacy_interval = val
+    let mut val: Value = serde_json::from_str(raw).ok()?;
+    let obj = val.as_object_mut()?;
+    // Strip explicit `null` entries so individual null fields (e.g. `"hidden_providers": null`
+    // or `"alert_thresholds": null`) fall back to `#[serde(default)]` instead of wiping all settings.
+    obj.retain(|_, v| !v.is_null());
+
+    let has_refresh_mode = obj.contains_key("refresh_mode");
+    let legacy_interval = obj
         .get("refresh_interval_minutes")
         .and_then(|v| v.as_u64())
         .map(|v| v as u32);
@@ -325,43 +329,120 @@ pub(crate) fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), String
         .unwrap_or("data.bin");
     let tmp = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
 
-    if let Err(e) = fs::write(&tmp, bytes) {
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp);
         return Err(format!("Failed to write temp file: {e}"));
     }
-    if let Err(e) = fs::rename(&tmp, path) {
+
+    #[cfg(windows)]
+    {
+        let mut last_err = String::from("rename failed");
+        for attempt in 0..4 {
+            match fs::rename(&tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    let retryable = e.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(e.raw_os_error(), Some(5 | 32 | 33));
+                    last_err = e.to_string();
+                    if retryable && attempt < 3 {
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
         let _ = fs::remove_file(&tmp);
-        return Err(format!("Failed to commit file: {e}"));
+        Err(format!("Failed to commit file: {last_err}"))
     }
-    Ok(())
+
+    #[cfg(not(windows))]
+    {
+        if let Err(e) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Failed to commit file: {e}"));
+        }
+        Ok(())
+    }
 }
 
 fn write_atomic_json(path: &Path, json: &str) -> Result<(), String> {
     write_atomic_bytes(path, json.as_bytes())
 }
 
+fn settings_file_exists_in_paths(paths: &[&Path]) -> bool {
+    paths.iter().any(|path| {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| parse_settings_json(&raw))
+            .is_some()
+    })
+}
+
 pub fn settings_file_exists() -> bool {
-    settings_path().is_file()
-        || legacy_agy_usage_dir().join("settings.json").is_file()
-        || legacy_data_dir().join("settings.json").is_file()
+    let primary = settings_path();
+    let fallback_agy_usage = legacy_agy_usage_dir().join("settings.json");
+    let fallback_legacy = legacy_data_dir().join("settings.json");
+    settings_file_exists_in_paths(&[&primary, &fallback_agy_usage, &fallback_legacy])
+}
+
+fn load_settings_from_paths(primary: &Path, fallbacks: &[&Path]) -> AppSettings {
+    if primary.is_file() {
+        if let Ok(raw) = fs::read_to_string(primary) {
+            if let Some(parsed) = parse_settings_json(&raw) {
+                return parsed;
+            }
+        }
+        // Primary file exists on disk but is empty, non-UTF8, or corrupt JSON: preserve a
+        // one-time forensic backup before falling back to legacy settings locations.
+        let backup_path = primary.with_file_name("settings.json.corrupt.bak");
+        if !backup_path.exists() {
+            let _ = fs::copy(primary, &backup_path);
+        }
+    }
+
+    for fallback in fallbacks {
+        if let Ok(raw) = fs::read_to_string(fallback) {
+            if let Some(parsed) = parse_settings_json(&raw) {
+                return parsed;
+            }
+        }
+    }
+
+    AppSettings::default()
 }
 
 pub fn load_settings() -> AppSettings {
-    let path = settings_path();
+    let primary = settings_path();
     let fallback_agy_usage = legacy_agy_usage_dir().join("settings.json");
     let fallback_legacy = legacy_data_dir().join("settings.json");
-    let raw = fs::read_to_string(&path)
-        .or_else(|_| fs::read_to_string(&fallback_agy_usage))
-        .or_else(|_| fs::read_to_string(&fallback_legacy));
-    raw.ok()
-        .and_then(|raw| parse_settings_json(&raw))
-        .unwrap_or_default()
+    load_settings_from_paths(&primary, &[&fallback_agy_usage, &fallback_legacy])
 }
 
 pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     let json = serde_json::to_string_pretty(settings)
         .map_err(|e| format!("Failed to serialize settings: {e}"))?;
     write_atomic_json(&settings_path(), &json)
+}
+
+fn load_cached_snapshot_from_paths(normalized: &str, paths: &[&Path]) -> Option<QuotaSnapshot> {
+    for path in paths {
+        let Ok(raw) = fs::read_to_string(path) else {
+            continue;
+        };
+        if let Ok(mut snap) = serde_json::from_str::<QuotaSnapshot>(&raw) {
+            snap.provider = normalized.to_string();
+            snap.cached = true;
+            return Some(snap);
+        }
+    }
+    None
 }
 
 pub fn load_cached_snapshot_for(provider: &str) -> Option<QuotaSnapshot> {
@@ -378,21 +459,12 @@ pub fn load_cached_snapshot_for(provider: &str) -> Option<QuotaSnapshot> {
     let file_name = cache_filename_for(normalized)?;
     let path = app_data_dir().join(file_name);
     let fallback_agy_usage = legacy_agy_usage_dir().join(file_name);
-    let raw = if normalized == PROVIDER_ANTIGRAVITY {
+    if normalized == PROVIDER_ANTIGRAVITY {
         let fallback_legacy = legacy_data_dir().join("last-quota.json");
-        fs::read_to_string(&path)
-            .or_else(|_| fs::read_to_string(&fallback_agy_usage))
-            .or_else(|_| fs::read_to_string(&fallback_legacy))
-            .ok()?
+        load_cached_snapshot_from_paths(normalized, &[&path, &fallback_agy_usage, &fallback_legacy])
     } else {
-        fs::read_to_string(&path)
-            .or_else(|_| fs::read_to_string(&fallback_agy_usage))
-            .ok()?
-    };
-    let mut snap = serde_json::from_str::<QuotaSnapshot>(&raw).ok()?;
-    snap.provider = normalized.to_string();
-    snap.cached = true;
-    Some(snap)
+        load_cached_snapshot_from_paths(normalized, &[&path, &fallback_agy_usage])
+    }
 }
 
 pub fn save_cached_snapshot_for(provider: &str, snapshot: &QuotaSnapshot) {
@@ -696,5 +768,101 @@ mod tests {
         .sanitize();
         assert_eq!(p.update_proxy_mode, "system");
         assert_eq!(p.update_custom_proxy, None);
+    }
+
+    #[test]
+    fn parse_settings_json_survives_null_fields_and_preserves_other_settings() {
+        let raw = r#"{
+            "language": "zh",
+            "active_provider": "claude",
+            "pinned": true,
+            "mask_account": true,
+            "custom_codex_path": "/opt/homebrew/bin/codex",
+            "hidden_providers": null,
+            "alert_thresholds": null,
+            "tray_provider": null,
+            "custom_agy_path": null
+        }"#;
+        let parsed = parse_settings_json(raw).expect("null fields must fall back to defaults");
+        assert_eq!(parsed.language, "zh");
+        assert_eq!(parsed.active_provider, "claude");
+        assert!(parsed.pinned);
+        assert!(parsed.mask_account);
+        assert_eq!(
+            parsed.custom_codex_path.as_deref(),
+            Some("/opt/homebrew/bin/codex")
+        );
+        assert!(parsed.hidden_providers.is_empty());
+        assert_eq!(parsed.alert_thresholds, vec![10, 5]);
+        assert_eq!(parsed.tray_provider, "active");
+        assert_eq!(parsed.custom_agy_path, None);
+        assert!(parse_settings_json("null").is_none());
+        assert!(parse_settings_json("").is_none());
+    }
+
+    #[test]
+    fn corrupt_empty_primary_settings_backs_up_and_falls_back_to_legacy() {
+        let root = std::env::temp_dir().join(format!(
+            "vibebar-storage-recovery-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let primary_dir = root.join("vibebar");
+        let legacy_dir = root.join("agy-usage");
+        fs::create_dir_all(&primary_dir).expect("create primary dir");
+        fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+
+        let primary = primary_dir.join("settings.json");
+        let legacy = legacy_dir.join("settings.json");
+        // Empty 0-byte primary settings file (e.g. crash/truncate)
+        fs::write(&primary, "").expect("write empty primary");
+        assert!(
+            !settings_file_exists_in_paths(&[&primary]),
+            "0-byte corrupt primary file must not count as existing settings"
+        );
+
+        fs::write(
+            &legacy,
+            r#"{"language":"zh","active_provider":"codex","pinned":true}"#,
+        )
+        .expect("write legacy settings");
+        assert!(settings_file_exists_in_paths(&[&primary, &legacy]));
+
+        let loaded = load_settings_from_paths(&primary, &[&legacy]);
+        assert_eq!(loaded.language, "zh");
+        assert_eq!(loaded.active_provider, "codex");
+        assert!(loaded.pinned);
+        assert!(
+            primary_dir.join("settings.json.corrupt.bak").is_file(),
+            "corrupt primary settings must be backed up once"
+        );
+
+        // Cached snapshot recovery: corrupt primary falls back to valid legacy snapshot
+        let primary_snap = primary_dir.join("last-quota.json");
+        let legacy_snap = legacy_dir.join("last-quota.json");
+        fs::write(&primary_snap, "{broken json").expect("write corrupt snap");
+        fs::write(
+            &legacy_snap,
+            r#"{"provider":"antigravity","source":"official-agy-cli","agy_binary":"/bin/agy","cli_version":"1.0","account":null,"plan":"Pro","fetched_at":"2026-12-01T00:00:00Z","cached":false,"groups":[]}"#,
+        )
+        .expect("write valid legacy snap");
+        let snap = load_cached_snapshot_from_paths(
+            PROVIDER_ANTIGRAVITY,
+            &[&primary_snap, &legacy_snap],
+        )
+        .expect("must recover valid legacy snapshot");
+        assert!(snap.cached);
+        assert_eq!(snap.plan.as_deref(), Some("Pro"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn normalize_tray_provider_maps_codebuddy_to_active() {
+        assert_eq!(normalize_tray_provider("codebuddy"), "active");
+        assert_eq!(normalize_tray_provider("cbc"), "active");
+        assert_eq!(normalize_tray_provider("workbuddy"), "active");
+        assert_eq!(normalize_tray_provider("codex"), PROVIDER_CODEX);
+        assert_eq!(normalize_tray_provider("minimax"), PROVIDER_MINIMAX);
     }
 }

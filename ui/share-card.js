@@ -141,7 +141,7 @@
     grok: { name: "Grok", short: "Grok", icon: "./icons/grok-color.svg" },
     kimi: { name: "Kimi Code", short: "Kimi", icon: "./icons/kimi-color.svg" },
     minimax: { name: "MiniMax", short: "MiniMax", icon: "./icons/minimax-color.svg" },
-    codebuddy: { name: "CodeBuddy", short: "CodeBuddy", icon: "./icons/codebuddy-color.svg" },
+    codebuddy: { name: "CodeBuddy", short: "Buddy", icon: "./icons/codebuddy-color.svg" },
   };
 
   const SOURCE_SHORT = {
@@ -209,28 +209,35 @@
   function formatTokensParts(n, lang) {
     const num = Math.max(0, Number(n) || 0);
     if (lang === "zh") {
-      if (num >= 1e8) {
+      if (num >= 99_995_000) {
         const yi = num / 1e8;
         const val =
-          yi >= 100
+          yi >= 99.95
             ? trimTrailingZero(yi.toFixed(1))
-            : yi >= 10
+            : yi >= 9.995
               ? yi.toFixed(1)
               : yi.toFixed(2);
         return { num: val, unit: "亿" };
       }
-      if (num >= 1e4) {
+      if (num >= 9_999.5) {
         const wan = num / 1e4;
-        const val = wan >= 100 ? String(Math.round(wan)) : trimTrailingZero(wan.toFixed(1));
+        const val =
+          wan >= 99.95 ? String(Math.round(wan)) : trimTrailingZero(wan.toFixed(1));
         return { num: val, unit: "万" };
       }
       return { num: String(Math.round(num)), unit: "" };
     }
 
-    if (num >= 1e12) return { num: (num / 1e12).toFixed(2), unit: "T" };
-    if (num >= 1e9) return { num: (num / 1e9).toFixed(2), unit: "B" };
-    if (num >= 1e6) return { num: (num / 1e6).toFixed(num >= 1e8 ? 1 : 2), unit: "M" };
-    if (num >= 1e3) return { num: (num / 1e3).toFixed(num >= 1e5 ? 0 : 1), unit: "K" };
+    if (num >= 999_995_000_000) return { num: (num / 1e12).toFixed(2), unit: "T" };
+    if (num >= 999_950_000) return { num: (num / 1e9).toFixed(2), unit: "B" };
+    if (num >= 999_500) {
+      const m = num / 1e6;
+      return { num: m >= 99.995 ? m.toFixed(1) : m.toFixed(2), unit: "M" };
+    }
+    if (num >= 999.5) {
+      const k = num / 1e3;
+      return { num: k >= 99.95 ? String(Math.round(k)) : k.toFixed(1), unit: "K" };
+    }
     return { num: String(Math.round(num)), unit: "" };
   }
 
@@ -596,9 +603,12 @@
   }
 
   function formatSharePct(pct) {
-    if (pct >= 99.95) return "100%";
-    if (pct < 0.1 && pct > 0) return "<0.1%";
-    return `${pct.toFixed(1)}%`;
+    const n = Math.max(0, Math.min(100, Number(pct) || 0));
+    if (n <= 0) return "0%";
+    if (n >= 100) return "100%";
+    if (n > 99.9) return "99.9%";
+    if (n < 0.1) return "<0.1%";
+    return `${n.toFixed(1)}%`;
   }
 
   /**
@@ -772,12 +782,12 @@
     // 3. Header Strip (y=48..74, center y=61)
     let curX = 64;
     const headerCy = 61;
-    const completedSet = new Set(
-      Array.isArray(scanProgress?.completedProviders) ? scanProgress.completedProviders : []
-    );
-    const activeSet = new Set(
-      Array.isArray(scanProgress?.activeProviders) ? scanProgress.activeProviders : []
-    );
+    const completedList =
+      scanProgress?.completed_providers ?? scanProgress?.completedProviders;
+    const activeList =
+      scanProgress?.active_providers ?? scanProgress?.activeProviders;
+    const completedSet = new Set(Array.isArray(completedList) ? completedList : []);
+    const activeSet = new Set(Array.isArray(activeList) ? activeList : []);
 
     if (scope === "all") {
       const iconsToDraw = isInitialScan
@@ -978,9 +988,77 @@
 
       if (scope === "all" && model.agentBreakdown.length >= 2) {
         const barX = 64;
-        const barY = 175;
+        const maxLegendX = 600; // Stay strictly left of Cache Hit pod (podX = 616)
+        const useCompactLegend = model.agentBreakdown.length > 4;
+        const legendFontSize = useCompactLegend ? 10.5 : 11.5;
+        const dotR = useCompactLegend ? 2.6 : 3;
+        const dotAdvance = useCompactLegend ? 9.5 : 11;
+        const namePctGap = useCompactLegend ? 4 : 5;
+        const itemGap = useCompactLegend ? 11 : 16;
+
+        // Pre-measure and wrap legend items cleanly into 1 or 2 rows within maxLegendX
+        const measuredItems = model.agentBreakdown.map((a) => {
+          const meta = AGENT_DISPLAY[a.id];
+          const color = th.agentColors[a.id] || th.accent;
+          const nameTxt = useCompactLegend
+            ? meta?.short || SOURCE_SHORT[a.id] || a.id
+            : meta?.name || a.id;
+          const pctTxt = `${Math.round(a.pct)}%`;
+          ctx.font = `600 ${legendFontSize}px ${FONT_SANS}`;
+          const nameW = ctx.measureText(nameTxt).width;
+          ctx.font = `600 ${legendFontSize}px ${FONT_MONO}`;
+          const pctW = ctx.measureText(pctTxt).width;
+          return {
+            color,
+            nameTxt,
+            pctTxt,
+            nameW,
+            pctW,
+            width: dotAdvance + nameW + namePctGap + pctW,
+          };
+        });
+
+        const legendRows = [[]];
+        let rowX = barX;
+        let overflowCount = 0;
+        for (const item of measuredItems) {
+          const curRow = legendRows[legendRows.length - 1];
+          const needed = curRow.length ? itemGap + item.width : item.width;
+          if (curRow.length && rowX + needed > maxLegendX) {
+            if (legendRows.length < 2) {
+              legendRows.push([item]);
+              rowX = barX + item.width;
+            } else {
+              overflowCount += 1;
+            }
+          } else {
+            curRow.push(item);
+            rowX += needed;
+          }
+        }
+        if (overflowCount > 0) {
+          const lastRow = legendRows[legendRows.length - 1];
+          const moreTxt = `+${overflowCount}`;
+          ctx.font = `600 ${legendFontSize}px ${FONT_MONO}`;
+          const moreW = ctx.measureText(moreTxt).width;
+          while (lastRow.length > 1) {
+            const usedW =
+              lastRow.reduce((sum, it) => sum + it.width, 0) +
+              itemGap * (lastRow.length - 1);
+            if (barX + usedW + itemGap + moreW <= maxLegendX) break;
+            lastRow.pop();
+            overflowCount += 1;
+          }
+          lastRow.push({
+            isMore: true,
+            moreTxt: `+${overflowCount}`,
+          });
+        }
+
+        const twoRows = legendRows.length >= 2;
+        const barY = twoRows ? 170 : 175;
         const barW = Math.max(48, Math.round(460 * (isRevealing ? easeOutCubic(revP) : 1)));
-        const barH = 5;
+        const barH = twoRows ? 4.5 : 5;
         const segGap = 2.5;
         const count = model.agentBreakdown.length;
         const availW = Math.max(count * 8, barW - segGap * (count - 1));
@@ -994,35 +1072,41 @@
         let sx = barX;
         model.agentBreakdown.forEach((a, idx) => {
           const sw = rawWidths[idx];
-          roundRectPath(ctx, sx, barY, sw, barH, 2.5);
+          roundRectPath(ctx, sx, barY, sw, barH, barH / 2);
           ctx.fillStyle = th.agentColors[a.id] || th.accent;
           ctx.fill();
           sx += sw + segGap;
         });
 
-        let lx = barX;
-        const ly = 196;
+        const rowYs = twoRows ? [188, 202.5] : [196];
         ctx.textBaseline = "alphabetic";
-        model.agentBreakdown.forEach((a) => {
-          const meta = AGENT_DISPLAY[a.id];
-          const color = th.agentColors[a.id] || th.accent;
-          ctx.beginPath();
-          ctx.arc(lx + 3, ly - 3.5, 3, 0, Math.PI * 2);
-          ctx.fillStyle = color;
-          ctx.fill();
-          lx += 11;
+        ctx.textAlign = "left";
+        legendRows.forEach((rowItems, rIdx) => {
+          const ly = rowYs[rIdx] || 202.5;
+          let lx = barX;
+          rowItems.forEach((it) => {
+            if (it.isMore) {
+              ctx.font = `600 ${legendFontSize}px ${FONT_MONO}`;
+              ctx.fillStyle = th.ink3;
+              ctx.fillText(it.moreTxt, lx, ly);
+              return;
+            }
+            ctx.beginPath();
+            ctx.arc(lx + dotR, ly - 3.3, dotR, 0, Math.PI * 2);
+            ctx.fillStyle = it.color;
+            ctx.fill();
+            lx += dotAdvance;
 
-          const nameTxt = meta ? meta.name : a.id;
-          ctx.font = `600 11.5px ${FONT_SANS}`;
-          ctx.fillStyle = th.ink2;
-          ctx.fillText(nameTxt, lx, ly);
-          lx += ctx.measureText(nameTxt).width + 5;
+            ctx.font = `600 ${legendFontSize}px ${FONT_SANS}`;
+            ctx.fillStyle = th.ink2;
+            ctx.fillText(it.nameTxt, lx, ly);
+            lx += it.nameW + namePctGap;
 
-          const pctTxt = `${Math.round(a.pct)}%`;
-          ctx.font = `600 11.5px ${FONT_MONO}`;
-          ctx.fillStyle = th.ink1;
-          ctx.fillText(pctTxt, lx, ly);
-          lx += ctx.measureText(pctTxt).width + 16;
+            ctx.font = `600 ${legendFontSize}px ${FONT_MONO}`;
+            ctx.fillStyle = th.ink1;
+            ctx.fillText(it.pctTxt, lx, ly);
+            lx += it.pctW + itemGap;
+          });
         });
       } else {
         const inStr = formatTokensCompact(model.totals.input_tokens, lang);
@@ -1156,7 +1240,15 @@
         ctx.fillText("--", podX + 18, podY + 60);
       } else {
         const rateNum =
-          shownRate >= 99.95 ? "100" : shownRate <= 0 ? "0" : shownRate.toFixed(1);
+          shownRate >= 100
+            ? "100"
+            : shownRate <= 0
+              ? "0"
+              : shownRate > 99.9
+                ? "99.9"
+                : shownRate < 0.1
+                  ? "<0.1"
+                  : shownRate.toFixed(1);
         ctx.font = `800 38px ${FONT_SANS}`;
         ctx.fillStyle = th.ink1;
         ctx.fillText(rateNum, podX + 18, podY + 60);

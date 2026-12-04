@@ -15,16 +15,21 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::pty_quota::{QuotaGroup, QuotaSnapshot, QuotaWindow};
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 const PTY_ROWS: u16 = 50;
 const PTY_COLS: u16 = 160;
 const MAX_JSONL_LINE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_VERSION_OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_SANITY_TOKENS: u64 = 1_000_000_000;
 
 #[derive(Debug, Clone)]
@@ -160,6 +165,229 @@ fn kimi_sandbox_dir() -> PathBuf {
     dir
 }
 
+fn augmented_path_env(kimi_path: &Path) -> String {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |dir: PathBuf| {
+        if !dir.as_os_str().is_empty() && !paths.contains(&dir) {
+            paths.push(dir);
+        }
+    };
+
+    if let Some(parent) = kimi_path.parent() {
+        push_unique(parent.to_path_buf());
+    }
+    if let Ok(canon) = fs::canonicalize(kimi_path) {
+        if let Some(parent) = canon.parent() {
+            push_unique(parent.to_path_buf());
+        }
+    }
+    if let Some(existing) = env::var_os("PATH") {
+        for dir in env::split_paths(&existing) {
+            push_unique(dir);
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            push_unique(PathBuf::from(extra));
+        }
+        if let Some(home) = dirs::home_dir() {
+            for rel in [".kimi-code/bin", ".kimi/bin", ".local/bin"] {
+                let candidate = home.join(rel);
+                if candidate.is_dir() {
+                    push_unique(candidate);
+                }
+            }
+        }
+        for extra in ["/usr/bin", "/bin"] {
+            push_unique(PathBuf::from(extra));
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(home) = dirs::home_dir() {
+            for rel in [".kimi-code\\bin", ".kimi\\bin", ".local\\bin"] {
+                let candidate = home.join(rel);
+                if candidate.is_dir() {
+                    push_unique(candidate);
+                }
+            }
+        }
+    }
+
+    env::join_paths(paths)
+        .map(|os| os.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+struct StdChildGuard {
+    child: Child,
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+    pid: u32,
+}
+
+impl StdChildGuard {
+    fn new(child: Child) -> Self {
+        let pid = child.id();
+        Self { child, pid }
+    }
+
+    fn force_kill(&mut self) {
+        #[cfg(windows)]
+        if self.pid > 0 {
+            use std::os::windows::process::CommandExt;
+            let _ = Command::new("taskkill")
+                .args(["/PID", &self.pid.to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+        let _ = self.child.kill();
+        #[cfg(unix)]
+        if self.pid > 1 {
+            unsafe {
+                libc::kill(-(self.pid as i32), libc::SIGKILL);
+            }
+        }
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for StdChildGuard {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            self.force_kill();
+        }
+    }
+}
+
+fn parse_kimi_version_output(raw: &str) -> Option<String> {
+    static RE_CLI_VER: OnceLock<Regex> = OnceLock::new();
+    let re = RE_CLI_VER
+        .get_or_init(|| Regex::new(r"\b([0-9]+\.[0-9]+\.[0-9A-Za-z._-]*)\b").unwrap());
+    re.captures(raw)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn probe_kimi_version(
+    binary: &Path,
+    timeout: Duration,
+    proxy_plan: &crate::cli_proxy::CliProxyPlan,
+) -> Option<String> {
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let is_batch = matches!(
+            binary
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref(),
+            Some("cmd" | "bat")
+        );
+        let mut c = if is_batch {
+            let comspec = env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+            let mut inner = Command::new(comspec);
+            let raw_cmd = crate::pty_quota::format_windows_cmd_c_raw_arg(
+                &binary.to_string_lossy(),
+                &["--version"],
+            );
+            inner.args(["/D", "/S", "/C"]).raw_arg(raw_cmd);
+            inner
+        } else {
+            let mut inner = Command::new(binary);
+            inner.arg("--version");
+            inner
+        };
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new(binary);
+        c.arg("--version");
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            c.process_group(0);
+        }
+        c
+    };
+
+    let path_env = augmented_path_env(binary);
+    if !path_env.is_empty() {
+        cmd.env("PATH", path_env);
+    }
+    cmd.env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    proxy_plan.apply_to_std_command(&mut cmd);
+
+    let mut child = cmd.spawn().ok()?;
+    let stdout_pipe = child.stdout.take();
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let buf_clone = Arc::clone(&buf);
+    let (eof_tx, eof_rx) = mpsc::channel::<()>();
+    if let Some(mut pipe) = stdout_pipe {
+        thread::spawn(move || {
+            let mut chunk = [0u8; 2048];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if let Ok(mut g) = buf_clone.lock() {
+                            if g.len() < MAX_VERSION_OUTPUT_BYTES {
+                                let take = n.min(MAX_VERSION_OUTPUT_BYTES - g.len());
+                                g.extend_from_slice(&chunk[..take]);
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = eof_tx.send(());
+        });
+    } else {
+        let _ = eof_tx.send(());
+    }
+
+    let mut guard = StdChildGuard::new(child);
+    let deadline = Instant::now() + timeout.min(Duration::from_secs(3));
+    let status = loop {
+        match guard.child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    guard.force_kill();
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                guard.force_kill();
+                return None;
+            }
+        }
+    };
+    let _ = eof_rx.recv_timeout(Duration::from_millis(300));
+    if !status.success() {
+        return None;
+    }
+    let raw = buf
+        .lock()
+        .map(|g| String::from_utf8_lossy(&g).into_owned())
+        .unwrap_or_default();
+    parse_kimi_version_output(&raw)
+}
+
 struct PtyChildGuard {
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
@@ -188,12 +416,11 @@ impl PtyChildGuard {
         if let Some(pid) = self.pid {
             if pid > 0 {
                 use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                let _ = std::process::Command::new("taskkill")
+                let _ = Command::new("taskkill")
                     .args(["/PID", &pid.to_string(), "/T", "/F"])
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
                     .creation_flags(CREATE_NO_WINDOW)
                     .status();
             }
@@ -294,14 +521,73 @@ fn parse_window_line(line: &str) -> Option<QuotaWindow> {
     })
 }
 
+fn is_kimi_auth_error_screen(lower: &str) -> bool {
+    lower.contains("oauth login expired")
+        || lower.contains("llm not set")
+        || lower.contains("send /login")
+        || lower.contains("run /login")
+        || lower.contains("re-login required")
+        || lower.contains("authorization failed")
+        || lower.contains("not logged in")
+        || lower.contains("please login")
+        || lower.contains("authenticate with kimi")
+        || lower.contains("login with kimi")
+        || lower.contains("run `kimi login`")
+}
+
+fn clean_box_line(line: &str) -> String {
+    line.trim()
+        .trim_matches(|c: char| matches!(c, '│' | '╭' | '╮' | '╰' | '╯' | '─' | '├' | '┤'))
+        .trim()
+        .to_string()
+}
+
+fn extract_failed_fetch_detail(screen: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for raw in screen.lines() {
+        let cleaned = clean_box_line(raw);
+        if cleaned.is_empty() {
+            continue;
+        }
+        let lower = cleaned.to_ascii_lowercase();
+        if lower.contains("failed to fetch usage") {
+            parts.push(cleaned);
+        } else if !parts.is_empty()
+            && parts.len() < 2
+            && !lower.starts_with("usage")
+            && !lower.contains("ctrl-")
+            && !lower.contains("thinking:")
+        {
+            parts.push(cleaned);
+        }
+    }
+    if parts.is_empty() {
+        "Kimi Code CLI failed to fetch usage. Check your network or proxy settings.".to_string()
+    } else {
+        let joined = parts.join(" — ");
+        let clipped: String = joined.chars().take(240).collect();
+        format!("Kimi Code CLI error: {clipped}")
+    }
+}
+
 fn parse_kimi_usage_screen(screen: &str) -> Result<ParsedKimiUsage, String> {
     static RE_VER: OnceLock<Regex> = OnceLock::new();
     static RE_MODEL: OnceLock<Regex> = OnceLock::new();
+    static RE_FOOTER_MODEL: OnceLock<Regex> = OnceLock::new();
+    static RE_K_PRO: OnceLock<Regex> = OnceLock::new();
 
     let re_ver = RE_VER.get_or_init(|| Regex::new(r"(?i)\bVersion:\s*([0-9][0-9A-Za-z._-]*)").unwrap());
     let re_model = RE_MODEL.get_or_init(|| {
         Regex::new(r"(?i)\bModel:\s*([^\r\n│]+)").unwrap()
     });
+    let re_footer_model = RE_FOOTER_MODEL.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(k\d+(?:\.\d+)?(?:\s+pro)?(?:\s+(?:highspeed|allegretto))?(?:\s+\d+(?:\.\d+)?x\s+usage\s+cost)?)\b",
+        )
+        .unwrap()
+    });
+    let re_k_pro =
+        RE_K_PRO.get_or_init(|| Regex::new(r"(?i)\bk\d+(?:\.\d+)?[\s-]+pro\b").unwrap());
 
     let cli_version = re_ver
         .captures(screen)
@@ -312,10 +598,18 @@ fn parse_kimi_usage_screen(screen: &str) -> Result<ParsedKimiUsage, String> {
         .captures(screen)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().trim().to_string())
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            re_footer_model
+                .captures(screen)
+                .and_then(|c| c.get(1))
+                .map(|m| m.as_str().trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
 
     let mut five_hour: Option<QuotaWindow> = None;
     let mut weekly: Option<QuotaWindow> = None;
+    let mut monthly: Option<QuotaWindow> = None;
 
     for raw_line in screen.lines() {
         let line = raw_line.trim();
@@ -332,30 +626,78 @@ fn parse_kimi_usage_screen(screen: &str) -> Result<ParsedKimiUsage, String> {
             && line.contains('%')
         {
             weekly = parse_window_line(line);
+        } else if monthly.is_none()
+            && (lower.contains("monthly limit") || lower.contains("30d limit") || lower.contains("monthly"))
+            && line.contains('%')
+        {
+            monthly = parse_window_line(line);
         }
     }
 
+    if weekly.is_none() {
+        if let Some(mut m_win) = monthly {
+            if !m_win.status_text.to_ascii_lowercase().contains("monthly") {
+                m_win.status_text = if m_win.status_text.is_empty() {
+                    "Monthly limit".to_string()
+                } else {
+                    format!("Monthly · {}", m_win.status_text)
+                };
+            }
+            weekly = Some(m_win);
+        }
+    }
+
+    let screen_lower = screen.to_ascii_lowercase();
+    let detected_pro = model_name.as_deref().is_some_and(|m| {
+        let ml = m.to_ascii_lowercase();
+        ml.contains("highspeed") || ml.contains("allegretto") || re_k_pro.is_match(&ml)
+    }) || screen_lower.contains("highspeed")
+        || screen_lower.contains("allegretto")
+        || re_k_pro.is_match(&screen_lower);
+
+    let plan = if detected_pro {
+        Some("Kimi Pro".to_string())
+    } else if model_name.is_some() || five_hour.is_some() || weekly.is_some() {
+        Some("Kimi Code".to_string())
+    } else {
+        None
+    };
+
     if five_hour.is_none() && weekly.is_none() {
-        let lower = screen.to_ascii_lowercase();
-        if lower.contains("not logged in")
-            || lower.contains("login with kimi")
-            || lower.contains("run `kimi login`")
-            || lower.contains("please login")
-            || lower.contains("authenticate with kimi")
+        if is_kimi_auth_error_screen(&screen_lower) {
+            return Err(
+                "Kimi Code CLI is not signed in. Run `kimi` and send `/login` in your terminal."
+                    .to_string(),
+            );
+        }
+        if screen_lower.contains("failed to fetch usage") {
+            return Err(extract_failed_fetch_detail(screen));
+        }
+        if screen_lower.contains("usage endpoint not available")
+            || ((screen_lower.contains("session usage") || screen_lower.contains("context window"))
+                && !screen_lower.contains("plan usage")
+                && !screen_lower.contains("failed")
+                && !screen_lower.contains("error"))
         {
-            return Err("Kimi Code CLI is not signed in. Run `kimi login` in your terminal.".to_string());
+            return Ok(ParsedKimiUsage {
+                cli_version,
+                model_name,
+                plan: Some("API Key".to_string()),
+                five_hour: None,
+                weekly: None,
+            });
+        }
+        if screen_lower.contains("no usage data available") {
+            return Ok(ParsedKimiUsage {
+                cli_version,
+                model_name,
+                plan: plan.or_else(|| Some("Free".to_string())),
+                five_hour: None,
+                weekly: None,
+            });
         }
         return Err("Unable to parse Kimi Code `/usage` panel output.".to_string());
     }
-
-    let plan = model_name.as_deref().and_then(|m| {
-        let lower = m.to_ascii_lowercase();
-        if lower.contains("highspeed") || lower.contains("allegretto") {
-            Some("Kimi Pro".to_string())
-        } else {
-            Some("Kimi Code".to_string())
-        }
-    });
 
     Ok(ParsedKimiUsage {
         cli_version,
@@ -388,6 +730,14 @@ fn extract_dsr_count(buf: &mut Vec<u8>, chunk: &[u8]) -> usize {
 pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<QuotaSnapshot, String> {
     let binary = find_kimi_binary(custom_path)?;
     let sandbox = kimi_sandbox_dir();
+    let proxy_plan = crate::cli_proxy::resolve_cli_proxy_plan();
+
+    // Probe `kimi --version` concurrently as a fast fallback when kimi 2.8.1 TUI omits `Version:`.
+    let ver_binary = binary.clone();
+    let ver_proxy = proxy_plan.clone();
+    let ver_timeout = timeout.min(Duration::from_secs(3));
+    let version_handle =
+        thread::spawn(move || probe_kimi_version(&ver_binary, ver_timeout, &ver_proxy));
 
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -399,12 +749,42 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
         })
         .map_err(|e| format!("Failed to open PTY for kimi: {e}"))?;
 
+    #[cfg(windows)]
+    let mut cmd = {
+        let is_batch = matches!(
+            binary
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref(),
+            Some("cmd" | "bat")
+        );
+        if is_batch {
+            let comspec = env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+            let mut c = CommandBuilder::new(comspec);
+            // Pass the `.cmd`/`.bat` path via an environment variable so `cmd.exe` executes
+            // it safely even when the path contains spaces, `&`, `(`, `)`, or `%`.
+            c.env("VIBEBAR_PTY_BIN", &binary);
+            c.arg("/D");
+            c.arg("/C");
+            c.arg("call \"%VIBEBAR_PTY_BIN%\"");
+            c
+        } else {
+            CommandBuilder::new(&binary)
+        }
+    };
+    #[cfg(not(windows))]
     let mut cmd = CommandBuilder::new(&binary);
+
     cmd.cwd(&sandbox);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("NO_COLOR", "0");
-    crate::cli_proxy::resolve_cli_proxy_plan().apply_to_pty_command(&mut cmd);
+    let path_env = augmented_path_env(&binary);
+    if !path_env.is_empty() {
+        cmd.env("PATH", path_env);
+    }
+    proxy_plan.apply_to_pty_command(&mut cmd);
 
     let child = pair
         .slave
@@ -449,6 +829,8 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
     let mut trust_accepted = false;
     let mut usage_sent = false;
     let mut usage_sent_at: Option<Instant> = None;
+    let mut first_content_at: Option<Instant> = None;
+    let mut terminal_notice_seen_at: Option<Instant> = None;
     let mut parsed_ready: Option<(ParsedKimiUsage, Instant)> = None;
 
     while Instant::now() < deadline {
@@ -471,6 +853,18 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
         let screen = parser.screen().contents();
         let lower = screen.to_ascii_lowercase();
 
+        if !screen.trim().is_empty() && first_content_at.is_none() {
+            first_content_at = Some(Instant::now());
+        }
+
+        // Detect unauthenticated / expired OAuth startup screens immediately instead of hanging 22s.
+        if is_kimi_auth_error_screen(&lower) {
+            return Err(
+                "Kimi Code CLI is not signed in. Run `kimi` and send `/login` in your terminal."
+                    .to_string(),
+            );
+        }
+
         if !trust_accepted && lower.contains("trust this folder") {
             let _ = writer.write_all(b"\r");
             let _ = writer.flush();
@@ -481,7 +875,12 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
         if !usage_sent
             && (lower.contains("welcome to kimi code")
                 || lower.contains("send /help")
-                || lower.contains("no session yet"))
+                || lower.contains("no session yet")
+                || lower.contains("thinking:")
+                || lower.contains("usage cost")
+                || lower.contains("ctrl-")
+                || first_content_at
+                    .is_some_and(|seen| seen.elapsed() >= Duration::from_millis(1800)))
         {
             let _ = writer.write_all(b"/usage");
             let _ = writer.flush();
@@ -494,17 +893,46 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
         }
 
         if usage_sent {
+            if lower.contains("failed to fetch usage")
+                || lower.contains("usage endpoint not available")
+                || lower.contains("no usage data available")
+            {
+                let seen_at = *terminal_notice_seen_at.get_or_insert_with(Instant::now);
+                if seen_at.elapsed() >= Duration::from_millis(250) {
+                    break;
+                }
+                continue;
+            }
+
             if let Ok(parsed) = parse_kimi_usage_screen(&screen) {
                 let has_both = parsed.five_hour.is_some() && parsed.weekly.is_some();
+                let has_any = parsed.five_hour.is_some() || parsed.weekly.is_some();
                 if has_both {
                     parsed_ready = Some((parsed, Instant::now()));
                     break;
                 }
-                if parsed_ready.is_none() {
-                    parsed_ready = Some((parsed, Instant::now()));
-                } else if let Some((_, first_seen)) = &parsed_ready {
-                    if first_seen.elapsed() >= Duration::from_millis(900) {
-                        break;
+                if has_any {
+                    if let Some((prev, first_seen)) = &mut parsed_ready {
+                        let prev_has_any = prev.five_hour.is_some() || prev.weekly.is_some();
+                        if !prev_has_any {
+                            *prev = parsed;
+                            *first_seen = Instant::now();
+                        } else if first_seen.elapsed() >= Duration::from_millis(900) {
+                            *prev = parsed;
+                            break;
+                        }
+                    } else {
+                        parsed_ready = Some((parsed, Instant::now()));
+                    }
+                } else if usage_sent_at
+                    .is_some_and(|sent| sent.elapsed() >= Duration::from_millis(450))
+                {
+                    if let Some((_, first_seen)) = &parsed_ready {
+                        if first_seen.elapsed() >= Duration::from_millis(500) {
+                            break;
+                        }
+                    } else {
+                        parsed_ready = Some((parsed, Instant::now()));
                     }
                 }
             } else if let Some(sent_at) = usage_sent_at {
@@ -521,35 +949,54 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
         }
     }
 
+    let timed_out = Instant::now() >= deadline;
     let final_screen = parser.screen().contents();
     let parsed = match parsed_ready {
         Some((p, _)) => p,
-        None => parse_kimi_usage_screen(&final_screen)?,
+        None => match parse_kimi_usage_screen(&final_screen) {
+            Ok(p) => p,
+            Err(err)
+                if timed_out && err.starts_with("Unable to parse Kimi Code") =>
+            {
+                return Err(
+                    "Timed out waiting for Kimi Code `/usage` quota response. Check network or proxy settings."
+                        .to_string(),
+                );
+            }
+            Err(err) => return Err(err),
+        },
     };
 
-    let models = parsed
-        .model_name
-        .as_ref()
-        .map(|m| vec![m.clone()])
-        .unwrap_or_else(|| vec!["Kimi Code".to_string()]);
+    let cli_version = parsed
+        .cli_version
+        .or_else(|| version_handle.join().ok().flatten());
 
-    let group = QuotaGroup {
-        name: "Kimi Code".to_string(),
-        models,
-        weekly: parsed.weekly,
-        five_hour: parsed.five_hour,
+    let groups = if parsed.five_hour.is_some() || parsed.weekly.is_some() {
+        let models = parsed
+            .model_name
+            .as_ref()
+            .map(|m| vec![m.clone()])
+            .unwrap_or_else(|| vec!["Kimi Code".to_string()]);
+        vec![QuotaGroup {
+            name: "Kimi Code".to_string(),
+            models,
+            weekly: parsed.weekly,
+            five_hour: parsed.five_hour,
+        }]
+    } else {
+        Vec::new()
     };
 
     Ok(QuotaSnapshot {
         provider: "kimi".to_string(),
         source: "official-kimi-cli".to_string(),
         agy_binary: binary.to_string_lossy().into_owned(),
-        cli_version: parsed.cli_version,
+        cli_version,
         account: None,
         plan: parsed.plan,
         fetched_at: Utc::now().to_rfc3339(),
         cached: false,
-        groups: vec![group],
+        groups,
     })
 }
 
@@ -588,16 +1035,33 @@ fn parse_wire_jsonl_reader<R: BufRead>(
     out: &mut Vec<KimiUsageRecord>,
 ) -> bool {
     let mut has_usage = false;
-    let mut line = String::new();
+    let mut line_buf = Vec::new();
 
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) => break,
+        line_buf.clear();
+        let Ok(n) = (&mut reader)
+            .take((MAX_JSONL_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut line_buf)
+        else {
+            break;
+        };
+        if n == 0 {
+            break;
         }
-        if line.len() > MAX_JSONL_LINE_BYTES || !line.contains("\"usage.record\"") {
+        if line_buf.len() > MAX_JSONL_LINE_BYTES {
+            while !line_buf.ends_with(b"\n") {
+                line_buf.clear();
+                match (&mut reader).take(64 * 1024).read_until(b'\n', &mut line_buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            continue;
+        }
+        let Ok(line) = std::str::from_utf8(&line_buf) else {
+            continue;
+        };
+        if !line.contains("\"usage.record\"") {
             continue;
         }
         let Ok(v) = serde_json::from_str::<Value>(&line) else {
@@ -671,7 +1135,22 @@ pub(crate) struct KimiCandidateFile {
 }
 
 pub(crate) fn default_kimi_sessions_dir() -> Option<PathBuf> {
-    dirs::home_dir().map(|home| home.join(".kimi-code").join("sessions"))
+    if let Ok(custom) = env::var("KIMI_CODE_HOME") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return Some(expand_tilde(trimmed).join("sessions"));
+        }
+    }
+    let home = dirs::home_dir()?;
+    let primary = home.join(".kimi-code").join("sessions");
+    if primary.is_dir() {
+        return Some(primary);
+    }
+    let fallback = home.join(".kimi").join("sessions");
+    if fallback.is_dir() {
+        return Some(fallback);
+    }
+    Some(primary)
 }
 
 pub(crate) fn collect_kimi_wire_candidates(
@@ -828,6 +1307,76 @@ mod tests {
         assert_eq!(records[0].total_tokens, 23_100);
         assert_eq!(records[1].model, "k3");
         assert_eq!(records[1].total_tokens, 10_300);
+    }
+
+    #[test]
+    fn parses_kimi_2_8_1_footer_without_model_or_version_prefix_and_monthly_limit() {
+        let screen = r#"
+╭   Usage   ─────────────────────────────────────────────────────  ╮
+│    Plan usage                                                    │
+│     5h limit         ████░░░░░░░░░░░░░░░░    20% used    resets in 2h 10m   │
+│     Monthly limit    ██████████░░░░░░░░░░    50% used    resets in 14d      │
+╰──────────────────────────────────────────────────────────────────╯
+  K3.1 Pro Highspeed 2x Usage Cost · Thinking: on · ctrl-c quit
+"#;
+        let parsed = parse_kimi_usage_screen(screen).expect("should parse 2.8.1 footer & monthly");
+        assert_eq!(parsed.cli_version, None);
+        assert_eq!(parsed.plan.as_deref(), Some("Kimi Pro"));
+        assert!(parsed
+            .model_name
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("highspeed"));
+        let w5 = parsed.five_hour.expect("5h window");
+        assert!((w5.remaining_percent - 80.0).abs() < 0.01);
+        let wm = parsed.weekly.expect("monthly mapped to weekly slot");
+        assert!((wm.remaining_percent - 50.0).abs() < 0.01);
+        assert_eq!(wm.resets_in.as_deref(), Some("14d"));
+        assert!(wm.status_text.contains("Monthly"));
+    }
+
+    #[test]
+    fn handles_oauth_expired_no_usage_data_and_failed_to_fetch_screens() {
+        let oauth_expired = "OAuth login expired. Send /login to authenticate again.";
+        assert!(is_kimi_auth_error_screen(&oauth_expired.to_ascii_lowercase()));
+        let err = parse_kimi_usage_screen(oauth_expired).unwrap_err();
+        assert!(err.contains("/login"), "got: {err}");
+
+        let no_data = "╭ Usage ╮\n│ No usage data available │\n╰───────╯\n";
+        let free_parsed = parse_kimi_usage_screen(no_data).expect("no usage data should return Ok");
+        assert_eq!(free_parsed.plan.as_deref(), Some("Free"));
+        assert!(free_parsed.five_hour.is_none());
+        assert!(free_parsed.weekly.is_none());
+
+        let api_key_screen = "╭ Usage ╮\n│ Usage endpoint not available for this provider │\n╰───────╯\n";
+        let api_parsed = parse_kimi_usage_screen(api_key_screen).expect("api key screen should return Ok");
+        assert_eq!(api_parsed.plan.as_deref(), Some("API Key"));
+        assert!(api_parsed.five_hour.is_none());
+        assert!(api_parsed.weekly.is_none());
+
+        let fetch_err_screen = "╭ Usage ╮\n│ Failed to fetch usage: connection timed out │\n╰───────╯\n";
+        let fetch_err = parse_kimi_usage_screen(fetch_err_screen).unwrap_err();
+        assert!(fetch_err.contains("connection timed out"), "got: {fetch_err}");
+        assert!(!fetch_err.contains("Unable to parse"));
+    }
+
+    #[test]
+    fn wire_jsonl_recovers_past_invalid_utf8_line() {
+        let ts_ms = Utc::now().timestamp_millis();
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes.extend_from_slice(b"\xff\xfeinvalid utf8 line\n");
+        bytes.extend_from_slice(
+            format!(
+                "{{\"type\":\"usage.record\",\"model\":\"kimi-code/k3\",\"usage\":{{\"inputOther\":1000,\"output\":200,\"inputCacheRead\":300,\"inputCacheCreation\":0}},\"time\":{ts_ms}}}\n"
+            )
+            .as_bytes(),
+        );
+        let cutoff = Local::now().date_naive() - chrono::Duration::days(1);
+        let mut records = Vec::new();
+        assert!(parse_wire_jsonl_reader(Cursor::new(bytes), cutoff, &mut records));
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].total_tokens, 1500);
     }
 
     #[test]

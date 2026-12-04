@@ -1,6 +1,6 @@
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::pty_quota::{QuotaSnapshot, QuotaWindow};
 use crate::storage::{
@@ -240,7 +240,6 @@ impl AlertTracker {
         }
 
         let provider_id = normalize_provider(&snapshot.provider);
-        let mut active_keys: HashSet<(String, String, QuotaWindowKind)> = HashSet::new();
         let mut triggered: Vec<QuotaAlertItem> = Vec::new();
 
         for group in &snapshot.groups {
@@ -254,7 +253,6 @@ impl AlertTracker {
                     continue;
                 };
                 let key = (provider_id.to_string(), group.name.clone(), kind);
-                active_keys.insert(key.clone());
 
                 let remaining = win.remaining_percent.clamp(0.0, 100.0);
                 let Some(matched) = lowest_breached_threshold(remaining, thresholds) else {
@@ -298,11 +296,10 @@ impl AlertTracker {
             }
         }
 
-        // Only prune missing keys for the provider currently being evaluated so other
-        // providers' active alert dedup entries are never accidentally reset.
-        self.notified_tier
-            .retain(|k, _| k.0 != provider_id || active_keys.contains(k));
-
+        // Do NOT prune `notified_tier` entries merely because a group/window is absent from
+        // this snapshot (e.g. transient empty/API-Key response or a truncated PTY scrape missing
+        // one group). Present windows that recover above all thresholds are explicitly removed
+        // above to re-arm.
         sort_alert_items(&mut triggered);
 
         triggered
@@ -573,5 +570,48 @@ mod tests {
         assert_eq!(merged[0].severity, AlertSeverity::Critical);
         assert_eq!(merged[1].provider, PROVIDER_ANTIGRAVITY);
         assert_eq!(merged[1].severity, AlertSeverity::Warning);
+    }
+
+    #[test]
+    fn empty_or_truncated_snapshot_preserves_dedup_state() {
+        let mut tracker = AlertTracker::default();
+        let thresholds = vec![10, 5];
+
+        // Two groups present: Gemini at 8% (5h) and Claude/GPT at 7% (weekly).
+        let mut full = make_snapshot(8.0, 90.0);
+        full.groups.push(QuotaGroup {
+            name: "CLAUDE AND GPT MODELS".to_string(),
+            models: vec![],
+            five_hour: None,
+            weekly: Some(QuotaWindow {
+                remaining_percent: 7.0,
+                used_percent: 93.0,
+                status_text: "Refreshes in 3d".to_string(),
+                resets_in: Some("3d".to_string()),
+            }),
+        });
+
+        let first = tracker.evaluate(&full, true, &thresholds);
+        assert_eq!(first.len(), 2);
+
+        // 1. Transient empty snapshot (e.g. partial/API-Key/empty scrape) must NOT wipe dedup state.
+        let mut empty = full.clone();
+        empty.groups.clear();
+        assert!(tracker.evaluate(&empty, true, &thresholds).is_empty());
+        assert!(
+            tracker.evaluate(&full, true, &thresholds).is_empty(),
+            "alert must stay suppressed after transient empty snapshot"
+        );
+
+        // 2. Truncated snapshot missing CLAUDE AND GPT MODELS must NOT wipe its dedup state,
+        //    while GEMINI recovering to 100% still re-arms GEMINI cleanly.
+        let truncated = make_snapshot(100.0, 90.0);
+        assert!(tracker.evaluate(&truncated, true, &thresholds).is_empty());
+
+        // Returning to full snapshot: GEMINI re-fires (recovered above threshold earlier),
+        // while CLAUDE AND GPT MODELS stays suppressed (never recovered, only absent once).
+        let after = tracker.evaluate(&full, true, &thresholds);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].group_name, "GEMINI MODELS");
     }
 }

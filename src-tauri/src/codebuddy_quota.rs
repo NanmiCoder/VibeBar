@@ -17,6 +17,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -26,6 +27,8 @@ use crate::pty_quota::QuotaSnapshot;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const MAX_JSONL_LINE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PROBE_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+const PIPE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_SANITY_TOKENS: u64 = 1_000_000_000;
 const MAX_SCAN_DEPTH: usize = 6;
 
@@ -105,6 +108,43 @@ fn find_in_path(binary_name: &str) -> Option<PathBuf> {
     None
 }
 
+fn parse_node_semver_key(dir_name: &str) -> (u64, u64, u64) {
+    let mut parts = dir_name
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split('.')
+        .map(|part| {
+            let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+            digits.parse::<u64>().unwrap_or(0)
+        });
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn sorted_version_bin_dirs(base_dir: &Path, sub_components: &[&str]) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(base_dir) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<((u64, u64, u64), String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let mut bin_dir = entry.path();
+        for comp in sub_components {
+            bin_dir = bin_dir.join(comp);
+        }
+        if !bin_dir.is_dir() {
+            continue;
+        }
+        dirs.push((parse_node_semver_key(&name), name, bin_dir));
+    }
+    // Prefer newest Node semver first (e.g. v22.14.0 before v9.0.0).
+    dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    dirs.into_iter().map(|(_, _, p)| p).collect()
+}
+
 fn candidate_install_dirs() -> Vec<PathBuf> {
     let mut dirs_out = Vec::new();
     #[cfg(not(windows))]
@@ -126,31 +166,41 @@ fn candidate_install_dirs() -> Vec<PathBuf> {
                 dirs_out.push(PathBuf::from(local_appdata).join("codebuddy").join("bin"));
             }
             if let Some(appdata) = env::var_os("APPDATA") {
-                dirs_out.push(PathBuf::from(appdata).join("npm"));
+                let appdata = PathBuf::from(appdata);
+                dirs_out.push(appdata.join("npm"));
+                dirs_out.extend(sorted_version_bin_dirs(
+                    &appdata.join("fnm").join("node-versions"),
+                    &["installation"],
+                ));
+                dirs_out.extend(sorted_version_bin_dirs(&appdata.join("nvm"), &[]));
             }
         }
-        // Scan nvm / fnm installed node bins (newest first)
-        let nvm_dir = home.join(".nvm").join("versions").join("node");
-        if let Ok(entries) = fs::read_dir(nvm_dir) {
-            let mut vers: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path().join("bin"))
-                .filter(|p| p.is_dir())
-                .collect();
-            vers.sort();
-            vers.reverse();
-            dirs_out.extend(vers);
+        // Scan nvm / fnm installed node bins (newest semver first)
+        #[cfg(windows)]
+        {
+            dirs_out.extend(sorted_version_bin_dirs(
+                &home.join(".fnm").join("node-versions"),
+                &["installation"],
+            ));
         }
-        let fnm_dir = home.join(".fnm").join("node-versions");
-        if let Ok(entries) = fs::read_dir(fnm_dir) {
-            let mut vers: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path().join("installation").join("bin"))
-                .filter(|p| p.is_dir())
-                .collect();
-            vers.sort();
-            vers.reverse();
-            dirs_out.extend(vers);
+        #[cfg(not(windows))]
+        {
+            dirs_out.extend(sorted_version_bin_dirs(
+                &home.join(".nvm").join("versions").join("node"),
+                &["bin"],
+            ));
+            dirs_out.extend(sorted_version_bin_dirs(
+                &home.join(".fnm").join("node-versions"),
+                &["installation", "bin"],
+            ));
+            dirs_out.extend(sorted_version_bin_dirs(
+                &home
+                    .join(".local")
+                    .join("share")
+                    .join("fnm")
+                    .join("node-versions"),
+                &["installation", "bin"],
+            ));
         }
     }
     dirs_out
@@ -201,12 +251,26 @@ pub fn find_codebuddy_binary(custom_path: Option<&str>) -> Result<PathBuf, Strin
 
 fn augmented_path_for(binary: &Path) -> OsString {
     let mut paths: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |dir: PathBuf| {
+        if !dir.as_os_str().is_empty() && !paths.contains(&dir) {
+            paths.push(dir);
+        }
+    };
     if let Some(parent) = binary.parent() {
-        paths.push(parent.to_path_buf());
+        push_unique(parent.to_path_buf());
     }
-    paths.extend(candidate_install_dirs());
+    if let Ok(canon) = fs::canonicalize(binary) {
+        if let Some(parent) = canon.parent() {
+            push_unique(parent.to_path_buf());
+        }
+    }
     if let Some(existing) = env::var_os("PATH") {
-        paths.extend(env::split_paths(&existing));
+        for dir in env::split_paths(&existing) {
+            push_unique(dir);
+        }
+    }
+    for dir in candidate_install_dirs() {
+        push_unique(dir);
     }
     env::join_paths(paths).unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default())
 }
@@ -284,36 +348,62 @@ fn probe_codebuddy_version(binary: &Path, timeout: Duration) -> Option<String> {
         .stderr(Stdio::null());
 
     let mut child = cmd.spawn().ok()?;
-    let mut stdout_pipe = child.stdout.take();
-    let out_handle = thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(ref mut p) = stdout_pipe {
-            let _ = p.read_to_string(&mut s);
-        }
-        s
-    });
+    let stdout_pipe = child.stdout.take();
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let buf_clone = Arc::clone(&buf);
+    let (eof_tx, eof_rx) = mpsc::channel::<()>();
+    if let Some(mut pipe) = stdout_pipe {
+        thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if let Ok(mut guard) = buf_clone.lock() {
+                            if guard.len() < MAX_PROBE_OUTPUT_BYTES {
+                                let take = n.min(MAX_PROBE_OUTPUT_BYTES - guard.len());
+                                guard.extend_from_slice(&chunk[..take]);
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = eof_tx.send(());
+        });
+    } else {
+        let _ = eof_tx.send(());
+    }
 
     let deadline = Instant::now() + timeout.min(Duration::from_secs(6));
     loop {
         match child.try_wait() {
             Ok(Some(st)) => {
-                let raw = out_handle.join().unwrap_or_default();
+                let eof_reached = eof_rx.recv_timeout(PIPE_JOIN_TIMEOUT).is_ok();
+                if !eof_reached {
+                    force_kill_probe_child(&mut child);
+                }
                 if !st.success() {
                     return None;
                 }
+                let raw = buf
+                    .lock()
+                    .map(|g| String::from_utf8_lossy(&g).into_owned())
+                    .unwrap_or_default();
                 return parse_codebuddy_version(&raw);
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
                     force_kill_probe_child(&mut child);
-                    let _ = out_handle.join();
+                    // Detach reader thread rather than blocking indefinitely if a grandchild kept stdout open.
+                    drop(eof_rx);
                     return None;
                 }
                 thread::sleep(Duration::from_millis(30));
             }
             Err(_) => {
                 force_kill_probe_child(&mut child);
-                let _ = out_handle.join();
+                drop(eof_rx);
                 return None;
             }
         }
@@ -356,13 +446,18 @@ pub fn fetch_codebuddy_quota(
 ) -> Result<QuotaSnapshot, String> {
     let binary = find_codebuddy_binary(custom_path)?;
     let binary_display = binary.to_string_lossy().into_owned();
-    let cli_version = probe_codebuddy_version(&binary, timeout);
+    let Some(cli_version) = probe_codebuddy_version(&binary, timeout) else {
+        return Err(
+            "CodeBuddy CLI failed to execute (`codebuddy --version`). Check your Node.js version or installation."
+                .to_string(),
+        );
+    };
 
     Ok(QuotaSnapshot {
         provider: "codebuddy".to_string(),
         source: CODEBUDDY_LOCAL_SOURCE.to_string(),
         agy_binary: binary_display,
-        cli_version,
+        cli_version: Some(cli_version),
         account: None,
         plan: Some("Local Tokens".to_string()),
         fetched_at: Utc::now().to_rfc3339(),
@@ -470,6 +565,7 @@ pub(crate) fn collect_codebuddy_jsonl_candidates(
             }
         }
     }
+    files.sort();
     files
 }
 
@@ -685,9 +781,14 @@ pub(crate) fn codebuddy_record_wins(
     candidate: &CodebuddyUsageRecord,
     existing: &CodebuddyUsageRecord,
 ) -> bool {
-    candidate.output_tokens > existing.output_tokens
-        || (candidate.output_tokens == existing.output_tokens
-            && candidate.total_tokens > existing.total_tokens)
+    let new_combined_out = candidate
+        .output_tokens
+        .saturating_add(candidate.reasoning_tokens);
+    let old_combined_out = existing
+        .output_tokens
+        .saturating_add(existing.reasoning_tokens);
+    new_combined_out > old_combined_out
+        || (new_combined_out == old_combined_out && candidate.total_tokens > existing.total_tokens)
 }
 
 fn parse_codebuddy_line(
@@ -795,12 +896,19 @@ fn parse_codebuddy_line(
         }
     };
 
-    let raw_input = {
+    let (raw_input, raw_input_source) = {
         let a = extract_raw_input(primary_usage);
         if a > 0 {
-            a
+            (a, primary_usage)
+        } else if let Some(fb) = fallback_usage {
+            let b = extract_raw_input(fb);
+            if b > 0 {
+                (b, fb)
+            } else {
+                (0, primary_usage)
+            }
         } else {
-            fallback_usage.map(extract_raw_input).unwrap_or(0)
+            (0, primary_usage)
         }
     };
     let raw_output = {
@@ -823,8 +931,9 @@ fn parse_codebuddy_line(
     // Align with CodeBuddy `/cost` & VibeBar invariant:
     // `input_tokens + cached_input_tokens + output_tokens + reasoning_tokens == total_tokens`
     // where `input_tokens = net_uncached_input + cache_creation` and `cached_input_tokens = cache_read`.
-    let inclusive = is_inclusive_input_schema(primary_usage)
-        || fallback_usage.is_some_and(is_inclusive_input_schema);
+    // Only test inclusivity on the specific usage object `raw_input` was read from so an Anthropic
+    // net `rawUsage` paired with an inclusive normalized `usage` never double-subtracts cache tokens.
+    let inclusive = is_inclusive_input_schema(raw_input_source);
     let net_input = if inclusive {
         raw_input.saturating_sub(cache_read.saturating_add(cache_create))
     } else {
@@ -870,8 +979,9 @@ fn parse_codebuddy_line(
 }
 
 /// Parse a single CodeBuddy JSONL file into compact per-file records for incremental indexing.
-/// Deduplicates multi-item updates of the same `(messageId, local_date)` within the file
-/// using `codebuddy_record_wins` and aggregates unkeyed (`None`) records by `(local_date, model)`.
+/// Deduplicates multi-item updates of the same `messageId` within the file (even across local
+/// midnight) using `codebuddy_record_wins` and aggregates unkeyed (`None`) records by
+/// `(local_date, model)`.
 pub(crate) fn parse_codebuddy_jsonl_file(
     path: &Path,
     cutoff_date: NaiveDate,
@@ -882,15 +992,29 @@ pub(crate) fn parse_codebuddy_jsonl_file(
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut raw_line = Vec::new();
     let mut out: Vec<(Option<String>, CodebuddyUsageRecord)> = Vec::new();
-    let mut keyed_idx: HashMap<(String, NaiveDate), usize> = HashMap::new();
+    let mut keyed_idx: HashMap<String, usize> = HashMap::new();
     let mut unkeyed_idx: HashMap<(NaiveDate, String), usize> = HashMap::new();
 
     loop {
         raw_line.clear();
-        match reader.read_until(b'\n', &mut raw_line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) => break,
+        let Ok(n) = (&mut reader)
+            .take((MAX_JSONL_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', &mut raw_line)
+        else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        if raw_line.len() > MAX_JSONL_LINE_BYTES {
+            while !raw_line.ends_with(b"\n") {
+                raw_line.clear();
+                match (&mut reader).take(64 * 1024).read_until(b'\n', &mut raw_line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            continue;
         }
         let Ok(line) = std::str::from_utf8(&raw_line) else {
             continue;
@@ -900,13 +1024,12 @@ pub(crate) fn parse_codebuddy_jsonl_file(
         };
 
         if let Some(id) = msg_id {
-            let key = (id.clone(), record.local_date);
-            if let Some(&idx) = keyed_idx.get(&key) {
+            if let Some(&idx) = keyed_idx.get(&id) {
                 if codebuddy_record_wins(&record, &out[idx].1) {
                     out[idx].1 = record;
                 }
             } else {
-                keyed_idx.insert(key, out.len());
+                keyed_idx.insert(id.clone(), out.len());
                 out.push((Some(id), record));
             }
         } else {
@@ -1217,6 +1340,85 @@ mod tests {
         assert_eq!(recs[0].total_tokens, 600);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preserves_anthropic_net_raw_usage_when_paired_with_inclusive_normalized_usage() {
+        let today_ms = Utc::now().timestamp_millis();
+        // `rawUsage` has Anthropic net `input_tokens: 500`, while `usage` carries inclusive
+        // `inputTokensDetails: [{"cached_tokens": 2000}]`. Because `raw_input` came from
+        // `rawUsage`, cache tokens MUST NOT be subtracted from 500!
+        let line = format!(
+            "{{\"id\":\"item-cross\",\"type\":\"message\",\"role\":\"assistant\",\"timestamp\":{today_ms},\"providerData\":{{\"messageId\":\"msg-cross\",\"requestModelId\":\"claude-sonnet-4\",\"rawUsage\":{{\"input_tokens\":500,\"output_tokens\":400,\"cache_read_input_tokens\":2000,\"cache_creation_input_tokens\":300}},\"usage\":{{\"inputTokens\":2800,\"outputTokens\":400,\"inputTokensDetails\":[{{\"cached_tokens\":2000}}]}}}}}}"
+        );
+        let cutoff = Local::now().date_naive() - chrono::Duration::days(1);
+        let (msg_id, rec) = parse_codebuddy_line(&line, cutoff).expect("should parse line");
+        assert_eq!(msg_id.as_deref(), Some("msg-cross"));
+        assert_eq!(rec.input_tokens, 800); // 500 net + 300 cache_create
+        assert_eq!(rec.cached_input_tokens, 2000);
+        assert_eq!(rec.output_tokens, 400);
+        assert_eq!(rec.total_tokens, 3200);
+    }
+
+    #[test]
+    fn codebuddy_record_wins_includes_reasoning_tokens_and_dedups_cross_midnight() {
+        let d1 = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+
+        let existing = CodebuddyUsageRecord {
+            local_date: d1,
+            model: "deepseek-r2".to_string(),
+            input_tokens: 1000,
+            cached_input_tokens: 0,
+            output_tokens: 300,
+            reasoning_tokens: 0,
+            total_tokens: 1300,
+            turns: 1,
+        };
+        let candidate = CodebuddyUsageRecord {
+            local_date: d1,
+            model: "deepseek-r2".to_string(),
+            input_tokens: 1000,
+            cached_input_tokens: 0,
+            output_tokens: 150,
+            reasoning_tokens: 400,
+            total_tokens: 1550,
+            turns: 1,
+        };
+        // Combined output (150 + 400 = 550) beats existing (300 + 0 = 300).
+        assert!(codebuddy_record_wins(&candidate, &existing));
+        assert!(!codebuddy_record_wins(&existing, &candidate));
+
+        // Cross-midnight same messageId in one file must deduplicate to 1 record.
+        let dir = temp_test_dir("cross-midnight");
+        let file_path = dir.join("sess-mid.jsonl");
+        let ts1 = Local
+            .from_local_datetime(&d1.and_hms_opt(23, 59, 58).unwrap())
+            .earliest()
+            .unwrap()
+            .to_rfc3339();
+        let ts2 = Local
+            .from_local_datetime(&d2.and_hms_opt(0, 0, 2).unwrap())
+            .earliest()
+            .unwrap()
+            .to_rfc3339();
+        let content = format!(
+            concat!(
+                "{{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"timestamp\":\"{ts1}\",\"providerData\":{{\"messageId\":\"msg-mid\",\"requestModelId\":\"deepseek-r2\",\"rawUsage\":{{\"prompt_tokens\":1000,\"completion_tokens\":200,\"completion_thinking_tokens\":50}}}}}}\n",
+                "{{\"id\":\"m2\",\"type\":\"message\",\"role\":\"assistant\",\"timestamp\":\"{ts2}\",\"providerData\":{{\"messageId\":\"msg-mid\",\"requestModelId\":\"deepseek-r2\",\"rawUsage\":{{\"prompt_tokens\":1000,\"completion_tokens\":500,\"completion_thinking_tokens\":350}}}}}}\n"
+            ),
+            ts1 = ts1,
+            ts2 = ts2
+        );
+        fs::write(&file_path, content).unwrap();
+
+        let parsed = parse_codebuddy_jsonl_file(&file_path, NaiveDate::from_ymd_opt(2026, 11, 1).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(parsed.len(), 1, "cross-midnight messageId must produce 1 record");
+        assert_eq!(parsed[0].1.output_tokens, 150);
+        assert_eq!(parsed[0].1.reasoning_tokens, 350);
+        assert_eq!(parsed[0].1.total_tokens, 1500);
     }
 
     #[test]

@@ -93,6 +93,10 @@
       logHint: "~/.kimi-code/sessions",
       installCmd: null,
       loginCmd: "kimi",
+      loginHintEn:
+        "Kimi Code CLI is detected, but not signed in yet. Run `kimi` in your terminal, enter `/login`, then re-check:",
+      loginHintZh:
+        "已检测到 Kimi Code CLI，但当前未登录账号。请先在终端运行 `kimi` 后输入 `/login` 完成登录，再点击重新检查：",
       customPathKey: "custom_kimi_path",
       inputId: "opt-kimi-path",
       dotId: "cli-dot-kimi",
@@ -153,6 +157,7 @@
       updateCheckBtn: "Check Now",
       updateCheckingBtn: "Checking…",
       updateInstallBtn: (v) => `Update v${v}`,
+      updateRetryInstallBtn: (v) => `Retry v${v}`,
       updateDownloadingBtn: "Updating…",
       updateReleaseBtn: "Release",
       updateStatusIdle: "GitHub Releases · Signed updates",
@@ -197,10 +202,22 @@
       },
       kpiWeekly: "Weekly Pool",
       kpiTokens: (rangeLabel) => `Tokens (${rangeLabel})`,
+      kpiLocalSessions: "Local Sessions",
+      kpiTurns: (rangeLabel) => `Turns (${rangeLabel})`,
       kpiHealthy: "OK",
       kpiLow: "Low",
       kpiCritical: "Critical",
+      kpiStale: "Cached",
       kpiOffline: "Offline",
+      noLimitVal: "No limit",
+      noFiveHourLimit: "No 5h limit",
+      apiBalanceTitle: "API Balance",
+      apiBalanceChip: "Pay-as-you-go",
+      apiBalanceBadge: "PayG",
+      apiBalanceDesc: "Pay-as-you-go · Offline token analytics on the right",
+      retryBtn: "Retry",
+      dismissBtn: "Dismiss",
+      staleFailedTag: "Sync failed",
       gaugeTitle: "Quota Health",
       gauge5h: "5H",
       gaugeWk: "Wk",
@@ -226,7 +243,7 @@
       cliNotFoundGrok:
         "Install official Grok Build CLI and run `grok login` to sign in, or set its path in Settings.",
       cliNotFoundKimi:
-        "Install official Kimi Code CLI and run `kimi` to sign in, or set its path in Settings.",
+        "Install official Kimi Code CLI, run `kimi` and enter `/login` to sign in, or set its path in Settings.",
       cliNotFoundMinimax:
         "Install official MiniMax CLI (`mmx`) and run `mmx auth login`, or set its path in Settings.",
       cliNotFoundCodebuddy:
@@ -250,6 +267,7 @@
       obsidianChecking: "Checking…",
       obsidianApiKey: "API Key",
       obsidianApiKeySub: "Offline logs active",
+      obsidianBalanceSub: "Pay-as-you-go · offline logs",
       obsidianTeamSub: "Team plan · offline logs",
       obsidianLocalOnly: "Local",
       obsidianLocalOnlySub: "Offline logs · /cost",
@@ -260,7 +278,7 @@
       obsidianReady: "Ready for first check",
       obsidianDetailTitle: "Inspect all model pools",
       obsidianDetailsLink: "Details",
-      maskAccountClickHint: "Click to toggle privacy mask",
+      maskAccountClickHint: "Click to mask or reveal account",
       analyticsTitle: "Token Analytics",
       scopeCurrent: "Current",
       scopeAll: "All",
@@ -355,8 +373,8 @@
       trustDesc:
         "All 7 official CLIs (agy, codex, claude, grok, kimi, mmx, codebuddy) run locally with zero credential reading and zero AI API calls from this app. Optional update checks only contact GitHub Releases.",
       settingsDisplay: "Privacy & CLI Paths",
-      maskAccountLabel: "Privacy mode (mask email)",
-      maskAccountSub: "Hide account address for screenshots & demos",
+      maskAccountLabel: "Privacy mode (mask account)",
+      maskAccountSub: "Hide account email or key for screenshots & demos",
       cliPathsTitle: "Custom CLI binary paths",
       cliPathPlaceholder: (cli) => `Auto-detect (${cli})`,
       cliNotDetected: "Not detected",
@@ -428,6 +446,7 @@
       updateCheckBtn: "检查更新",
       updateCheckingBtn: "检查中…",
       updateInstallBtn: (v) => `更新 v${v}`,
+      updateRetryInstallBtn: (v) => `重试 v${v}`,
       updateDownloadingBtn: "更新中…",
       updateReleaseBtn: "前往下载",
       updateStatusIdle: "通过 GitHub Releases 检查签名更新",
@@ -472,10 +491,22 @@
       },
       kpiWeekly: "每周总额度",
       kpiTokens: (rangeLabel) => `${rangeLabel} 消耗`,
+      kpiLocalSessions: "本地会话",
+      kpiTurns: (rangeLabel) => `${rangeLabel} 轮次`,
       kpiHealthy: "充足",
       kpiLow: "偏低",
       kpiCritical: "告急",
+      kpiStale: "缓存",
       kpiOffline: "纯离线",
+      noLimitVal: "不限",
+      noFiveHourLimit: "无 5 小时限制",
+      apiBalanceTitle: "按量余额",
+      apiBalanceChip: "按量计费",
+      apiBalanceBadge: "按量",
+      apiBalanceDesc: "按量计费 · 右侧实时统计本地 Token 消耗",
+      retryBtn: "重试",
+      dismissBtn: "关闭",
+      staleFailedTag: "同步失败",
       gaugeTitle: "核心额度",
       gauge5h: "5H",
       gaugeWk: "周",
@@ -501,7 +532,7 @@
       cliNotFoundGrok:
         "请先安装官方 Grok Build CLI 并运行 `grok login` 登录，或在设置中手动指定路径。",
       cliNotFoundKimi:
-        "请先安装官方 Kimi Code CLI 并运行 `kimi` 登录，或在设置中手动指定路径。",
+        "请先安装官方 Kimi Code CLI，运行 `kimi` 并输入 `/login` 登录，或在设置中手动指定路径。",
       cliNotFoundMinimax:
         "请先安装官方 MiniMax CLI（`mmx`）并运行 `mmx auth login` 登录，或在设置中手动指定路径。",
       cliNotFoundCodebuddy:
@@ -525,6 +556,7 @@
       obsidianChecking: "查询中",
       obsidianApiKey: "API Key",
       obsidianApiKeySub: "离线统计运行中",
+      obsidianBalanceSub: "按量计费 · 离线统计",
       obsidianTeamSub: "团队计划 · 离线统计",
       obsidianLocalOnly: "纯离线",
       obsidianLocalOnlySub: "本地日志 · 对齐 /cost",
@@ -534,7 +566,7 @@
       obsidianReady: "等待首次查询",
       obsidianDetailTitle: "查看全部模型明细",
       obsidianDetailsLink: "查看明细",
-      maskAccountClickHint: "点击隐藏或显示真实邮箱",
+      maskAccountClickHint: "点击隐藏或显示账号标识",
       analyticsTitle: "Token 消耗趋势",
       scopeCurrent: "当前",
       scopeAll: "全部",
@@ -629,8 +661,8 @@
       trustDesc:
         "全部 7 款官方 CLI（agy、codex、claude、grok、kimi、mmx、codebuddy）均在本地直接运行，零凭据读取、绝不请求 AI 厂商接口；仅软件在线更新访问 GitHub Releases。",
       settingsDisplay: "隐私与 CLI 路径",
-      maskAccountLabel: "隐私模式（遮罩邮箱）",
-      maskAccountSub: "截图或录屏时自动隐藏真实邮箱",
+      maskAccountLabel: "隐私模式（遮罩账号）",
+      maskAccountSub: "截图或录屏时自动隐藏真实账号或密钥标识",
       cliPathsTitle: "自定义 CLI 可执行文件路径",
       cliPathPlaceholder: (cli) => `留空自动探测 (${cli})`,
       cliNotDetected: "未检测到",
@@ -724,7 +756,10 @@
     tokenHoldTimer: null,
     justHydratedTokens: false,
     tokenError: null,
+    heatmapError: null,
     uiError: null,
+    dismissedErrors: new Map(),
+    activeErrorEntry: null,
     tokenScanSeq: 0,
     providerSwitchSeq: 0,
     pendingProviderTarget: null,
@@ -786,7 +821,8 @@
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function clampPct(v) {
@@ -795,7 +831,10 @@
 
   function formatCompactPct(v) {
     const n = clampPct(v);
-    if (n === 100 || n === 0) return `${n.toFixed(0)}%`;
+    if (n <= 0) return "0%";
+    if (n >= 100) return "100%";
+    if (n > 99.9) return "99.9%";
+    if (n < 0.1) return "<0.1%";
     return `${n.toFixed(1)}%`;
   }
 
@@ -810,9 +849,12 @@
 
   function formatCacheHitPct(rate) {
     if (rate == null) return "";
-    if (rate <= 0) return "0%";
-    if (rate >= 99.95) return "100%";
-    return `${rate.toFixed(1)}%`;
+    const n = clampPct(rate);
+    if (n <= 0) return "0%";
+    if (n >= 100) return "100%";
+    if (n > 99.9) return "99.9%";
+    if (n < 0.1) return "<0.1%";
+    return `${n.toFixed(1)}%`;
   }
 
   function trimTrailingZero(str) {
@@ -820,46 +862,63 @@
   }
 
   function formatTokens(n) {
-    const num = Number(n) || 0;
+    const num = Math.max(0, Number(n) || 0);
     if (state.lang === "zh") {
-      if (num >= 1e8) {
+      if (num >= 99_995_000) {
         const yi = num / 1e8;
-        if (yi >= 100) return `${trimTrailingZero(yi.toFixed(1))}亿`;
-        if (yi >= 10) return `${yi.toFixed(1)}亿`;
+        if (yi >= 99.95) return `${trimTrailingZero(yi.toFixed(1))}亿`;
+        if (yi >= 9.995) return `${yi.toFixed(1)}亿`;
         return `${yi.toFixed(2)}亿`;
       }
-      if (num >= 1e4) {
+      if (num >= 9_999.5) {
         const wan = num / 1e4;
-        if (wan >= 100) return `${Math.round(wan)}万`;
+        if (wan >= 99.95) return `${Math.round(wan)}万`;
         return `${trimTrailingZero(wan.toFixed(1))}万`;
       }
       return String(Math.round(num));
     }
 
-    if (num >= 1e9) return `${(num / 1e9).toFixed(2)}B`;
-    if (num >= 1e6) return `${(num / 1e6).toFixed(num >= 1e8 ? 1 : 2)}M`;
-    if (num >= 1e3) return `${(num / 1e3).toFixed(num >= 1e5 ? 0 : 1)}K`;
+    if (num >= 999_995_000_000) return `${(num / 1e12).toFixed(2)}T`;
+    if (num >= 999_950_000) return `${(num / 1e9).toFixed(2)}B`;
+    if (num >= 999_500) {
+      const m = num / 1e6;
+      return `${m >= 99.995 ? m.toFixed(1) : m.toFixed(2)}M`;
+    }
+    if (num >= 999.5) {
+      const k = num / 1e3;
+      return `${k >= 99.95 ? Math.round(k) : k.toFixed(1)}K`;
+    }
     return String(Math.round(num));
   }
 
   function formatAxisTokens(n) {
-    const num = Number(n) || 0;
+    const num = Math.max(0, Number(n) || 0);
     if (num === 0) return "0";
     if (state.lang === "zh") {
-      if (num >= 1e8) {
+      if (num >= 99_950_000) {
         const yi = num / 1e8;
-        return `${trimTrailingZero(yi >= 10 ? yi.toFixed(0) : yi.toFixed(1))}亿`;
+        return `${trimTrailingZero(yi >= 9.95 ? yi.toFixed(0) : yi.toFixed(1))}亿`;
       }
-      if (num >= 1e4) {
+      if (num >= 9_999.5) {
         const wan = num / 1e4;
-        return `${trimTrailingZero(wan >= 10 ? wan.toFixed(0) : wan.toFixed(1))}万`;
+        return `${trimTrailingZero(wan >= 9.95 ? wan.toFixed(0) : wan.toFixed(1))}万`;
       }
       return String(Math.round(num));
     }
 
-    if (num >= 1e9) return `${(num / 1e9).toFixed(num % 1e9 === 0 ? 0 : 1)}B`;
-    if (num >= 1e6) return `${(num / 1e6).toFixed(num >= 1e7 ? 0 : 1)}M`;
-    if (num >= 1e3) return `${Math.round(num / 1e3)}K`;
+    if (num >= 999_500_000_000) {
+      const tVal = num / 1e12;
+      return `${trimTrailingZero(tVal >= 9.95 ? tVal.toFixed(0) : tVal.toFixed(1))}T`;
+    }
+    if (num >= 999_500_000) {
+      const b = num / 1e9;
+      return `${trimTrailingZero(b >= 9.95 ? b.toFixed(0) : b.toFixed(1))}B`;
+    }
+    if (num >= 999_500) {
+      const m = num / 1e6;
+      return `${trimTrailingZero(m >= 9.95 ? m.toFixed(0) : m.toFixed(1))}M`;
+    }
+    if (num >= 999.5) return `${Math.round(num / 1e3)}K`;
     return String(Math.round(num));
   }
 
@@ -871,13 +930,24 @@
     return w;
   }
 
-  function maskEmail(email) {
-    if (!email) return "";
-    const parts = email.split("@");
-    if (parts.length !== 2) return "***";
-    const local = parts[0];
-    const shown = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
-    return `${shown}***@${parts[1]}`;
+  function maskEmail(rawAccount) {
+    const raw = String(rawAccount || "").trim();
+    if (!raw) return "";
+    const atIdx = raw.indexOf("@");
+    if (atIdx > 0 && atIdx === raw.lastIndexOf("@") && atIdx < raw.length - 1) {
+      const local = raw.slice(0, atIdx);
+      const domain = raw.slice(atIdx + 1);
+      const shown = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+      return `${shown}***@${domain}`;
+    }
+    if (raw.length <= 4) {
+      return `${raw.slice(0, 1)}***`;
+    }
+    if (raw.length <= 8) {
+      return `${raw.slice(0, 2)}…${raw.slice(-2)}`;
+    }
+    const prefixLen = raw.startsWith("sk-") ? 4 : 3;
+    return `${raw.slice(0, prefixLen)}…${raw.slice(-4)}`;
   }
 
   const RANDOM_TIERS = {
@@ -1025,6 +1095,39 @@
     return !!view.refreshing;
   }
 
+  function getMinimaxBalanceInfo(snap) {
+    if (!snap) return null;
+    const groups = snap.groups || [];
+    if (groups.length > 0) return null;
+    const raw = String(snap.plan || "").trim();
+    const m = /^api\s*balance(?:\s*[·•:\-]\s*(.+))?$/i.exec(raw);
+    if (!m) return null;
+    return {
+      raw,
+      amount: (m[1] || "").trim(),
+    };
+  }
+
+  function isMinimaxBalanceMode(snap) {
+    return !!getMinimaxBalanceInfo(snap);
+  }
+
+  function isAuthRequiredError(err) {
+    const s = String(err || "");
+    if (/proxy\s+authentication\s+required|\b407\b/i.test(s)) return false;
+    return /not logged in|not signed in|sign in|auth login|codex login|grok login|mmx auth|authentication required|not authenticated|login required|session expired|unauthorized/i.test(
+      s
+    );
+  }
+
+  function isProviderNeedsLogin(pState) {
+    return Boolean(
+      pState?.detected_path &&
+        pState?.last_error &&
+        isAuthRequiredError(pState.last_error)
+    );
+  }
+
   function isApiKeyMode(snap) {
     if (!snap) return false;
     const groups = snap.groups || [];
@@ -1106,9 +1209,25 @@
     return state.gaugeWindow;
   }
 
+  function isMinimaxBalanceDepleted(balInfo) {
+    if (!balInfo || !balInfo.amount) return false;
+    const numeric = parseFloat(String(balInfo.amount).replace(/[^0-9.+-]/g, ""));
+    return Number.isFinite(numeric) && numeric <= 0;
+  }
+
   function getProviderBadgeSummary(pState) {
+    if (isProviderNeedsLogin(pState)) return null;
     const snap = pState?.snapshot;
     if (!snap) return null;
+    const balInfo = getMinimaxBalanceInfo(snap);
+    if (balInfo) {
+      return {
+        text: t().apiBalanceBadge,
+        pct: null,
+        low: isMinimaxBalanceDepleted(balInfo),
+        isApi: true,
+      };
+    }
     if (isApiKeyMode(snap)) {
       return { text: "API", pct: null, low: false, isApi: true };
     }
@@ -1341,6 +1460,14 @@
     $("btn-save-paths").textContent = dict.saveBtn;
     $("btn-back").textContent = dict.backBtn;
     $("btn-quit").textContent = dict.quitBtn;
+
+    const errRetryBtn = $("btn-error-retry");
+    if (errRetryBtn) errRetryBtn.textContent = dict.retryBtn;
+    const errDismissBtn = $("btn-error-dismiss");
+    if (errDismissBtn) {
+      errDismissBtn.title = dict.dismissBtn;
+      errDismissBtn.setAttribute("aria-label", dict.dismissBtn);
+    }
   }
 
   const prefersReducedMotion = () =>
@@ -1414,7 +1541,7 @@
     }
   }
 
-  function syncSidebarThumb(immediate = false) {
+  function syncSidebarThumb(immediate = false, ensureVisible = false) {
     const container = $("provider-pills");
     const thumb = $("sidebar-active-thumb");
     if (!container || !thumb) return;
@@ -1423,18 +1550,28 @@
       thumb.classList.remove("visible");
       return;
     }
+    const left = activeItem.offsetLeft;
     const top = activeItem.offsetTop;
+    const width = activeItem.offsetWidth;
     const height = activeItem.offsetHeight;
     if (!height) return;
 
     const snap = immediate || !state.sidebarThumbInitialized || prefersReducedMotion();
     if (snap) thumb.classList.add("no-anim");
+    thumb.style.left = `${left}px`;
+    if (width) thumb.style.width = `${width}px`;
     thumb.style.height = `${height}px`;
     thumb.style.transform = `translate3d(0, ${top}px, 0)`;
     thumb.classList.add("visible");
     if (snap) {
       void thumb.offsetWidth;
       thumb.classList.remove("no-anim");
+    }
+    if (ensureVisible && typeof activeItem.scrollIntoView === "function") {
+      activeItem.scrollIntoView({
+        block: "nearest",
+        behavior: immediate || prefersReducedMotion() ? "auto" : "smooth",
+      });
     }
     state.sidebarThumbInitialized = true;
   }
@@ -1487,7 +1624,7 @@
     state.gaugeAnimFrame = requestAnimationFrame(step);
   }
 
-  function renderProviderRibbon(view) {
+  function renderProviderRibbon(view, ensureVisible = false) {
     const dict = t();
     const active = getActiveProvider(view);
     const hidden = getHiddenProviders(view);
@@ -1546,6 +1683,8 @@
       dot.className = "prov-dot";
       if (refreshing) {
         dot.classList.add("refreshing");
+      } else if (detected && pState?.last_error) {
+        dot.classList.add("warn");
       } else if (detected) {
         dot.classList.add("detected");
       } else {
@@ -1603,9 +1742,12 @@
       }
 
       const meta = getProviderMeta(pid);
-      btn.title = pState.detected_path
+      const baseTitle = pState.detected_path
         ? `${meta.name} (${pState.detected_path})`
         : `${meta.name} · ${dict.cliNotDetected}`;
+      btn.title = pState?.last_error
+        ? `${baseTitle} — ${pState.last_error}`
+        : baseTitle;
     });
 
     const refreshAllBtn = $("btn-refresh-all");
@@ -1613,13 +1755,26 @@
       refreshAllBtn.classList.toggle("spinning", anyRefreshing);
     }
 
-    syncSidebarThumb(visChanged);
+    syncSidebarThumb(visChanged, ensureVisible);
   }
 
   function formatPlanTier(rawPlan, providerId) {
     const raw = String(rawPlan || "").trim();
     if (!raw) return null;
     const lower = raw.toLowerCase();
+
+    const balMatch = /^api\s*balance(?:\s*[·•:\-]\s*(.+))?$/i.exec(raw);
+    if (balMatch) {
+      const amount = (balMatch[1] || "").trim();
+      const prefix = state.lang === "zh" ? "按量余额" : "API Balance";
+      return {
+        label: amount ? `${prefix} · ${amount}` : prefix,
+        raw,
+        balanceAmount: amount,
+        tierClass: "tier-apikey",
+        icon: `<svg viewBox="0 0 14 14" width="10" height="10" fill="none" aria-hidden="true"><rect x="1.8" y="3.2" width="10.4" height="7.6" rx="1.8" stroke="currentColor" stroke-width="1.35"/><path d="M1.8 5.8h10.4M8.8 8.3h1.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>`,
+      };
+    }
 
     if (/api\s*key|bedrock|vertex|foundry/i.test(lower)) {
       return {
@@ -1659,7 +1814,7 @@
       };
     }
 
-    if (/\bpro\b|\bplus\b|token\s*plan/i.test(lower)) {
+    if (/\bpro\b|\bplus\b|\bscale\b|\bhigh-?speed\b|\bm\d*\s*plan\b|token\s*plan/i.test(lower)) {
       if (providerId === "antigravity" && /\bpro\b/i.test(lower)) {
         label = "AI Pro";
       }
@@ -1703,10 +1858,12 @@
     const meta = getProviderMeta(activePid);
     const pState = getProviderState(view, activePid);
     const snap = pState?.snapshot;
-    const primary = getPrimaryGroup(snap, activePid);
+    const needsLogin = isProviderNeedsLogin(pState);
+    const effectiveSnap = needsLogin ? null : snap;
+    const primary = getPrimaryGroup(effectiveSnap, activePid);
     const mask = !!view?.settings?.mask_account;
 
-    const rawEmail = snap?.account || "";
+    const rawEmail = effectiveSnap?.account || "";
     const accountEl = $("tag-account");
     if (!rawEmail && pState?.refreshing) {
       accountEl.classList.add("is-loading");
@@ -1720,9 +1877,9 @@
       accountEl.disabled = !rawEmail;
       accountEl.setAttribute("aria-pressed", String(rawEmail ? mask : false));
       accountEl.title = rawEmail ? dict.maskAccountClickHint : "";
-      const fallbackAccountLabel = isLocalTokenOnlyMode(snap)
-        ? snap?.cli_version
-          ? `${meta.cliName} v${snap.cli_version}`
+      const fallbackAccountLabel = isLocalTokenOnlyMode(effectiveSnap)
+        ? effectiveSnap?.cli_version
+          ? `${meta.cliName} v${effectiveSnap.cli_version}`
           : meta.logHint
         : dict.accountUnchecked;
       accountEl.setAttribute(
@@ -1738,7 +1895,7 @@
     }
 
     const planEl = $("tag-plan");
-    const planInfo = formatPlanTier(snap?.plan, activePid);
+    const planInfo = formatPlanTier(effectiveSnap?.plan, activePid);
     if (planInfo) {
       planEl.className = `tag-pill tag-plan ${planInfo.tierClass}`;
       planEl.innerHTML = `${planInfo.icon}<span class="tag-text">${escapeHtml(planInfo.label)}</span>`;
@@ -1761,11 +1918,16 @@
     const wkPct = primary?.weekly?.remaining_percent;
     const rangeData = getActiveRangeData();
     const totals = getSourceTotals(rangeData);
-    const quotaLoading = !!(pState?.refreshing && !primary);
+    const balInfo = getMinimaxBalanceInfo(effectiveSnap);
+    const isLocalOnly = activePid === "codebuddy" || isLocalTokenOnlyMode(effectiveSnap);
+    const isMinimaxNo5h =
+      activePid === "minimax" && !!primary?.weekly && !primary?.five_hour;
+    const isStaleCached = Boolean(
+      effectiveSnap && pState?.last_error && !pState?.refreshing && !needsLogin
+    );
+    const quotaLoading = !!(pState?.refreshing && !primary && !balInfo && !isLocalOnly);
     const tokenLoading = !!(state.tokenScanning && !totals && state.showTokenLoading);
 
-    const fiveVal = fivePct != null ? formatCompactPct(fivePct) : "--";
-    const wkVal = wkPct != null ? formatCompactPct(wkPct) : "--";
     const tokVal = totals
       ? formatTokens(totals.total_tokens)
       : state.tokenScanning
@@ -1780,40 +1942,91 @@
         ? Math.max(...alertThresholds)
         : 10;
 
-    const wkBadge =
-      wkPct != null
-        ? wkPct <= 5
-          ? `<span class="kpi-badge critical">${escapeHtml(dict.kpiCritical)}</span>`
-          : `<span class="kpi-badge ${wkPct > Math.max(35, maxAlertThreshold) ? "ok" : ""}">${
-              escapeHtml(wkPct > Math.max(35, maxAlertThreshold) ? dict.kpiHealthy : dict.kpiLow)
-            }</span>`
-        : "";
+    let slot1ValRowHtml;
+    let slot1Label;
+    let slot2ValRowHtml;
+    let slot2Label;
 
-    const fiveBadge =
-      fivePct == null
-        ? ""
-        : wkPct == null
-          ? fivePct <= 5
+    if (isLocalOnly) {
+      const cbRangeTotals =
+        state.tokenScope === "all"
+          ? getSourceTotalsByKey(rangeData, "codebuddy") || totals
+          : totals;
+      const cbSessions = state.tokenReport
+        ? Number(state.tokenReport.codebuddy_sessions || 0)
+        : null;
+      const cbTurns = cbRangeTotals ? Number(cbRangeTotals.turns || 0) : null;
+      slot1ValRowHtml = tokenLoading
+        ? `<span class="skel kpi-val-skel"></span>`
+        : `<span class="kpi-val">${escapeHtml(
+            cbSessions != null ? String(cbSessions) : state.tokenScanning ? "…" : "--"
+          )}</span>`;
+      slot1Label = dict.kpiLocalSessions;
+      slot2ValRowHtml = tokenLoading
+        ? `<span class="skel kpi-val-skel"></span>`
+        : `<span class="kpi-val">${escapeHtml(
+            cbTurns != null ? String(cbTurns) : state.tokenScanning ? "…" : "--"
+          )}</span>`;
+      slot2Label = dict.kpiTurns(getRangeLabel(state.tokenRange));
+    } else if (balInfo) {
+      const balDepleted = isMinimaxBalanceDepleted(balInfo);
+      const balBadge = isStaleCached
+        ? `<span class="kpi-badge stale" title="${escapeHtml(pState.last_error)}">${escapeHtml(dict.kpiStale)}</span>`
+        : balDepleted
+          ? `<span class="kpi-badge critical">${escapeHtml(dict.kpiLow)}</span>`
+          : `<span class="kpi-badge ok">${escapeHtml(dict.apiBalanceBadge)}</span>`;
+      slot1ValRowHtml = `<span class="kpi-val">${escapeHtml(balInfo.amount || "--")}</span>${balBadge}`;
+      slot1Label = dict.apiBalanceTitle;
+      slot2ValRowHtml = `<span class="kpi-val">${escapeHtml(dict.noLimitVal)}</span>`;
+      slot2Label = dict.noFiveHourLimit;
+    } else {
+      const fiveVal = isMinimaxNo5h
+        ? dict.noLimitVal
+        : fivePct != null
+          ? formatCompactPct(fivePct)
+          : "--";
+      const wkVal = wkPct != null ? formatCompactPct(wkPct) : "--";
+
+      const wkBadge =
+        wkPct != null
+          ? wkPct <= 5
             ? `<span class="kpi-badge critical">${escapeHtml(dict.kpiCritical)}</span>`
-            : `<span class="kpi-badge ${fivePct > Math.max(35, maxAlertThreshold) ? "ok" : ""}">${
-                escapeHtml(fivePct > Math.max(35, maxAlertThreshold) ? dict.kpiHealthy : dict.kpiLow)
-              }</span>`
-          : fivePct <= maxAlertThreshold
-            ? `<span class="kpi-badge ${fivePct <= 5 ? "critical" : ""}">${escapeHtml(
-                fivePct <= 5 ? dict.kpiCritical : dict.kpiLow
-              )}</span>`
-            : "";
+            : isStaleCached
+              ? `<span class="kpi-badge stale" title="${escapeHtml(pState.last_error)}">${escapeHtml(dict.kpiStale)}</span>`
+              : `<span class="kpi-badge ${wkPct > Math.max(35, maxAlertThreshold) ? "ok" : ""}">${
+                  escapeHtml(wkPct > Math.max(35, maxAlertThreshold) ? dict.kpiHealthy : dict.kpiLow)
+                }</span>`
+          : "";
 
-    const fiveHourLabel =
-      (dict.kpiFiveHour && dict.kpiFiveHour[activePid]) || "5-Hour";
+      const fiveBadge =
+        fivePct == null
+          ? ""
+          : wkPct == null
+            ? fivePct <= 5
+              ? `<span class="kpi-badge critical">${escapeHtml(dict.kpiCritical)}</span>`
+              : isStaleCached
+                ? `<span class="kpi-badge stale" title="${escapeHtml(pState.last_error)}">${escapeHtml(dict.kpiStale)}</span>`
+                : `<span class="kpi-badge ${fivePct > Math.max(35, maxAlertThreshold) ? "ok" : ""}">${
+                    escapeHtml(fivePct > Math.max(35, maxAlertThreshold) ? dict.kpiHealthy : dict.kpiLow)
+                  }</span>`
+            : fivePct <= maxAlertThreshold
+              ? `<span class="kpi-badge ${fivePct <= 5 ? "critical" : ""}">${escapeHtml(
+                  fivePct <= 5 ? dict.kpiCritical : dict.kpiLow
+                )}</span>`
+              : "";
 
-    const wkValRowHtml = quotaLoading
-      ? `<span class="skel kpi-val-skel"></span><span class="skel skel-pill kpi-badge-skel"></span>`
-      : `<span class="kpi-val">${escapeHtml(wkVal)}</span>${wkBadge}`;
+      slot1ValRowHtml = quotaLoading
+        ? `<span class="skel kpi-val-skel"></span><span class="skel skel-pill kpi-badge-skel"></span>`
+        : `<span class="kpi-val">${escapeHtml(wkVal)}</span>${wkBadge}`;
+      slot1Label = dict.kpiWeekly;
 
-    const fiveValRowHtml = quotaLoading
-      ? `<span class="skel kpi-val-skel"></span>`
-      : `<span class="kpi-val">${escapeHtml(fiveVal)}</span>${fiveBadge}`;
+      slot2ValRowHtml = quotaLoading
+        ? `<span class="skel kpi-val-skel"></span>`
+        : `<span class="kpi-val">${escapeHtml(fiveVal)}</span>${fiveBadge}`;
+      slot2Label = isMinimaxNo5h
+        ? dict.noFiveHourLimit
+        : (dict.kpiFiveHour && dict.kpiFiveHour[activePid]) || "5-Hour";
+    }
 
     const tokValRowHtml = tokenLoading
       ? `<span class="skel kpi-val-skel"></span><span class="kpi-unit">${escapeHtml(dict.kpiOffline)}</span>`
@@ -1829,9 +2042,9 @@
         </span>
         <div class="kpi-meta">
           <div class="kpi-val-row">
-            ${wkValRowHtml}
+            ${slot1ValRowHtml}
           </div>
-          <span class="kpi-label">${escapeHtml(dict.kpiWeekly)}</span>
+          <span class="kpi-label">${escapeHtml(slot1Label)}</span>
         </div>
       </div>
 
@@ -1844,9 +2057,9 @@
         </span>
         <div class="kpi-meta">
           <div class="kpi-val-row">
-            ${fiveValRowHtml}
+            ${slot2ValRowHtml}
           </div>
-          <span class="kpi-label">${escapeHtml(fiveHourLabel)}</span>
+          <span class="kpi-label">${escapeHtml(slot2Label)}</span>
         </div>
       </div>
 
@@ -1920,45 +2133,98 @@
     const primary = getPrimaryGroup(snap, activePid);
     const card = $("gauge-card");
 
-    // Case 1: API Key / cloud API billing mode, Team plan without personal quota window, or Local Token mode (e.g. CodeBuddy)
-    if (isApiKeyMode(snap) || isTeamNoPersonalQuota(snap) || isLocalTokenOnlyMode(snap)) {
+    // Case 0: CLI detected and latest query clearly reported signed-out / unauthenticated
+    // (shown even if an old cached snapshot exists so logged-out users aren't trapped on stale gauges)
+    if (isProviderNeedsLogin(pState)) {
       state.lastGaugePct = null;
+      const loginDesc =
+        state.lang === "zh"
+          ? meta.loginHintZh || dict.cliNotLoggedInDesc(meta.name, meta.loginCmd)
+          : meta.loginHintEn || dict.cliNotLoggedInDesc(meta.name, meta.loginCmd);
+      card.innerHTML = `
+        <div class="card-head">
+          <h2 class="card-title">${escapeHtml(dict.gaugeTitle)}</h2>
+          <span class="chip-muted">${escapeHtml(meta.cliName)}</span>
+        </div>
+        <div class="gauge-empty">
+          <span class="gauge-state-icon" aria-hidden="true">
+            <svg viewBox="0 0 18 18" width="18" height="18" fill="none">
+              <circle cx="9" cy="6.2" r="2.7" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M4.2 14.3c.6-2.4 2.4-3.7 4.8-3.7s4.2 1.3 4.8 3.7" stroke="#FF4522" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="gauge-state-title">${escapeHtml(dict.cliNotLoggedInTitle(meta.name))}</span>
+          <p class="gauge-empty-sub">${escapeHtml(loginDesc)}</p>
+          <code class="install-cmd" title="${escapeHtml(meta.loginCmd)}">${escapeHtml(meta.loginCmd)}</code>
+          <div class="gauge-state-actions">
+            <button type="button" class="pill-btn-dark pill-btn-sm" id="btn-inline-check" ${pState?.refreshing ? "disabled" : ""}>
+              ${escapeHtml(pState?.refreshing ? dict.checkingBtn(meta.cliName) : dict.recheckBtn)}
+            </button>
+          </div>
+        </div>
+      `;
+      const btn = $("btn-inline-check");
+      if (btn) btn.addEventListener("click", () => handleManualRefresh());
+      return;
+    }
+
+    // Case 1: MiniMax pay-as-you-go API Balance, API Key / cloud API billing mode, Team plan without personal quota window, or Local Token mode (e.g. CodeBuddy)
+    const balInfo = getMinimaxBalanceInfo(snap);
+    if (balInfo || isApiKeyMode(snap) || isTeamNoPersonalQuota(snap) || isLocalTokenOnlyMode(snap)) {
+      state.lastGaugePct = null;
+      const isBalance = !!balInfo;
       const isTeam = isTeamNoPersonalQuota(snap);
       const isLocalOnly = isLocalTokenOnlyMode(snap);
-      const planLabel = isLocalOnly
-        ? snap?.cli_version
-          ? `v${snap.cli_version}`
-          : dict.obsidianLocalOnly
-        : String(snap?.plan || (isTeam ? "Team" : "API Key")).trim() ||
-          (isTeam ? "Team" : "API Key");
-      const stateTitle = isLocalOnly
-        ? dict.localOnlyTitle
-        : isTeam
-          ? dict.teamPlanTitle
-          : /api\s*key/i.test(planLabel)
-            ? dict.apiKeyTitle
-            : planLabel;
-      const stateDesc = isLocalOnly
-        ? dict.localOnlyDesc
-        : isTeam
-          ? dict.teamPlanDesc
-          : dict.apiKeyDesc;
-      const stateIconSvg = isLocalOnly
+      const planLabel = isBalance
+        ? dict.apiBalanceChip
+        : isLocalOnly
+          ? snap?.cli_version
+            ? `v${snap.cli_version}`
+            : dict.obsidianLocalOnly
+          : String(snap?.plan || (isTeam ? "Team" : "API Key")).trim() ||
+            (isTeam ? "Team" : "API Key");
+      const stateTitle = isBalance
+        ? dict.apiBalanceTitle
+        : isLocalOnly
+          ? dict.localOnlyTitle
+          : isTeam
+            ? dict.teamPlanTitle
+            : /api\s*key/i.test(planLabel)
+              ? dict.apiKeyTitle
+              : planLabel;
+      const stateDesc = isBalance
+        ? dict.apiBalanceDesc
+        : isLocalOnly
+          ? dict.localOnlyDesc
+          : isTeam
+            ? dict.teamPlanDesc
+            : dict.apiKeyDesc;
+      const stateIconSvg = isBalance
         ? `<svg viewBox="0 0 18 18" width="18" height="18" fill="none">
-              <rect x="2.6" y="3.2" width="12.8" height="11.6" rx="2.6" stroke="currentColor" stroke-width="1.5"/>
-              <path d="M5.6 11.4V8.8M9 11.4V6.4M12.4 11.4V7.8" stroke="#00BC90" stroke-width="1.7" stroke-linecap="round"/>
+              <rect x="2.4" y="4.2" width="13.2" height="9.6" rx="2.4" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M2.4 7.4h13.2" stroke="currentColor" stroke-width="1.4"/>
+              <circle cx="12.2" cy="10.6" r="1.15" fill="#FF4522"/>
             </svg>`
-        : isTeam
+        : isLocalOnly
           ? `<svg viewBox="0 0 18 18" width="18" height="18" fill="none">
-              <circle cx="7" cy="6.6" r="2.4" stroke="currentColor" stroke-width="1.5"/>
-              <path d="M2.8 14.1c.5-2.1 2-3.2 4.2-3.2s3.7 1.1 4.2 3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-              <circle cx="12.6" cy="7.2" r="1.9" stroke="#FF4522" stroke-width="1.5"/>
-              <path d="M11.8 11.4c1.6.2 2.8 1.1 3.3 2.7" stroke="#FF4522" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>`
-          : `<svg viewBox="0 0 18 18" width="18" height="18" fill="none">
-              <circle cx="6.2" cy="9" r="2.8" stroke="currentColor" stroke-width="1.6"/>
-              <path d="M9 9h6.4M12.8 9v2.2M15 9v1.6" stroke="#FF4522" stroke-width="1.6" stroke-linecap="round"/>
-            </svg>`;
+                <rect x="2.6" y="3.2" width="12.8" height="11.6" rx="2.6" stroke="currentColor" stroke-width="1.5"/>
+                <path d="M5.6 11.4V8.8M9 11.4V6.4M12.4 11.4V7.8" stroke="#00BC90" stroke-width="1.7" stroke-linecap="round"/>
+              </svg>`
+          : isTeam
+            ? `<svg viewBox="0 0 18 18" width="18" height="18" fill="none">
+                <circle cx="7" cy="6.6" r="2.4" stroke="currentColor" stroke-width="1.5"/>
+                <path d="M2.8 14.1c.5-2.1 2-3.2 4.2-3.2s3.7 1.1 4.2 3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                <circle cx="12.6" cy="7.2" r="1.9" stroke="#FF4522" stroke-width="1.5"/>
+                <path d="M11.8 11.4c1.6.2 2.8 1.1 3.3 2.7" stroke="#FF4522" stroke-width="1.5" stroke-linecap="round"/>
+              </svg>`
+            : `<svg viewBox="0 0 18 18" width="18" height="18" fill="none">
+                <circle cx="6.2" cy="9" r="2.8" stroke="currentColor" stroke-width="1.6"/>
+                <path d="M9 9h6.4M12.8 9v2.2M15 9v1.6" stroke="#FF4522" stroke-width="1.6" stroke-linecap="round"/>
+              </svg>`;
+      const balanceAmountHtml =
+        isBalance && balInfo.amount
+          ? `<span class="gauge-balance-amount">${escapeHtml(balInfo.amount)}</span>`
+          : "";
       card.innerHTML = `
         <div class="card-head">
           <h2 class="card-title">${escapeHtml(dict.gaugeTitle)}</h2>
@@ -1968,6 +2234,7 @@
           <span class="gauge-state-icon" aria-hidden="true">
             ${stateIconSvg}
           </span>
+          ${balanceAmountHtml}
           <span class="gauge-state-title">${escapeHtml(stateTitle)}</span>
           <p class="gauge-empty-sub">${escapeHtml(stateDesc)}</p>
           <div class="gauge-state-actions">
@@ -2025,42 +2292,6 @@
       if (settingsBtn) {
         settingsBtn.addEventListener("click", () => switchView("settings"));
       }
-      return;
-    }
-
-    // Case 2b: CLI detected, no cached quota yet, and last query reported not logged in
-    const needsLogin =
-      !primary &&
-      !!pState?.detected_path &&
-      /not logged in|not signed in|sign in|auth login|codex login|grok login|mmx auth|authentication required|not authenticated/i.test(
-        String(pState?.last_error || "")
-      );
-    if (needsLogin) {
-      state.lastGaugePct = null;
-      card.innerHTML = `
-        <div class="card-head">
-          <h2 class="card-title">${escapeHtml(dict.gaugeTitle)}</h2>
-          <span class="chip-muted">${escapeHtml(meta.cliName)}</span>
-        </div>
-        <div class="gauge-empty">
-          <span class="gauge-state-icon" aria-hidden="true">
-            <svg viewBox="0 0 18 18" width="18" height="18" fill="none">
-              <circle cx="9" cy="6.2" r="2.7" stroke="currentColor" stroke-width="1.5"/>
-              <path d="M4.2 14.3c.6-2.4 2.4-3.7 4.8-3.7s4.2 1.3 4.8 3.7" stroke="#FF4522" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
-          </span>
-          <span class="gauge-state-title">${escapeHtml(dict.cliNotLoggedInTitle(meta.name))}</span>
-          <p class="gauge-empty-sub">${escapeHtml(dict.cliNotLoggedInDesc(meta.name, meta.loginCmd))}</p>
-          <code class="install-cmd" title="${escapeHtml(meta.loginCmd)}">${escapeHtml(meta.loginCmd)}</code>
-          <div class="gauge-state-actions">
-            <button type="button" class="pill-btn-dark pill-btn-sm" id="btn-inline-check" ${pState?.refreshing ? "disabled" : ""}>
-              ${escapeHtml(pState?.refreshing ? dict.checkingBtn(meta.cliName) : dict.recheckBtn)}
-            </button>
-          </div>
-        </div>
-      `;
-      const btn = $("btn-inline-check");
-      if (btn) btn.addEventListener("click", () => handleManualRefresh());
       return;
     }
 
@@ -2235,17 +2466,20 @@
     const visibleProvs = getVisibleProviders(view);
     const meta = getProviderMeta(activePid);
     const pState = getProviderState(view, activePid);
-    const snap = pState?.snapshot;
+    const snap = isProviderNeedsLogin(pState) ? null : pState?.snapshot;
     const groups = snap?.groups || [];
     const detectedCount = visibleProvs.filter(
       (pid) => !!getProviderState(view, pid)?.detected_path
     ).length;
 
+    const balInfo = getMinimaxBalanceInfo(snap);
     let badgeText = dict.obsidianZeroOauth;
     if (groups.length) {
       badgeText = dict.obsidianPoolsCount(groups.length);
     } else if (pState?.refreshing) {
       badgeText = dict.obsidianChecking;
+    } else if (balInfo) {
+      badgeText = balInfo.amount || dict.apiBalanceTitle;
     } else if (isApiKeyMode(snap)) {
       badgeText = String(snap?.plan || dict.obsidianApiKey).trim() || dict.obsidianApiKey;
     } else if (isTeamNoPersonalQuota(snap)) {
@@ -2297,15 +2531,17 @@
         ? dict.obsidianDetectedClis(detectedCount)
         : meta.engineBadge;
       const summaryTooltip = pState?.detected_path || meta.engineBadge;
-      const rightNote = isApiKeyMode(snap)
-        ? dict.obsidianApiKeySub
-        : isTeamNoPersonalQuota(snap)
-          ? dict.obsidianTeamSub
-          : isLocalTokenOnlyMode(snap)
-            ? dict.obsidianLocalOnlySub
-            : !pState?.detected_path
-              ? dict.obsidianNotInstalledSub
-              : dict.obsidianReady;
+      const rightNote = balInfo
+        ? dict.obsidianBalanceSub
+        : isApiKeyMode(snap)
+          ? dict.obsidianApiKeySub
+          : isTeamNoPersonalQuota(snap)
+            ? dict.obsidianTeamSub
+            : isLocalTokenOnlyMode(snap)
+              ? dict.obsidianLocalOnlySub
+              : !pState?.detected_path
+                ? dict.obsidianNotInstalledSub
+                : dict.obsidianReady;
       bodyHtml = `
         <div class="obsidian-pools">
           <div class="obsidian-pool-row">
@@ -3382,6 +3618,7 @@
       activePid,
       !!pState?.refreshing,
       pState?.detected_path || "",
+      pState?.last_error || "",
       snap?.plan || "",
       snap?.fetched_at || "",
       groups,
@@ -3395,33 +3632,67 @@
       state.lastPoolsRenderKey = poolsRenderKey;
       poolsCard.dataset.provider = activePid;
 
-      if (isApiKeyMode(snap) || isTeamNoPersonalQuota(snap) || isLocalTokenOnlyMode(snap)) {
+      const balInfo = getMinimaxBalanceInfo(snap);
+      if (isProviderNeedsLogin(pState)) {
+        const loginDesc =
+          state.lang === "zh"
+            ? meta.loginHintZh || dict.cliNotLoggedInDesc(meta.name, meta.loginCmd)
+            : meta.loginHintEn || dict.cliNotLoggedInDesc(meta.name, meta.loginCmd);
+        poolsCard.innerHTML = `
+          <div class="card-head">
+            <h2 class="card-title">${escapeHtml(dict.poolsCardTitle)}</h2>
+            <span class="chip-muted">${escapeHtml(meta.cliName)}</span>
+          </div>
+          <div class="inline-state-box">
+            <span class="gauge-state-title">${escapeHtml(dict.cliNotLoggedInTitle(meta.name))}</span>
+            <span>${escapeHtml(loginDesc)}</span>
+            <code class="install-cmd" title="${escapeHtml(meta.loginCmd)}">${escapeHtml(meta.loginCmd)}</code>
+            <button type="button" class="pill-btn-dark pill-btn-sm" id="btn-models-check" ${pState?.refreshing ? "disabled" : ""}>
+              ${escapeHtml(pState?.refreshing ? dict.checkingBtn(meta.cliName) : dict.recheckBtn)}
+            </button>
+          </div>
+        `;
+        const btn = $("btn-models-check");
+        if (btn) btn.addEventListener("click", () => handleManualRefresh());
+      } else if (balInfo || isApiKeyMode(snap) || isTeamNoPersonalQuota(snap) || isLocalTokenOnlyMode(snap)) {
+        const isBalance = !!balInfo;
         const isTeam = isTeamNoPersonalQuota(snap);
         const isLocalOnly = isLocalTokenOnlyMode(snap);
-        const planLabel = isLocalOnly
-          ? snap?.cli_version
-            ? `v${snap.cli_version}`
-            : dict.obsidianLocalOnly
-          : String(snap?.plan || (isTeam ? "Team" : "API Key")).trim() ||
-            (isTeam ? "Team" : "API Key");
-        const stateTitle = isLocalOnly
-          ? dict.localOnlyTitle
-          : isTeam
-            ? dict.teamPlanTitle
-            : /api\s*key/i.test(planLabel)
-              ? dict.apiKeyTitle
-              : planLabel;
-        const stateDesc = isLocalOnly
-          ? dict.localOnlyDesc
-          : isTeam
-            ? dict.teamPlanDesc
-            : dict.apiKeyDesc;
+        const planLabel = isBalance
+          ? dict.apiBalanceChip
+          : isLocalOnly
+            ? snap?.cli_version
+              ? `v${snap.cli_version}`
+              : dict.obsidianLocalOnly
+            : String(snap?.plan || (isTeam ? "Team" : "API Key")).trim() ||
+              (isTeam ? "Team" : "API Key");
+        const stateTitle = isBalance
+          ? dict.apiBalanceTitle
+          : isLocalOnly
+            ? dict.localOnlyTitle
+            : isTeam
+              ? dict.teamPlanTitle
+              : /api\s*key/i.test(planLabel)
+                ? dict.apiKeyTitle
+                : planLabel;
+        const stateDesc = isBalance
+          ? dict.apiBalanceDesc
+          : isLocalOnly
+            ? dict.localOnlyDesc
+            : isTeam
+              ? dict.teamPlanDesc
+              : dict.apiKeyDesc;
+        const balanceAmountHtml =
+          isBalance && balInfo.amount
+            ? `<span class="gauge-balance-amount">${escapeHtml(balInfo.amount)}</span>`
+            : "";
         poolsCard.innerHTML = `
           <div class="card-head">
             <h2 class="card-title">${escapeHtml(dict.poolsCardTitle)}</h2>
             <span class="chip-muted">${escapeHtml(planLabel)}</span>
           </div>
           <div class="inline-state-box">
+            ${balanceAmountHtml}
             <span class="gauge-state-title">${escapeHtml(stateTitle)}</span>
             <span>${escapeHtml(stateDesc)}</span>
           </div>
@@ -4025,9 +4296,12 @@
         $("status-text").textContent = dict.shareStatusHint(shortcut);
       }
       const updatedIso = state.heatmapReport?.scanned_at || state.tokenReport?.scanned_at;
-      $("updated-time").textContent = updatedIso
+      const updatedEl = $("updated-time");
+      updatedEl.textContent = updatedIso
         ? dict.updatedPrefix(formatRelativeTime(updatedIso))
         : dict.notChecked;
+      updatedEl.classList.remove("is-stale");
+      updatedEl.title = "";
       return;
     }
 
@@ -4060,19 +4334,128 @@
     }
 
     const updatedIso = pState?.snapshot?.fetched_at || state.tokenReport?.scanned_at;
-    $("updated-time").textContent = updatedIso
+    const isStaleCached = Boolean(
+      pState?.snapshot &&
+        pState?.last_error &&
+        !pState?.refreshing &&
+        !isProviderNeedsLogin(pState)
+    );
+    const updatedEl = $("updated-time");
+    const baseUpdated = updatedIso
       ? dict.updatedPrefix(formatRelativeTime(updatedIso))
       : dict.notChecked;
+    if (isStaleCached) {
+      updatedEl.textContent = `${baseUpdated} · ${dict.staleFailedTag}`;
+      updatedEl.classList.add("is-stale");
+      updatedEl.title = String(pState.last_error || "");
+    } else {
+      updatedEl.textContent = baseUpdated;
+      updatedEl.classList.remove("is-stale");
+      updatedEl.title = "";
+    }
+  }
+
+  function pruneDismissedErrors(view) {
+    if (!state.dismissedErrors.size) return;
+    if (!state.uiError || state.dismissedErrors.get("ui") !== state.uiError) {
+      state.dismissedErrors.delete("ui");
+    }
+    if (!state.heatmapError || state.dismissedErrors.get("heatmap") !== state.heatmapError) {
+      state.dismissedErrors.delete("heatmap");
+    }
+    if (!state.tokenError || state.dismissedErrors.get("token") !== state.tokenError) {
+      state.dismissedErrors.delete("token");
+    }
+    for (const pid of PROVIDERS) {
+      const key = `provider:${pid}`;
+      const pErr = view ? getProviderState(view, pid)?.last_error || null : null;
+      if (!pErr || state.dismissedErrors.get(key) !== pErr) {
+        state.dismissedErrors.delete(key);
+      }
+    }
+  }
+
+  function resolveBannerError(view) {
+    pruneDismissedErrors(view);
+    const curView = state.activeView;
+    const candidates = [];
+
+    if (state.uiError) {
+      candidates.push({
+        key: "ui",
+        source: "ui",
+        message: String(state.uiError),
+        canRetry: false,
+      });
+    }
+
+    if (curView === "share") {
+      if (state.heatmapError) {
+        candidates.push({
+          key: "heatmap",
+          source: "heatmap",
+          message: String(state.heatmapError),
+          canRetry: true,
+        });
+      }
+    } else if (curView === "overview" || curView === "models") {
+      const activePid = getActiveProvider(view);
+      const pState = getProviderState(view, activePid);
+      const snap = pState?.snapshot;
+      const primary = getPrimaryGroup(snap, activePid);
+      const hasModeCard = Boolean(
+        isMinimaxBalanceMode(snap) ||
+          isApiKeyMode(snap) ||
+          isTeamNoPersonalQuota(snap) ||
+          isLocalTokenOnlyMode(snap)
+      );
+      const suppressProviderError =
+        isProviderNeedsLogin(pState) ||
+        (!primary && !hasModeCard && !pState?.detected_path);
+
+      if (pState?.last_error && !suppressProviderError) {
+        candidates.push({
+          key: `provider:${activePid}`,
+          source: "provider",
+          message: String(pState.last_error),
+          canRetry: true,
+        });
+      }
+      if (state.tokenError) {
+        candidates.push({
+          key: "token",
+          source: "token",
+          message: String(state.tokenError),
+          canRetry: true,
+        });
+      }
+    }
+
+    for (const entry of candidates) {
+      if (state.dismissedErrors.get(entry.key) === entry.message) continue;
+      return entry;
+    }
+    return null;
   }
 
   function syncChromeStatus(view) {
     const pState = getActiveProviderState(view);
-    const err = pState?.last_error || state.tokenError || state.uiError;
-    if (err) {
-      $("error-text").textContent = err;
-      $("error-banner").classList.remove("hidden");
+    const activeErr = resolveBannerError(view);
+    state.activeErrorEntry = activeErr;
+    const banner = $("error-banner");
+    const errText = $("error-text");
+    const retryBtn = $("btn-error-retry");
+    if (activeErr) {
+      errText.textContent = activeErr.message;
+      errText.title = activeErr.message;
+      if (retryBtn) {
+        retryBtn.classList.toggle("hidden", !activeErr.canRetry);
+      }
+      banner.classList.remove("hidden");
     } else {
-      $("error-banner").classList.add("hidden");
+      errText.textContent = "";
+      errText.title = "";
+      banner.classList.add("hidden");
     }
     $("btn-refresh").classList.toggle(
       "spinning",
@@ -4183,7 +4566,7 @@
       state.tokenSkeletonShownAt = memCached ? 0 : Date.now();
     }
 
-    renderProviderRibbon(view);
+    renderProviderRibbon(view, providerSwitched);
     syncPillNavThumb();
     syncChromeStatus(view);
     $("btn-pin").classList.toggle("active", state.pinned);
@@ -4232,16 +4615,25 @@
     const s = view?.settings || {};
     const u = state.updateStatus;
 
-    const curVer = u?.current_version || "0.1.8";
+    const curVer = u?.current_version || "0.1.9";
     const versionBadge = $("badge-update-version");
-    const hasUpdate = u?.status === "available" && !!u?.available_version;
+    const hasAvailableVersion = !!u?.available_version;
+    const hasUpdate =
+      hasAvailableVersion &&
+      (u?.status === "available" || u?.status === "error");
     const isBusy =
       u?.status === "checking" ||
       u?.status === "downloading" ||
       u?.status === "installing";
 
     if (versionBadge) {
-      if (hasUpdate) {
+      if (
+        hasAvailableVersion &&
+        (u?.status === "available" ||
+          u?.status === "downloading" ||
+          u?.status === "installing" ||
+          u?.status === "error")
+      ) {
         versionBadge.textContent = `v${curVer} → v${u.available_version}`;
         versionBadge.className = "chip-accent";
       } else {
@@ -4291,27 +4683,32 @@
     const checkBtn = $("btn-check-update");
     const installBtn = $("btn-install-update");
     const releaseBtn = $("btn-open-release");
+    const showInstall =
+      (hasAvailableVersion &&
+        u?.can_auto_install !== false &&
+        (u?.status === "available" || u?.status === "error")) ||
+      u?.status === "downloading" ||
+      u?.status === "installing";
     if (checkBtn) {
       checkBtn.disabled = isBusy;
       checkBtn.textContent =
         u?.status === "checking" ? dict.updateCheckingBtn : dict.updateCheckBtn;
-      checkBtn.classList.toggle("hidden", hasUpdate && u.can_auto_install);
+      checkBtn.classList.toggle("hidden", showInstall);
     }
     if (installBtn) {
-      const showInstall =
-        (hasUpdate && u.can_auto_install) ||
-        u?.status === "downloading" ||
-        u?.status === "installing";
       installBtn.classList.toggle("hidden", !showInstall);
       installBtn.disabled = isBusy;
       installBtn.textContent =
         u?.status === "downloading" || u?.status === "installing"
           ? dict.updateDownloadingBtn
-          : dict.updateInstallBtn(u?.available_version || "");
+          : u?.status === "error"
+            ? dict.updateRetryInstallBtn(u?.available_version || "")
+            : dict.updateInstallBtn(u?.available_version || "");
     }
     if (releaseBtn) {
       const showRelease =
-        (hasUpdate && !u.can_auto_install) || u?.status === "error";
+        (hasAvailableVersion && u?.can_auto_install === false) ||
+        u?.status === "error";
       releaseBtn.classList.toggle("hidden", !showRelease);
     }
 
@@ -4673,6 +5070,7 @@
         state.heatmapLastLiveAt = Date.now();
         state.heatmapScanning = false;
         state.heatmapScanProgress = null;
+        state.heatmapError = null;
         applySmartShareRange(report);
         if (wasSkeleton && state.activeView === "share" && !prefersReducedMotion()) {
           state.shareRevealStartMs = performance.now();
@@ -4683,6 +5081,7 @@
           renderShareView(false);
           if (state.view) renderStatusbar(state.view);
         }
+        if (state.view) syncChromeStatus(state.view);
       })
       .catch((err) => {
         liveResolved = true;
@@ -4690,7 +5089,7 @@
         state.heatmapScanning = false;
         state.heatmapScanProgress = null;
         state.shareRevealStartMs = null;
-        state.uiError = String(err);
+        state.heatmapError = String(err);
         if (state.activeView === "share") {
           renderShareView(false);
           if (state.view) renderStatusbar(state.view);
@@ -4783,6 +5182,9 @@
 
   function switchView(nextView) {
     const prevView = state.activeView;
+    if (prevView !== nextView) {
+      state.uiError = null;
+    }
     state.activeView = nextView;
     if (nextView === "overview" || nextView === "models" || nextView === "share") {
       state.lastContentView = nextView;
@@ -4807,6 +5209,7 @@
     syncPillNavThumb();
     if (state.view) {
       renderProviderRibbon(state.view);
+      syncChromeStatus(state.view);
       renderStatusbar(state.view);
     }
     if (nextView !== "share") {
@@ -5006,8 +5409,16 @@
     const prevProvider = state.view ? getActiveProvider(state.view) : null;
     state.pendingProviderTarget = providerId;
     state.uiError = null;
+    state.tokenError = null;
     state.tokenSource = "all";
     state.selectedBarIdx = null;
+    const targetBtn = $(`prov-${providerId}`);
+    if (targetBtn && typeof targetBtn.scrollIntoView === "function") {
+      targetBtn.scrollIntoView({
+        block: "nearest",
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
+    }
 
     // Optimistically reflect provider switch immediately (renderAll triggers scoped token rescan)
     if (state.view) {
@@ -5068,6 +5479,9 @@
   async function handleManualRefresh() {
     const activePid = getActiveProvider();
     state.uiError = null;
+    state.dismissedErrors.delete("ui");
+    state.dismissedErrors.delete("token");
+    state.dismissedErrors.delete(`provider:${activePid}`);
     scanLocalTokens(undefined, { force: true });
     if (state.activeView === "share") {
       loadHeatmapUsage(true);
@@ -5082,6 +5496,7 @@
 
   async function handleRefreshAll() {
     state.uiError = null;
+    state.dismissedErrors.clear();
     scanLocalTokens(undefined, { force: true });
     if (state.activeView === "share") {
       loadHeatmapUsage(true);
@@ -5194,6 +5609,43 @@
     const shareSaveBtn = $("btn-share-save");
     if (shareSaveBtn) {
       shareSaveBtn.addEventListener("click", () => handleSaveSharePng());
+    }
+
+    const errRetryBtn = $("btn-error-retry");
+    if (errRetryBtn) {
+      errRetryBtn.addEventListener("click", () => {
+        const entry = state.activeErrorEntry;
+        if (entry) {
+          state.dismissedErrors.delete(entry.key);
+        }
+        if (entry?.source === "heatmap") {
+          state.heatmapError = null;
+          if (state.view) syncChromeStatus(state.view);
+          loadHeatmapUsage(true);
+        } else if (entry?.source === "token") {
+          state.tokenError = null;
+          if (state.view) syncChromeStatus(state.view);
+          scanLocalTokens(undefined, { force: true });
+        } else if (entry?.source === "provider") {
+          handleManualRefresh();
+        }
+      });
+    }
+
+    const errDismissBtn = $("btn-error-dismiss");
+    if (errDismissBtn) {
+      errDismissBtn.addEventListener("click", () => {
+        const entry = state.activeErrorEntry;
+        if (entry) {
+          state.dismissedErrors.set(entry.key, entry.message);
+          if (entry.key === "ui") {
+            state.uiError = null;
+          } else if (entry.key === "heatmap") {
+            state.heatmapError = null;
+          }
+        }
+        syncChromeStatus(state.view);
+      });
     }
 
     $("btn-refresh-all").addEventListener("click", () => handleRefreshAll());
@@ -5591,6 +6043,7 @@
     await listen("navigate-view", (event) => {
       if (typeof event?.payload === "string") {
         switchView(event.payload);
+        syncSidebarThumb(false, true);
       }
     });
 
@@ -5613,8 +6066,11 @@
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
         stopShareAnimLoop();
-      } else if (state.activeView === "share") {
-        syncShareAnimLoop();
+      } else {
+        if (state.view) renderStatusbar(state.view);
+        if (state.activeView === "share") {
+          syncShareAnimLoop();
+        }
       }
     });
 
@@ -5656,7 +6112,7 @@
 
     renderAll(state.receivedLiveStateEvent && state.view ? state.view : initial);
     await waitForPaintOrTimeout(48);
-    syncSidebarThumb(true);
+    syncSidebarThumb(true, true);
     syncPillNavThumb(true);
     syncOverviewThumbs(true);
 
@@ -5716,12 +6172,19 @@
       .catch(() => {});
 
     setInterval(() => {
-      if (state.view) renderStatusbar(state.view);
+      if (!document.hidden && state.view) renderStatusbar(state.view);
     }, 30_000);
   }
 
   init().catch((err) => {
-    $("error-text").textContent = String(err);
+    const msg = String(err);
+    const errText = $("error-text");
+    errText.textContent = msg;
+    errText.title = msg;
+    const retryBtn = $("btn-error-retry");
+    if (retryBtn) retryBtn.classList.add("hidden");
+    const dismissBtn = $("btn-error-dismiss");
+    if (dismissBtn) dismissBtn.classList.add("hidden");
     $("error-banner").classList.remove("hidden");
     invoke("show_main_window").catch(() => {});
   });

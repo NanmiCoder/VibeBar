@@ -24,6 +24,13 @@ pub const MIN_JITTER_BAND_SECS: u64 = 20 * 60;
 /// Natural wake/startup jitter (seconds) when a random schedule is overdue (e.g. after laptop sleep).
 pub const WAKE_JITTER_MIN_SECS: u64 = 15;
 pub const WAKE_JITTER_MAX_SECS: u64 = 75;
+/// Fast recovery retry window (seconds) after a transient network/proxy/wake failure
+/// instead of immediately jumping to 30–150 minutes of error backoff.
+pub const TRANSIENT_RECOVERY_RETRY_MIN_SECS: u64 = 45;
+pub const TRANSIENT_RECOVERY_RETRY_MAX_SECS: u64 = 90;
+/// Short settle delay (seconds) after sleep/wake so Wi-Fi/DHCP/local proxies can recover.
+pub const SLEEP_WAKE_SETTLE_MIN_SECS: u64 = 20;
+pub const SLEEP_WAKE_SETTLE_MAX_SECS: u64 = 35;
 /// Treat a schedule as overdue wake-from-sleep when wall-clock passed deadline by more than this.
 pub const OVERDUE_WAKE_THRESHOLD_SECS: i64 = 120;
 
@@ -147,15 +154,43 @@ pub fn sample_random_delay_secs(
     (secs, window.gradient_level)
 }
 
+fn sample_bounded_secs_from_unit(min_secs: u64, max_secs: u64, u: f64) -> u64 {
+    let t = u.clamp(0.0, 0.999_999_999);
+    let span = max_secs.saturating_sub(min_secs);
+    min_secs + ((span as f64) * t).round() as u64
+}
+
 /// Sample a short natural wake/startup jitter in `[WAKE_JITTER_MIN_SECS, WAKE_JITTER_MAX_SECS]`.
 pub fn sample_wake_jitter_secs() -> u64 {
     sample_wake_jitter_from_unit(next_unit_f64())
 }
 
 pub fn sample_wake_jitter_from_unit(u: f64) -> u64 {
-    let t = u.clamp(0.0, 0.999_999_999);
-    let span = WAKE_JITTER_MAX_SECS - WAKE_JITTER_MIN_SECS;
-    WAKE_JITTER_MIN_SECS + ((span as f64) * t).round() as u64
+    sample_bounded_secs_from_unit(WAKE_JITTER_MIN_SECS, WAKE_JITTER_MAX_SECS, u)
+}
+
+/// Sample a fast jittered recovery retry delay in
+/// `[TRANSIENT_RECOVERY_RETRY_MIN_SECS, TRANSIENT_RECOVERY_RETRY_MAX_SECS]` (45..=90s).
+pub fn sample_transient_recovery_secs() -> u64 {
+    sample_transient_recovery_from_unit(next_unit_f64())
+}
+
+pub fn sample_transient_recovery_from_unit(u: f64) -> u64 {
+    sample_bounded_secs_from_unit(
+        TRANSIENT_RECOVERY_RETRY_MIN_SECS,
+        TRANSIENT_RECOVERY_RETRY_MAX_SECS,
+        u,
+    )
+}
+
+/// Sample a short sleep/wake settle delay in
+/// `[SLEEP_WAKE_SETTLE_MIN_SECS, SLEEP_WAKE_SETTLE_MAX_SECS]` (20..=35s).
+pub fn sample_sleep_wake_settle_secs() -> u64 {
+    sample_sleep_wake_settle_from_unit(next_unit_f64())
+}
+
+pub fn sample_sleep_wake_settle_from_unit(u: f64) -> u64 {
+    sample_bounded_secs_from_unit(SLEEP_WAKE_SETTLE_MIN_SECS, SLEEP_WAKE_SETTLE_MAX_SECS, u)
 }
 
 /// Return the lowest remaining 5-hour percentage across all quota pools, if available.
@@ -302,6 +337,38 @@ mod tests {
         for _ in 0..32 {
             let j = sample_wake_jitter_secs();
             assert!((WAKE_JITTER_MIN_SECS..=WAKE_JITTER_MAX_SECS).contains(&j));
+        }
+    }
+
+    #[test]
+    fn transient_recovery_and_sleep_wake_settle_stay_in_bounds() {
+        assert_eq!(
+            sample_transient_recovery_from_unit(0.0),
+            TRANSIENT_RECOVERY_RETRY_MIN_SECS
+        );
+        assert_eq!(
+            sample_transient_recovery_from_unit(0.9999),
+            TRANSIENT_RECOVERY_RETRY_MAX_SECS
+        );
+        for _ in 0..32 {
+            let s = sample_transient_recovery_secs();
+            assert!(
+                (TRANSIENT_RECOVERY_RETRY_MIN_SECS..=TRANSIENT_RECOVERY_RETRY_MAX_SECS)
+                    .contains(&s)
+            );
+        }
+
+        assert_eq!(
+            sample_sleep_wake_settle_from_unit(0.0),
+            SLEEP_WAKE_SETTLE_MIN_SECS
+        );
+        assert_eq!(
+            sample_sleep_wake_settle_from_unit(0.9999),
+            SLEEP_WAKE_SETTLE_MAX_SECS
+        );
+        for _ in 0..32 {
+            let s = sample_sleep_wake_settle_secs();
+            assert!((SLEEP_WAKE_SETTLE_MIN_SECS..=SLEEP_WAKE_SETTLE_MAX_SECS).contains(&s));
         }
     }
 

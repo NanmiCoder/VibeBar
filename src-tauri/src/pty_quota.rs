@@ -1,5 +1,5 @@
-use chrono::Utc;
-use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
+use chrono::{DateTime, Datelike, Utc};
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -8,14 +8,22 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Child as StdChild, Command as StdCommand, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const PTY_ROWS: u16 = 55;
 const PTY_COLS: u16 = 180;
 const USAGE_AUTOCOMPLETE_RETRY_MS: u64 = 1800;
+const MAX_HEADLESS_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+const PIPE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+const SIGNED_OUT_MIN_UPTIME: Duration = Duration::from_secs(3);
+const SIGNED_OUT_CONFIRM_GRACE: Duration = Duration::from_millis(2500);
 const STATUSLINE_CAPTURE_FLAG: &str = "--capture-statusline";
 static CAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -359,7 +367,7 @@ impl Drop for TempFileGuard {
 fn build_agy_command(
     agy_path: &Path,
     sandbox_dir: &Path,
-    settings_json: Option<&str>,
+    settings_path: Option<&Path>,
 ) -> CommandBuilder {
     #[cfg(windows)]
     let mut cmd = {
@@ -374,21 +382,37 @@ fn build_agy_command(
         if is_batch {
             let comspec = env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
             let mut c = CommandBuilder::new(comspec);
+            // Pass batch and settings file paths via environment variables so `cmd.exe`
+            // never splits `&`/`(`/`)` paths or mangles inline JSON quotes.
+            c.env("VIBEBAR_PTY_BIN", agy_path);
+            c.arg("/D");
             c.arg("/C");
-            c.arg(agy_path);
+            if let Some(settings_file) = settings_path {
+                c.env("VIBEBAR_AGY_SETTINGS", settings_file);
+                c.arg("call \"%VIBEBAR_PTY_BIN%\" --settings \"%VIBEBAR_AGY_SETTINGS%\"");
+            } else {
+                c.arg("call \"%VIBEBAR_PTY_BIN%\"");
+            }
             c
         } else {
-            CommandBuilder::new(agy_path)
+            let mut c = CommandBuilder::new(agy_path);
+            if let Some(settings_file) = settings_path {
+                c.arg("--settings");
+                c.arg(settings_file);
+            }
+            c
         }
     };
 
     #[cfg(not(windows))]
-    let mut cmd = CommandBuilder::new(agy_path);
-
-    if let Some(settings) = settings_json {
-        cmd.arg("--settings");
-        cmd.arg(settings);
-    }
+    let mut cmd = {
+        let mut c = CommandBuilder::new(agy_path);
+        if let Some(settings_file) = settings_path {
+            c.arg("--settings");
+            c.arg(settings_file);
+        }
+        c
+    };
 
     cmd.cwd(sandbox_dir);
     cmd.env("TERM", "xterm-256color");
@@ -642,10 +666,10 @@ fn pump_vt_until<F>(
     vt: &mut vt100::Parser,
     dsr_tail: &mut Vec<u8>,
     deadline: Instant,
-    predicate: F,
+    mut predicate: F,
 ) -> bool
 where
-    F: Fn(&str) -> bool,
+    F: FnMut(&str) -> bool,
 {
     while Instant::now() < deadline {
         let wait = deadline
@@ -667,6 +691,528 @@ where
     predicate(&vt.screen().contents())
 }
 
+/// Guard against `agy` startup race where "You are currently not signed in" briefly flashes
+/// before "Signing in..." or the interactive prompt renders.
+fn should_confirm_signed_out(
+    screen: &str,
+    started_at: Instant,
+    now: Instant,
+    first_seen: &mut Option<Instant>,
+) -> bool {
+    let looks_signed_out =
+        screen.contains("You are currently not signed in") && !screen.contains("Signing in");
+    if !looks_signed_out {
+        *first_seen = None;
+        return false;
+    }
+    let seen_at = *first_seen.get_or_insert(now);
+    now.saturating_duration_since(started_at) >= SIGNED_OUT_MIN_UPTIME
+        && now.saturating_duration_since(seen_at) >= SIGNED_OUT_CONFIRM_GRACE
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+fn parse_agy_cli_version(raw: &str) -> Option<String> {
+    static RE_VER_NUM: OnceLock<Regex> = OnceLock::new();
+    let re = RE_VER_NUM
+        .get_or_init(|| Regex::new(r"\b([0-9]+\.[0-9]+\.[0-9A-Za-z.\-]*)\b").unwrap());
+    re.captures(raw)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn format_agy_reset_time(raw: &str, now_utc: DateTime<Utc>) -> Option<String> {
+    let dt = DateTime::parse_from_rfc3339(raw.trim())
+        .ok()?
+        .with_timezone(&Utc);
+    if dt.year() <= 1970 || dt <= now_utc {
+        return None;
+    }
+    let secs = (dt - now_utc).num_seconds();
+    if secs < 60 {
+        return Some("< 1m".to_string());
+    }
+    let total_mins = (secs + 30) / 60;
+    let days = total_mins / (24 * 60);
+    let hours = (total_mins % (24 * 60)) / 60;
+    let mins = total_mins % 60;
+    if days > 0 {
+        if hours > 0 {
+            Some(format!("{days}d {hours}h"))
+        } else {
+            Some(format!("{days}d"))
+        }
+    } else if hours > 0 {
+        if mins > 0 {
+            Some(format!("{hours}h {mins}m"))
+        } else {
+            Some(format!("{hours}h"))
+        }
+    } else {
+        Some(format!("{mins}m"))
+    }
+}
+
+fn extract_json_value(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        return Some(v);
+    }
+    let start = trimmed.find('{')?;
+    let end = trimmed.rfind('}')?;
+    if end <= start {
+        return None;
+    }
+    serde_json::from_str::<Value>(&trimmed[start..=end]).ok()
+}
+
+pub(crate) fn parse_agy_usage_json(
+    raw_stdout: &str,
+    agy_binary: &str,
+    cli_version: Option<String>,
+    now_utc: DateTime<Utc>,
+) -> Result<QuotaSnapshot, String> {
+    let val = extract_json_value(raw_stdout)
+        .ok_or_else(|| "Unable to parse JSON from `agy usage --json`.".to_string())?;
+    let status = val
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if !status.eq_ignore_ascii_case("SUCCESS") {
+        let detail = val
+            .get("error")
+            .and_then(Value::as_str)
+            .or_else(|| val.get("response").and_then(Value::as_str))
+            .unwrap_or("non-success status");
+        return Err(format!("`agy usage --json` returned status {status}: {detail}"));
+    }
+
+    let data = val
+        .pointer("/command/data")
+        .filter(|v| v.is_object())
+        .ok_or_else(|| "`agy usage --json` missing `command.data`.".to_string())?;
+    let raw_groups = data
+        .get("groups")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "`agy usage --json` missing `command.data.groups`.".to_string())?;
+
+    let re = parser_regexes();
+    let mut groups = Vec::with_capacity(raw_groups.len());
+
+    for grp in raw_groups {
+        let Some(name) = grp
+            .get("name")
+            .and_then(Value::as_str)
+            .map(|s| re.ws.replace_all(s, " ").trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        let models = grp
+            .get("description")
+            .and_then(Value::as_str)
+            .and_then(|desc| {
+                desc.find("Models within this group:")
+                    .map(|idx| &desc[idx + "Models within this group:".len()..])
+            })
+            .map(|rest| {
+                rest.lines()
+                    .next()
+                    .unwrap_or("")
+                    .split(',')
+                    .map(|s| re.ws.replace_all(s, " ").trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                grp.get("models").and_then(Value::as_array).map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| re.ws.replace_all(s, " ").trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+
+        let mut weekly: Option<QuotaWindow> = None;
+        let mut five_hour: Option<QuotaWindow> = None;
+
+        if let Some(buckets) = grp.get("buckets").and_then(Value::as_array) {
+            for bucket in buckets {
+                let Some(frac) = bucket
+                    .get("remaining_fraction")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                else {
+                    continue;
+                };
+                let remaining_percent = round2((frac * 100.0).clamp(0.0, 100.0));
+                let used_percent = round2((100.0 - remaining_percent).clamp(0.0, 100.0));
+                let resets_in = bucket
+                    .get("reset_time")
+                    .and_then(Value::as_str)
+                    .and_then(|s| format_agy_reset_time(s, now_utc));
+                let status_text = match &resets_in {
+                    Some(r) => format!("Refreshes in {r}"),
+                    None => "Quota available".to_string(),
+                };
+                let win = QuotaWindow {
+                    remaining_percent,
+                    used_percent,
+                    status_text,
+                    resets_in,
+                };
+
+                let window_tag = bucket
+                    .get("window")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                let id_tag = bucket
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let name_tag = bucket
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+
+                if window_tag == "weekly"
+                    || (window_tag.is_empty()
+                        && (id_tag.contains("weekly") || name_tag.contains("weekly")))
+                {
+                    weekly = Some(win);
+                } else if matches!(window_tag.as_str(), "5h" | "5-hour" | "five_hour")
+                    || (window_tag.is_empty()
+                        && (id_tag.contains("5h")
+                            || name_tag.contains("five hour")
+                            || name_tag.contains("5-hour")))
+                {
+                    five_hour = Some(win);
+                }
+            }
+        }
+
+        if weekly.is_some() || five_hour.is_some() {
+            groups.push(QuotaGroup {
+                name,
+                models,
+                weekly,
+                five_hour,
+            });
+        }
+    }
+
+    if groups.is_empty() {
+        return Err("`agy usage --json` contained no valid quota windows.".to_string());
+    }
+
+    let account = non_empty_trimmed(
+        data.get("account")
+            .or_else(|| data.get("email"))
+            .and_then(Value::as_str),
+    );
+    let plan = non_empty_trimmed(
+        data.get("plan_tier")
+            .or_else(|| data.get("plan"))
+            .and_then(Value::as_str),
+    );
+
+    Ok(QuotaSnapshot {
+        provider: "antigravity".to_string(),
+        source: "official_agy_cli_usage".to_string(),
+        agy_binary: agy_binary.to_string(),
+        cli_version,
+        account,
+        plan,
+        fetched_at: now_utc.to_rfc3339(),
+        cached: false,
+        groups,
+    })
+}
+
+struct StdChildGuard {
+    child: StdChild,
+    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
+    pid: u32,
+}
+
+impl StdChildGuard {
+    fn new(child: StdChild) -> Self {
+        let pid = child.id();
+        Self { child, pid }
+    }
+
+    fn force_kill_process_group(&self) {
+        #[cfg(windows)]
+        if self.pid > 0 {
+            use std::os::windows::process::CommandExt;
+            let _ = StdCommand::new("taskkill")
+                .args(["/PID", &self.pid.to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+        #[cfg(unix)]
+        if self.pid > 1 {
+            unsafe {
+                libc::kill(-(self.pid as i32), libc::SIGKILL);
+            }
+        }
+    }
+
+    fn force_kill(&mut self) {
+        #[cfg(windows)]
+        self.force_kill_process_group();
+        let _ = self.child.kill();
+        #[cfg(unix)]
+        self.force_kill_process_group();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for StdChildGuard {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            self.force_kill();
+        }
+    }
+}
+
+struct PipeCapture {
+    buf: Arc<Mutex<Vec<u8>>>,
+    eof_rx: mpsc::Receiver<()>,
+}
+
+impl PipeCapture {
+    fn collect(self, timeout: Duration) -> (Vec<u8>, bool) {
+        let eof_reached = self.eof_rx.recv_timeout(timeout).is_ok();
+        let bytes = self.buf.lock().map(|g| g.clone()).unwrap_or_default();
+        (bytes, eof_reached)
+    }
+}
+
+fn spawn_pipe_reader<R: Read + Send + 'static>(mut pipe: R) -> PipeCapture {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let buf_clone = Arc::clone(&buf);
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Ok(mut guard) = buf_clone.lock() {
+                        if guard.len() < MAX_HEADLESS_OUTPUT_BYTES {
+                            let take = n.min(MAX_HEADLESS_OUTPUT_BYTES - guard.len());
+                            guard.extend_from_slice(&chunk[..take]);
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(());
+    });
+    PipeCapture { buf, eof_rx: rx }
+}
+
+fn run_agy_headless_command(
+    agy_path: &Path,
+    sandbox_dir: &Path,
+    args: &[&str],
+    timeout: Duration,
+    proxy_plan: &crate::cli_proxy::CliProxyPlan,
+) -> Result<(bool, String, String), String> {
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let is_batch = matches!(
+            agy_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref(),
+            Some("cmd" | "bat")
+        );
+        let mut c = if is_batch {
+            let comspec = env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+            let mut inner = StdCommand::new(comspec);
+            let raw_cmd = format_windows_cmd_c_raw_arg(&agy_path.to_string_lossy(), args);
+            inner.args(["/D", "/S", "/C"]).raw_arg(raw_cmd);
+            inner
+        } else {
+            let mut inner = StdCommand::new(agy_path);
+            inner.args(args);
+            inner
+        };
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = StdCommand::new(agy_path);
+        c.args(args);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            c.process_group(0);
+        }
+        c
+    };
+
+    cmd.current_dir(sandbox_dir)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let path_env = augmented_path_env(agy_path);
+    if !path_env.is_empty() {
+        cmd.env("PATH", path_env);
+    }
+    proxy_plan.apply_to_std_command(&mut cmd);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn `agy` headless command: {e}"))?;
+    let stdout_cap = child.stdout.take().map(spawn_pipe_reader);
+    let stderr_cap = child.stderr.take().map(spawn_pipe_reader);
+    let mut guard = StdChildGuard::new(child);
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match guard.child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    guard.force_kill();
+                    drop(stdout_cap);
+                    drop(stderr_cap);
+                    return Err("Timed out waiting for headless `agy` CLI.".to_string());
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                guard.force_kill();
+                drop(stdout_cap);
+                drop(stderr_cap);
+                return Err(format!("Failed waiting for headless `agy` CLI: {e}"));
+            }
+        }
+    };
+
+    let (stdout_bytes, stdout_eof) = stdout_cap
+        .map(|c| c.collect(PIPE_JOIN_TIMEOUT))
+        .unwrap_or_else(|| (Vec::new(), true));
+    let (stderr_bytes, stderr_eof) = stderr_cap
+        .map(|c| c.collect(PIPE_JOIN_TIMEOUT))
+        .unwrap_or_else(|| (Vec::new(), true));
+    if !stdout_eof || !stderr_eof {
+        guard.force_kill_process_group();
+    }
+
+    Ok((
+        status.success(),
+        String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        String::from_utf8_lossy(&stderr_bytes).into_owned(),
+    ))
+}
+
+enum HeadlessUsageOutcome {
+    Snapshot(QuotaSnapshot),
+    AuthError(String),
+    FallbackToPty,
+}
+
+fn is_headless_auth_error(combined: &str) -> bool {
+    let lower = combined.to_ascii_lowercase();
+    if lower.contains("signing in")
+        || lower.contains("unknown command")
+        || lower.contains("unknown flag")
+        || lower.contains("flag provided but not defined")
+        || lower.contains("unrecognized")
+        || lower.contains("unexpected argument")
+    {
+        return false;
+    }
+    lower.contains("not signed in")
+        || lower.contains("please sign in")
+        || lower.contains("sign in to")
+        || lower.contains("not authenticated")
+        || lower.contains("unauthenticated")
+        || lower.contains("authentication required")
+        || lower.contains("not logged in")
+}
+
+fn try_fetch_headless_usage(
+    agy_path: &Path,
+    agy_display: &str,
+    sandbox_dir: &Path,
+    timeout: Duration,
+) -> HeadlessUsageOutcome {
+    let proxy_plan = crate::cli_proxy::resolve_cli_proxy_plan();
+
+    // Run `agy --version` concurrently with `agy usage --json` so version detection adds 0ms.
+    let ver_path = agy_path.to_path_buf();
+    let ver_sandbox = sandbox_dir.to_path_buf();
+    let ver_proxy = proxy_plan.clone();
+    let ver_timeout = timeout.min(Duration::from_secs(3));
+    let version_handle = thread::spawn(move || {
+        run_agy_headless_command(
+            &ver_path,
+            &ver_sandbox,
+            &["--version"],
+            ver_timeout,
+            &ver_proxy,
+        )
+        .ok()
+        .filter(|(ok, _, _)| *ok)
+        .and_then(|(_, out, _)| parse_agy_cli_version(&out))
+    });
+
+    let usage_timeout = timeout.min(Duration::from_secs(15));
+    let Ok((_ok, stdout, stderr)) = run_agy_headless_command(
+        agy_path,
+        sandbox_dir,
+        &["usage", "--json"],
+        usage_timeout,
+        &proxy_plan,
+    ) else {
+        return HeadlessUsageOutcome::FallbackToPty;
+    };
+
+    let cli_version = version_handle.join().ok().flatten();
+    if let Ok(snap) = parse_agy_usage_json(&stdout, agy_display, cli_version, Utc::now()) {
+        return HeadlessUsageOutcome::Snapshot(snap);
+    }
+
+    let combined = format!("{stdout}\n{stderr}");
+    if is_headless_auth_error(&combined) {
+        return HeadlessUsageOutcome::AuthError(
+            "`agy` is not signed in. Open Terminal and run `agy` to complete official sign-in."
+                .to_string(),
+        );
+    }
+
+    HeadlessUsageOutcome::FallbackToPty
+}
+
 /// Format a `cmd.exe /D /S /C` raw command line for invoking a `.cmd`/`.bat` wrapper on Windows.
 ///
 /// With `/S`, `cmd.exe` always strips strictly the single outer leading and trailing `"` pair,
@@ -677,8 +1223,9 @@ pub(crate) fn format_windows_cmd_c_raw_arg(batch_path: &str, args: &[&str]) -> S
     let mut inner = String::with_capacity(batch_path.len() + 64);
     inner.push('"');
     for ch in batch_path.chars() {
-        if ch != '"' && ch != '\r' && ch != '\n' {
-            inner.push(ch);
+        match ch {
+            '"' | '\r' | '\n' => {}
+            _ => inner.push(ch),
         }
     }
     inner.push('"');
@@ -726,19 +1273,25 @@ pub(crate) fn format_windows_cmd_c_raw_arg(batch_path: &str, args: &[&str]) -> S
     format!("\"{inner}\"")
 }
 
-/// RAII child guard guarantees cleanup even on early `?` returns or panics.
+/// RAII child guard guarantees master PTY FD closes before reaping child (preventing macOS XNU
+/// `tty_close()` deadlocks) and ensures cleanup even on early `?` returns or panics.
 struct ChildGuard {
+    master: Option<Box<dyn MasterPty + Send>>,
     child: Box<dyn Child + Send + Sync>,
     pid: Option<u32>,
 }
 
 impl ChildGuard {
-    fn new(child: Box<dyn Child + Send + Sync>) -> Self {
+    fn new(master: Box<dyn MasterPty + Send>, child: Box<dyn Child + Send + Sync>) -> Self {
         let pid = child.process_id();
-        Self { child, pid }
+        Self {
+            master: Some(master),
+            child,
+            pid,
+        }
     }
 
-    fn shutdown(mut self, writer: &mut dyn Write) {
+    fn shutdown(mut self, mut writer: Box<dyn Write + Send>) {
         // Attempt graceful TUI exit first
         let _ = writer.write_all(b"\x1b");
         let _ = writer.flush();
@@ -761,6 +1314,10 @@ impl ChildGuard {
             let _ = writer.flush();
         }
 
+        // Release writer and master PTY FD before waiting/killing so XNU `tty_close()` never blocks.
+        drop(writer);
+        let _ = self.master.take();
+
         let exit_deadline = Instant::now() + Duration::from_millis(450);
         while Instant::now() < exit_deadline {
             if let Ok(Some(_)) = self.child.try_wait() {
@@ -773,16 +1330,17 @@ impl ChildGuard {
     }
 
     fn force_kill(&mut self) {
+        let _ = self.master.take();
+
         #[cfg(windows)]
         if let Some(pid) = self.pid {
             if pid > 0 {
                 use std::os::windows::process::CommandExt;
-                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                let _ = std::process::Command::new("taskkill")
+                let _ = StdCommand::new("taskkill")
                     .args(["/PID", &pid.to_string(), "/T", "/F"])
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
                     .creation_flags(CREATE_NO_WINDOW)
                     .status();
             }
@@ -790,29 +1348,38 @@ impl ChildGuard {
         let _ = self.child.kill();
         #[cfg(unix)]
         if let Some(pid) = self.pid {
-            // portable-pty runs child in its own session (`setsid`), so killing `-pid`
-            // ensures child subprocesses cannot hold the slave PTY FD open forever.
+            // portable-pty runs child in its own session (`setsid`), so killing `-pid` and `pid`
+            // guarantees immediate teardown even if the TUI traps SIGHUP/SIGTERM.
             if pid > 1 {
                 unsafe {
                     libc::kill(-(pid as i32), libc::SIGKILL);
+                    libc::kill(pid as i32, libc::SIGKILL);
                 }
             }
         }
-        let _ = self.child.wait();
+        let reap_deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < reap_deadline {
+            match self.child.try_wait() {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => thread::sleep(Duration::from_millis(15)),
+            }
+        }
     }
 }
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
+        let _ = self.master.take();
         if let Ok(None) = self.child.try_wait() {
             self.force_kill();
         }
     }
 }
 
-/// Launch the unmodified official `agy` binary inside a cross-platform PTY,
-/// invoke its interactive `/usage` view, parse the rendered VT100 screen (plus
-/// session-only official `statusLine` JSON for `plan_tier`), and exit cleanly.
+/// Fetch live quota via official `agy` CLI:
+/// 1. Fast headless channel (`agy usage --json`, supported on modern `agy` builds).
+/// 2. Automatic fallback to cross-platform PTY `/usage` (+ `statusLine` metadata) on older `agy`
+///    versions that do not support `usage --json`.
 pub fn fetch_live_quota(
     custom_agy_path: Option<&str>,
     timeout: Duration,
@@ -825,10 +1392,21 @@ pub fn fetch_live_quota(
         .join("pty-sandbox");
     let _ = fs::create_dir_all(&sandbox_dir);
 
-    match fetch_live_quota_once(&agy_path, &agy_display, &sandbox_dir, timeout, true) {
+    let overall_deadline = Instant::now() + timeout;
+    match try_fetch_headless_usage(&agy_path, &agy_display, &sandbox_dir, timeout) {
+        HeadlessUsageOutcome::Snapshot(snap) => return Ok(snap),
+        HeadlessUsageOutcome::AuthError(err) => return Err(err),
+        HeadlessUsageOutcome::FallbackToPty => {}
+    }
+
+    let pty_timeout = overall_deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_secs(6).min(timeout));
+
+    match fetch_live_quota_once(&agy_path, &agy_display, &sandbox_dir, pty_timeout, true) {
         Ok(snap) => Ok(snap),
         Err(err) if err.contains("SETTINGS_FLAG_UNSUPPORTED") => {
-            fetch_live_quota_once(&agy_path, &agy_display, &sandbox_dir, timeout, false)
+            fetch_live_quota_once(&agy_path, &agy_display, &sandbox_dir, pty_timeout, false)
         }
         Err(err) => Err(err),
     }
@@ -854,29 +1432,40 @@ fn fetch_live_quota_once(
     let seq = CAPTURE_SEQ.fetch_add(1, Ordering::Relaxed);
     let capture_path = sandbox_dir.join(format!("sl-{}-{}.json", std::process::id(), seq));
     let _capture_guard = TempFileGuard(capture_path.clone());
-    let settings_json = if with_statusline_capture {
-        build_statusline_settings_json(&capture_path)
+    let settings_file_path = sandbox_dir.join(format!("sl-cfg-{}-{}.json", std::process::id(), seq));
+    let _settings_guard = if with_statusline_capture {
+        if let Some(json) = build_statusline_settings_json(&capture_path) {
+            if fs::write(&settings_file_path, json).is_ok() {
+                Some(TempFileGuard(settings_file_path.clone()))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
     } else {
         None
     };
 
-    let cmd = build_agy_command(agy_path, sandbox_dir, settings_json.as_deref());
+    let cmd = build_agy_command(
+        agy_path,
+        sandbox_dir,
+        _settings_guard.as_ref().map(|g| g.0.as_path()),
+    );
     let child = pair
         .slave
         .spawn_command(cmd)
         .map_err(|e| format!("Failed to launch official `agy` CLI: {e}"))?;
-    let child_guard = ChildGuard::new(child);
     // Close slave side in parent so EOF propagates cleanly on exit
     drop(pair.slave);
 
-    let mut reader = pair
-        .master
-        .try_clone_reader()
-        .map_err(|e| format!("Failed to clone PTY reader: {e}"))?;
-    let mut writer = pair
-        .master
-        .take_writer()
-        .map_err(|e| format!("Failed to open PTY writer: {e}"))?;
+    let reader_res = pair.master.try_clone_reader();
+    let writer_res = pair.master.take_writer();
+    let child_guard = ChildGuard::new(pair.master, child);
+    // Unwrap after `child_guard` owns `master` and `child` so `reader`/`writer` always drop
+    // before `child_guard` on every normal, error, or panic path.
+    let mut reader = reader_res.map_err(|e| format!("Failed to clone PTY reader: {e}"))?;
+    let mut writer = writer_res.map_err(|e| format!("Failed to open PTY writer: {e}"))?;
 
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     thread::spawn(move || {
@@ -894,13 +1483,12 @@ fn fetch_live_quota_once(
         }
     });
 
-    let overall_deadline = Instant::now() + timeout;
+    let started_at = Instant::now();
+    let overall_deadline = started_at + timeout;
     let mut vt = new_vt_parser();
     let mut dsr_tail: Vec<u8> = Vec::with_capacity(4);
+    let mut signed_out_first_seen: Option<Instant> = None;
 
-    let is_signed_out_screen = |screen: &str| {
-        screen.contains("You are currently not signed in") && !screen.contains("Signing in")
-    };
     let is_prompt_ready = |screen: &str| {
         screen.contains("? for shortcuts")
             || (screen.contains("Antigravity CLI")
@@ -924,7 +1512,12 @@ fn fetch_live_quota_once(
             |screen| {
                 is_prompt_ready(screen)
                     || screen.contains("Do you trust the contents")
-                    || is_signed_out_screen(screen)
+                    || should_confirm_signed_out(
+                        screen,
+                        started_at,
+                        Instant::now(),
+                        &mut signed_out_first_seen,
+                    )
                     || is_settings_flag_error(screen)
             },
         );
@@ -947,6 +1540,7 @@ fn fetch_live_quota_once(
             let _ = writer.write_all(b"\r");
             let _ = writer.flush();
 
+            signed_out_first_seen = None;
             let trust_deadline = (Instant::now() + Duration::from_secs(10)).min(overall_deadline);
             let ready_after_trust = pump_vt_until(
                 &rx,
@@ -954,7 +1548,15 @@ fn fetch_live_quota_once(
                 &mut vt,
                 &mut dsr_tail,
                 trust_deadline,
-                |screen| is_prompt_ready(screen) || is_signed_out_screen(screen),
+                |screen| {
+                    is_prompt_ready(screen)
+                        || should_confirm_signed_out(
+                            screen,
+                            started_at,
+                            Instant::now(),
+                            &mut signed_out_first_seen,
+                        )
+                },
             );
             if !ready_after_trust {
                 return Err(
@@ -1023,8 +1625,9 @@ fn fetch_live_quota_once(
         // Also wait briefly (up to 2200ms, exiting immediately once `plan_tier` lands — typically ~350ms)
         // for official statusLine metadata.
         let ready_screen = vt.screen().contents();
+        let has_statusline = _settings_guard.is_some();
         let meta_deadline = Instant::now()
-            + Duration::from_millis(if settings_json.is_some() { 2200 } else { 180 });
+            + Duration::from_millis(if has_statusline { 2200 } else { 180 });
         let min_drain_until = Instant::now() + Duration::from_millis(180);
         pump_vt_until(
             &rx,
@@ -1036,7 +1639,7 @@ fn fetch_live_quota_once(
                 if Instant::now() < min_drain_until {
                     return false;
                 }
-                if settings_json.is_some() {
+                if has_statusline {
                     fs::read_to_string(&capture_path)
                         .ok()
                         .map(|raw| parse_statusline_stream(&raw).plan_tier.is_some())
@@ -1051,7 +1654,7 @@ fn fetch_live_quota_once(
         let mut snap = parse_usage_screen(&final_screen, Some(&banner_screen), agy_display)
             .or_else(|_| parse_usage_screen(&ready_screen, Some(&banner_screen), agy_display))?;
 
-        if settings_json.is_some() {
+        if has_statusline {
             if let Ok(raw) = fs::read_to_string(&capture_path) {
                 let meta = parse_statusline_stream(&raw);
                 if meta.plan_tier.is_some() {
@@ -1069,9 +1672,8 @@ fn fetch_live_quota_once(
         Ok(snap)
     })();
 
-    child_guard.shutdown(writer.as_mut());
-    drop(writer);
-    drop(pair.master);
+    drop(rx);
+    child_guard.shutdown(writer);
 
     result
 }
@@ -1344,6 +1946,162 @@ Antigravity CLI 1.5.21
 
         let generic_err = format_usage_timeout_error("");
         assert!(generic_err.contains("Check network or proxy settings"));
+    }
+
+    #[test]
+    fn parses_real_agy_usage_json_with_epoch_reset_fallback() {
+        let raw = r#"{
+            "conversation_id": "",
+            "status": "SUCCESS",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen",
+                            "buckets": [
+                                {
+                                    "id": "gemini-weekly",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 0.28491348,
+                                    "reset_time": "2026-12-08T06:05:21Z"
+                                },
+                                {
+                                    "id": "gemini-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 0.77281618,
+                                    "reset_time": "2026-12-04T08:06:54Z"
+                                }
+                            ]
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+                            "buckets": [
+                                {
+                                    "id": "3p-weekly",
+                                    "name": "Weekly Limit Remaining",
+                                    "window": "weekly",
+                                    "remaining_fraction": 1,
+                                    "reset_time": "1970-01-01T00:00:00Z"
+                                },
+                                {
+                                    "id": "3p-5h",
+                                    "name": "Five Hour Limit Remaining",
+                                    "window": "5h",
+                                    "remaining_fraction": 1,
+                                    "reset_time": "1970-01-01T00:00:00Z"
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        }"#;
+
+        let now = DateTime::parse_from_rfc3339("2026-12-04T07:05:21Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let snap = parse_agy_usage_json(
+            raw,
+            "/Users/test/.local/bin/agy",
+            Some("1.5.23".to_string()),
+            now,
+        )
+        .expect("should parse agy usage --json");
+
+        assert_eq!(snap.provider, "antigravity");
+        assert_eq!(snap.source, "official_agy_cli_usage");
+        assert_eq!(snap.cli_version.as_deref(), Some("1.5.23"));
+        assert_eq!(snap.groups.len(), 2);
+
+        let gem = &snap.groups[0];
+        assert_eq!(gem.name, "Gemini Models");
+        assert_eq!(
+            gem.models,
+            vec!["Gemini 4 Neon", "Gemini 4 Carbon", "Gemini 4 Hydrogen"]
+        );
+        let gem_wk = gem.weekly.as_ref().expect("weekly window");
+        assert_eq!(gem_wk.remaining_percent, 28.49);
+        assert_eq!(gem_wk.used_percent, 71.51);
+        assert_eq!(gem_wk.resets_in.as_deref(), Some("3d 23h"));
+        assert_eq!(gem_wk.status_text, "Refreshes in 3d 23h");
+
+        let gem_5h = gem.five_hour.as_ref().expect("5h window");
+        assert_eq!(gem_5h.remaining_percent, 77.28);
+        assert_eq!(gem_5h.resets_in.as_deref(), Some("1h 2m"));
+
+        let third_party = &snap.groups[1];
+        assert_eq!(third_party.name, "Claude and GPT models");
+        assert_eq!(
+            third_party.models,
+            vec!["Claude Opus 5.5", "Claude Sonnet 5.5"]
+        );
+        let tp_wk = third_party.weekly.as_ref().expect("3p weekly");
+        assert_eq!(tp_wk.remaining_percent, 100.0);
+        assert_eq!(tp_wk.resets_in, None);
+        assert_eq!(tp_wk.status_text, "Quota available");
+    }
+
+    #[test]
+    fn signed_out_confirmation_waits_past_startup_grace_and_resets_on_signing_in() {
+        let start = Instant::now();
+        let mut first_seen: Option<Instant> = None;
+
+        // First flash at +200ms must NOT confirm signed out.
+        assert!(!should_confirm_signed_out(
+            "You are currently not signed in",
+            start,
+            start + Duration::from_millis(200),
+            &mut first_seen
+        ));
+        assert!(first_seen.is_some());
+
+        // Still inside 3s startup uptime / 2.5s confirm grace at +2000ms.
+        assert!(!should_confirm_signed_out(
+            "You are currently not signed in",
+            start,
+            start + Duration::from_millis(2000),
+            &mut first_seen
+        ));
+
+        // Transitioning to "Signing in..." clears the timer.
+        assert!(!should_confirm_signed_out(
+            "You are currently not signed in\nSigning in...",
+            start,
+            start + Duration::from_millis(3200),
+            &mut first_seen
+        ));
+        assert!(first_seen.is_none());
+
+        // Persistent signed-out screen after startup confirms once 2.5s grace elapses.
+        assert!(!should_confirm_signed_out(
+            "You are currently not signed in",
+            start,
+            start + Duration::from_secs(4),
+            &mut first_seen
+        ));
+        assert!(should_confirm_signed_out(
+            "You are currently not signed in",
+            start,
+            start + Duration::from_millis(6600),
+            &mut first_seen
+        ));
+    }
+
+    #[test]
+    fn windows_cmd_c_raw_arg_preserves_literal_percent_and_quotes_metachars() {
+        let cmdline = format_windows_cmd_c_raw_arg(
+            r"C:\Users\100%Dev\R&D\agy.cmd",
+            &["--note", "50% used (test)", ""],
+        );
+        assert_eq!(
+            cmdline,
+            "\"\"C:\\Users\\100%Dev\\R&D\\agy.cmd\" --note \"50% used (test)\" \"\"\""
+        );
     }
 
     #[test]

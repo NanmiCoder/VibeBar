@@ -459,14 +459,92 @@ fn parse_grok_rpc_error_message(resp: &Value) -> Option<String> {
     }
 }
 
+fn is_transient_transport_error(lower: &str) -> bool {
+    lower.contains("transport_")
+        || lower.contains("error sending request")
+        || lower.contains("connection")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("dns")
+        || lower.contains("reset by peer")
+        || lower.contains("broken pipe")
+        || lower.contains("proxy")
+        || lower.contains("eof")
+        || lower.contains("lock")
+}
+
 fn is_auth_required_error(lower: &str) -> bool {
+    if is_transient_transport_error(lower) {
+        return false;
+    }
     lower.contains("authentication required")
         || lower.contains("not authenticated")
         || lower.contains("not logged in")
         || lower.contains("unauth")
         || lower.contains("401")
         || lower.contains("no cached token")
-        || lower.contains("login")
+        || lower.contains("invalid token")
+        || lower.contains("token expired")
+        || lower.contains("token rejected")
+        || lower.contains("run grok login")
+        || lower.contains("run `grok login`")
+}
+
+fn detect_non_period_grok_plan(
+    result: &Value,
+    config: Option<&serde_json::Map<String, Value>>,
+    auth_meta: Option<&Value>,
+    base_plan: Option<String>,
+) -> Option<String> {
+    let has_true_flag = |keys: &[&str]| {
+        keys.iter().any(|k| {
+            config
+                .and_then(|c| c.get(*k))
+                .and_then(Value::as_bool)
+                == Some(true)
+                || result.get(*k).and_then(Value::as_bool) == Some(true)
+                || auth_meta
+                    .and_then(|m| m.get(*k))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+        })
+    };
+    let has_present_field = |keys: &[&str]| {
+        keys.iter().any(|k| {
+            config
+                .and_then(|c| c.get(*k))
+                .is_some_and(|v| !v.is_null())
+                || result.get(*k).is_some_and(|v| !v.is_null())
+        })
+    };
+
+    if has_true_flag(&["is_organization_principal", "isOrganizationPrincipal"]) {
+        return Some(match base_plan {
+            Some(p) => format!("{p} · Organization"),
+            None => "Grok Organization".to_string(),
+        });
+    }
+    if has_true_flag(&["is_team_principal", "isTeamPrincipal"]) {
+        return Some(match base_plan {
+            Some(p) => format!("{p} · Team"),
+            None => "Grok Team".to_string(),
+        });
+    }
+    if has_present_field(&[
+        "prepaidBalance",
+        "prepaid_balance",
+        "onDemandCap",
+        "on_demand_cap",
+    ]) {
+        return Some(match base_plan {
+            Some(p) => format!("{p} · Prepaid"),
+            None => "Prepaid Credits".to_string(),
+        });
+    }
+    if has_true_flag(&["backend_billed", "backendBilled"]) {
+        return Some(base_plan.unwrap_or_else(|| "API Billing".to_string()));
+    }
+    None
 }
 
 fn build_grok_snapshot(
@@ -494,7 +572,10 @@ fn build_grok_snapshot(
 
     if let Some(err_msg) = parse_grok_rpc_error_message(auth_resp) {
         let lower = err_msg.to_ascii_lowercase();
-        if is_auth_required_error(&lower) || lower.contains("token") || lower.contains("credential") {
+        if is_transient_transport_error(&lower) {
+            return Err(format!("Grok CLI network/auth request failed: {err_msg}"));
+        }
+        if is_auth_required_error(&lower) {
             return Err(format!(
                 "Grok CLI is not logged in ({err_msg}). Run `grok login` to sign in."
             ));
@@ -557,6 +638,9 @@ fn build_grok_snapshot(
                 groups: Vec::new(),
             });
         }
+        if is_transient_transport_error(&lower) {
+            return Err(format!("Grok CLI network/auth request failed: {err_msg}"));
+        }
         if is_auth_required_error(&lower) {
             return Err(format!(
                 "Grok CLI is not logged in ({err_msg}). Run `grok login` to sign in."
@@ -576,16 +660,35 @@ fn build_grok_snapshot(
         .map(format_plan_tier)
         .or(auth_tier);
 
-    let config = result
-        .get("config")
-        .and_then(Value::as_object)
+    let config_opt = result.get("config").and_then(Value::as_object);
+    let period_opt = config_opt
+        .and_then(|c| c.get("currentPeriod"))
+        .and_then(Value::as_object);
+
+    if period_opt.is_none() {
+        if let Some(non_period_plan) =
+            detect_non_period_grok_plan(result, config_opt, auth_meta, plan.clone())
+        {
+            return Ok(QuotaSnapshot {
+                provider: "grok".to_string(),
+                source: "official-grok-cli".to_string(),
+                agy_binary: grok_binary.to_string(),
+                cli_version,
+                account,
+                plan: Some(non_period_plan),
+                fetched_at: now_utc.to_rfc3339(),
+                cached: false,
+                groups: Vec::new(),
+            });
+        }
+    }
+
+    let config = config_opt
         .ok_or_else(|| "Grok `_x.ai/billing` returned no quota config".to_string())?;
 
     // Strict period validation matching OpenUsage GrokCreditsConfigDecoder:
     // only treat an omitted proto-JSON `creditUsagePercent` as 0% when a valid active period exists.
-    let period = config
-        .get("currentPeriod")
-        .and_then(Value::as_object)
+    let period = period_opt
         .ok_or_else(|| "Grok billing config has no active subscription quota period".to_string())?;
     let period_type = period
         .get("type")
@@ -985,9 +1088,9 @@ fn normalize_grok_usage_block(
         .max(val_u64(block, "output_tokens"))
         .max(val_u64(block, "completionTokens"));
     let reasoning = val_u64(block, "reasoningTokens").max(val_u64(block, "reasoning_tokens"));
-    let reported_total = val_u64(block, "totalTokens").max(val_u64(block, "total_tokens"));
 
     // Grok `inputTokens` includes `cachedReadTokens` and `outputTokens` includes `reasoningTokens`.
+    // Enforce the strict 4-part sum invariant (`input + cached + output + reasoning == total`).
     let clamped_cached = cached.min(raw_input);
     let uncached_input = raw_input.saturating_sub(clamped_cached);
     let clamped_reasoning = reasoning.min(raw_output);
@@ -996,8 +1099,8 @@ fn normalize_grok_usage_block(
         .saturating_add(clamped_cached)
         .saturating_add(text_output)
         .saturating_add(clamped_reasoning);
-    let total = reported_total.max(computed_total);
-    if total == 0 {
+    let total_tokens = computed_total;
+    if total_tokens == 0 {
         return None;
     }
 
@@ -1012,7 +1115,7 @@ fn normalize_grok_usage_block(
         cached_input_tokens: clamped_cached,
         output_tokens: text_output,
         reasoning_tokens: clamped_reasoning,
-        total_tokens: total,
+        total_tokens,
         turns,
     })
 }
@@ -1511,6 +1614,155 @@ mod tests {
         assert_eq!(out[0].reasoning_tokens, 349);
         assert_eq!(out[0].output_tokens, 469 - 349);
         assert_eq!(out[0].total_tokens, 31936);
+    }
+
+    #[test]
+    fn transport_error_mentioning_token_is_not_misclassified_as_logged_out() {
+        let now = Utc::now();
+        let transport_auth_err = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "error": {
+                "code": -32000,
+                "message": "transport_error: error sending request while refreshing cached token (connection reset by peer)"
+            }
+        });
+        let err = build_grok_snapshot(
+            "/bin/grok",
+            None,
+            vec![],
+            false,
+            &transport_auth_err,
+            &Value::Null,
+            now,
+        )
+        .unwrap_err();
+        assert!(
+            err.starts_with("Grok CLI network/auth request failed:"),
+            "expected network/auth failure, got: {err}"
+        );
+        assert!(!err.contains("not logged in"), "got: {err}");
+
+        // Genuine auth failure with no cached token still asks user to run `grok login`.
+        let genuine_auth_err = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "error": {
+                "code": -32000,
+                "message": "No cached token found"
+            }
+        });
+        let err2 = build_grok_snapshot(
+            "/bin/grok",
+            None,
+            vec![],
+            false,
+            &genuine_auth_err,
+            &Value::Null,
+            now,
+        )
+        .unwrap_err();
+        assert!(err2.contains("not logged in"), "got: {err2}");
+    }
+
+    #[test]
+    fn accepts_prepaid_and_team_billing_configs_without_current_period() {
+        let now = Utc::now();
+        let auth = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "result": {
+                "_meta": {
+                    "email": "team@example.com",
+                    "auth_mode": "Oidc",
+                    "subscription_tier": "supergrok"
+                }
+            }
+        });
+
+        let prepaid = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "result": {
+                "config": {
+                    "prepaidBalance": { "amount": 2500 },
+                    "onDemandCap": 10000
+                }
+            }
+        });
+        let snap1 =
+            build_grok_snapshot("/bin/grok", None, vec![], false, &auth, &prepaid, now)
+                .expect("prepaid config without currentPeriod should succeed");
+        assert!(snap1.groups.is_empty());
+        assert_eq!(snap1.plan.as_deref(), Some("SuperGrok · Prepaid"));
+
+        let team_principal = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "result": {
+                "is_team_principal": true,
+                "config": {}
+            }
+        });
+        let snap2 = build_grok_snapshot(
+            "/bin/grok",
+            None,
+            vec![],
+            false,
+            &auth,
+            &team_principal,
+            now,
+        )
+        .expect("team principal config without currentPeriod should succeed");
+        assert!(snap2.groups.is_empty());
+        assert_eq!(snap2.plan.as_deref(), Some("SuperGrok · Team"));
+
+        let backend_billed = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "result": {
+                "backend_billed": true,
+                "config": {}
+            }
+        });
+        let snap3 = build_grok_snapshot(
+            "/bin/grok",
+            None,
+            vec![],
+            false,
+            &auth,
+            &backend_billed,
+            now,
+        )
+        .expect("backend_billed config without currentPeriod should succeed");
+        assert!(snap3.groups.is_empty());
+        assert!(snap3.plan.is_some());
+    }
+
+    #[test]
+    fn enforces_four_part_sum_invariant_in_grok_usage_block() {
+        let block = json!({
+            "inputTokens": 1000,
+            "cachedReadTokens": 400,
+            "outputTokens": 200,
+            "reasoningTokens": 50,
+            "totalTokens": 99999
+        });
+        let rec = normalize_grok_usage_block(
+            NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
+            "grok-4.6".to_string(),
+            &block,
+        )
+        .expect("should normalize block");
+        assert_eq!(rec.input_tokens, 600);
+        assert_eq!(rec.cached_input_tokens, 400);
+        assert_eq!(rec.output_tokens, 150);
+        assert_eq!(rec.reasoning_tokens, 50);
+        assert_eq!(rec.total_tokens, 1200);
+        assert_eq!(
+            rec.input_tokens + rec.cached_input_tokens + rec.output_tokens + rec.reasoning_tokens,
+            rec.total_tokens
+        );
     }
 
     #[test]

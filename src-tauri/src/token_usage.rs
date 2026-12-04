@@ -423,21 +423,27 @@ fn extract_antigravity_gen_info(buf: &[u8]) -> Option<AgyGenInfo> {
     }
 }
 
-fn has_nonempty_wal(path: &Path) -> bool {
-    let wal_nonempty = |p: &Path| {
-        let mut os = p.as_os_str().to_os_string();
-        os.push("-wal");
-        fs::metadata(PathBuf::from(os))
+fn has_active_wal_or_shm(path: &Path) -> bool {
+    let wal_or_shm_active = |p: &Path| {
+        let mut wal_os = p.as_os_str().to_os_string();
+        wal_os.push("-wal");
+        if fs::metadata(PathBuf::from(wal_os))
             .map(|m| m.len() > 0)
             .unwrap_or(false)
+        {
+            return true;
+        }
+        let mut shm_os = p.as_os_str().to_os_string();
+        shm_os.push("-shm");
+        fs::metadata(PathBuf::from(shm_os)).is_ok()
     };
-    if wal_nonempty(path) {
+    if wal_or_shm_active(path) {
         return true;
     }
     path.canonicalize()
         .ok()
         .filter(|canonical| canonical != path)
-        .is_some_and(|canonical| wal_nonempty(&canonical))
+        .is_some_and(|canonical| wal_or_shm_active(&canonical))
 }
 
 fn encode_sqlite_file_uri(abs_path: &Path) -> Option<String> {
@@ -465,44 +471,57 @@ fn encode_sqlite_file_uri(abs_path: &Path) -> Option<String> {
     Some(uri)
 }
 
+fn is_sqlite_retryable_read_err(err: &rusqlite::Error, is_immutable: bool) -> bool {
+    matches!(
+        err,
+        rusqlite::Error::SqliteFailure(e, _)
+            if matches!(
+                e.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            ) || (is_immutable && e.code == rusqlite::ErrorCode::DatabaseCorrupt)
+    )
+}
+
+fn open_antigravity_db_normal(db_path: &Path) -> Result<Connection, String> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(db_path, flags)
+        .map_err(|e| format!("Failed to open Antigravity DB {}: {e}", db_path.display()))?;
+    let _ = conn.busy_timeout(Duration::from_millis(500));
+    conn.prepare("SELECT 1 FROM sqlite_master LIMIT 1")
+        .map_err(|e| format!("Antigravity DB unreadable {}: {e}", db_path.display()))?;
+    Ok(conn)
+}
+
 /// Open an Antigravity conversation SQLite DB read-only.
-/// Falls back to `immutable=1` URI when SQLite returns `SQLITE_CANTOPEN` (14) on checkpointed
-/// WAL databases that lack a `-shm` sibling (refusing `immutable=1` if a non-empty `-wal` exists).
-fn open_antigravity_db(db_path: &Path) -> Option<Connection> {
+/// Uses `immutable=1` URI when no active `-wal` or `-shm` exists so SQLite never creates or
+/// touches `-wal`/`-shm` sibling files on read. Returns `(Connection, is_immutable)` so callers
+/// can retry via normal read-only open if a concurrent writer triggers `SQLITE_CORRUPT`.
+fn open_antigravity_db(db_path: &Path) -> Result<(Connection, bool), String> {
     if !db_path.is_file() {
-        return None;
+        return Err(format!("Antigravity DB not found: {}", db_path.display()));
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
 
-    // Fast, side-effect-free path: when no non-empty WAL exists, open with `immutable=1`
+    // Fast, side-effect-free path: when no active WAL/SHM exists, open with `immutable=1`
     // first so SQLite NEVER creates/touches/deletes `-wal` or `-shm` files on read
     // (preserving file mtime stamps for incremental indexing & avoiding disk writes).
-    if !has_nonempty_wal(db_path) {
+    if !has_active_wal_or_shm(db_path) {
         let abs = if db_path.is_absolute() {
-            db_path.to_path_buf()
+            Some(db_path.to_path_buf())
         } else {
-            std::env::current_dir().ok()?.join(db_path)
+            std::env::current_dir().ok().map(|cwd| cwd.join(db_path))
         };
-        if let Some(uri) = encode_sqlite_file_uri(&abs) {
+        if let Some(uri) = abs.as_deref().and_then(encode_sqlite_file_uri) {
             if let Ok(conn) = Connection::open_with_flags(&uri, flags | OpenFlags::SQLITE_OPEN_URI) {
                 let _ = conn.busy_timeout(Duration::ZERO);
                 if conn.prepare("SELECT 1 FROM sqlite_master LIMIT 1").is_ok() {
-                    return Some(conn);
+                    return Ok((conn, true));
                 }
             }
         }
     }
 
-    match Connection::open_with_flags(db_path, flags) {
-        Ok(conn) => {
-            let _ = conn.busy_timeout(Duration::from_millis(100));
-            match conn.prepare("SELECT 1 FROM sqlite_master LIMIT 1").err() {
-                None => Some(conn),
-                Some(_) => None,
-            }
-        }
-        Err(_) => None,
-    }
+    Ok((open_antigravity_db_normal(db_path)?, false))
 }
 
 fn parse_proto_timestamp_local_date(ts_bytes: &[u8]) -> Option<NaiveDate> {
@@ -522,16 +541,36 @@ fn read_antigravity_steps_table(
     conn: &Connection,
     session_uuid: &str,
     gen_models: &HashMap<i64, String>,
-) -> Option<Vec<AgyStepUsage>> {
-    let mut stmt = conn
+    is_immutable: bool,
+) -> Result<Option<Vec<AgyStepUsage>>, String> {
+    let mut stmt = match conn
         .prepare("SELECT metadata FROM steps WHERE step_type=15 AND status=3 ORDER BY idx")
-        .ok()?;
-    let rows = stmt.query_map([], |row| row.get::<_, Option<Vec<u8>>>(0)).ok()?;
+    {
+        Ok(stmt) => stmt,
+        Err(e) if is_sqlite_retryable_read_err(&e, is_immutable) => {
+            return Err(format!("Antigravity steps prepare retryable: {e}"));
+        }
+        Err(_) => return Ok(None),
+    };
+    let rows = match stmt.query_map([], |row| row.get::<_, Option<Vec<u8>>>(0)) {
+        Ok(rows) => rows,
+        Err(e) if is_sqlite_retryable_read_err(&e, is_immutable) => {
+            return Err(format!("Antigravity steps query retryable: {e}"));
+        }
+        Err(_) => return Ok(None),
+    };
 
     let mut out = Vec::new();
     let mut saw_any_step_usage = false;
 
-    for blob_opt in rows.flatten() {
+    for row_res in rows {
+        let blob_opt = match row_res {
+            Ok(v) => v,
+            Err(e) if is_sqlite_retryable_read_err(&e, is_immutable) => {
+                return Err(format!("Antigravity steps row retryable: {e}"));
+            }
+            Err(_) => continue,
+        };
         let Some(blob) = blob_opt else {
             continue;
         };
@@ -558,10 +597,11 @@ fn read_antigravity_steps_table(
                         continue;
                     }
                 }
-                if let Some(gen_idx) = find_varint(&gen_ref, 3) {
-                    if let Ok(idx_i64) = i64::try_from(gen_idx) {
-                        model = gen_models.get(&idx_i64).cloned();
-                    }
+                // Protobuf v3 omits scalar fields equal to default `0`, so an absent
+                // tag 3 inside `gen_ref` (tag 20) refers to generation index 0.
+                let gen_idx = find_varint(&gen_ref, 3).unwrap_or(0);
+                if let Ok(idx_i64) = i64::try_from(gen_idx) {
+                    model = gen_models.get(&idx_i64).cloned();
                 }
             }
         }
@@ -590,27 +630,42 @@ fn read_antigravity_steps_table(
     }
 
     if saw_any_step_usage {
-        Some(out)
+        Ok(Some(out))
     } else {
-        None
+        Ok(None)
     }
 }
 
 fn read_antigravity_gen_metadata(
     conn: &Connection,
-) -> (HashMap<i64, String>, HashMap<i64, AgyGenInfo>) {
+    is_immutable: bool,
+) -> Result<(HashMap<i64, String>, HashMap<i64, AgyGenInfo>), String> {
     let mut gen_models = HashMap::new();
     let mut step_map = HashMap::new();
 
-    let Ok(mut stmt) = conn.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx") else {
-        return (gen_models, step_map);
+    let mut stmt = match conn.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx") {
+        Ok(stmt) => stmt,
+        Err(e) if is_sqlite_retryable_read_err(&e, is_immutable) => {
+            return Err(format!("Antigravity gen_metadata prepare retryable: {e}"));
+        }
+        Err(_) => return Ok((gen_models, step_map)),
     };
-    let Ok(rows) = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)))
-    else {
-        return (gen_models, step_map);
+    let rows = match stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))) {
+        Ok(rows) => rows,
+        Err(e) if is_sqlite_retryable_read_err(&e, is_immutable) => {
+            return Err(format!("Antigravity gen_metadata query retryable: {e}"));
+        }
+        Err(_) => return Ok((gen_models, step_map)),
     };
 
-    for (idx, blob) in rows.flatten() {
+    for row_res in rows {
+        let (idx, blob) = match row_res {
+            Ok(pair) => pair,
+            Err(e) if is_sqlite_retryable_read_err(&e, is_immutable) => {
+                return Err(format!("Antigravity gen_metadata row retryable: {e}"));
+            }
+            Err(_) => continue,
+        };
         if let Some(info) = extract_antigravity_gen_info(&blob) {
             if let Some(ref m) = info.model {
                 gen_models.insert(idx, m.clone());
@@ -623,7 +678,7 @@ fn read_antigravity_gen_metadata(
         }
     }
 
-    (gen_models, step_map)
+    Ok((gen_models, step_map))
 }
 
 pub(crate) fn pretty_model_name(raw: &str) -> String {
@@ -798,24 +853,38 @@ pub(crate) fn collect_antigravity_candidates(
     worklist
 }
 
-pub(crate) fn scan_single_antigravity_session(
+pub(crate) fn try_scan_single_antigravity_session(
     uuid: &str,
     db_path: &Path,
     transcript_full: &Path,
     transcript_compact: &Path,
     cutoff_date: NaiveDate,
-) -> Vec<UsageEvent> {
+) -> Result<Vec<UsageEvent>, String> {
     let mut out = Vec::new();
-    let Some(conn) = open_antigravity_db(db_path) else {
-        return out;
+    if !db_path.is_file() {
+        return Ok(out);
+    }
+    let (conn, is_immutable) = open_antigravity_db(db_path)?;
+    let read_from_conn = |c: &Connection, imm: bool| -> Result<(HashMap<i64, AgyGenInfo>, Option<Vec<AgyStepUsage>>), String> {
+        let (gen_models, step_map) = read_antigravity_gen_metadata(c, imm)?;
+        let steps = read_antigravity_steps_table(c, uuid, &gen_models, imm)?;
+        Ok((step_map, steps))
     };
-    let (gen_models, step_map) = read_antigravity_gen_metadata(&conn);
+    let (step_map, steps_opt) = match read_from_conn(&conn, is_immutable) {
+        Ok(res) => res,
+        Err(_) if is_immutable => {
+            drop(conn);
+            let normal = open_antigravity_db_normal(db_path)?;
+            read_from_conn(&normal, false)?
+        }
+        Err(e) => return Err(e),
+    };
 
     let mut current_model = String::from("antigravity");
 
     // Preferred path: completed steps from SQLite `steps` table (fork-safe, per-step
     // exact counters, works even when transcripts were not exported).
-    if let Some(steps) = read_antigravity_steps_table(&conn, uuid, &gen_models) {
+    if let Some(steps) = steps_opt {
         for step in steps {
             if let Some(ref m) = step.model {
                 current_model = pretty_model_name(m);
@@ -838,10 +907,10 @@ pub(crate) fn scan_single_antigravity_session(
         } else if transcript_compact.is_file() {
             transcript_compact
         } else {
-            return out;
+            return Ok(out);
         };
         let Ok(raw) = fs::read_to_string(transcript_path) else {
-            return out;
+            return Ok(out);
         };
 
         let mut latest_by_step: BTreeMap<i64, NaiveDate> = BTreeMap::new();
@@ -902,7 +971,24 @@ pub(crate) fn scan_single_antigravity_session(
         }
     }
 
-    out
+    Ok(out)
+}
+
+pub(crate) fn scan_single_antigravity_session(
+    uuid: &str,
+    db_path: &Path,
+    transcript_full: &Path,
+    transcript_compact: &Path,
+    cutoff_date: NaiveDate,
+) -> Vec<UsageEvent> {
+    try_scan_single_antigravity_session(
+        uuid,
+        db_path,
+        transcript_full,
+        transcript_compact,
+        cutoff_date,
+    )
+    .unwrap_or_default()
 }
 
 fn scan_antigravity_sessions(
@@ -1160,20 +1246,20 @@ pub(crate) fn parse_gemini_candidate_file(
 
         let raw_input = val_u64(tok, "input");
         let cached = val_u64(tok, "cached").min(raw_input);
-        let uncached_input = raw_input.saturating_sub(cached);
+        let mut uncached_input = raw_input.saturating_sub(cached);
         let output = val_u64(tok, "output");
         let reasoning = val_u64(tok, "thoughts");
-        let computed_total = uncached_input
+        let mut total = uncached_input
             .saturating_add(cached)
             .saturating_add(output)
             .saturating_add(reasoning);
-        let total = if computed_total > 0 {
-            computed_total
-        } else {
-            val_u64(tok, "total")
-        };
         if total == 0 {
-            continue;
+            let fallback = val_u64(tok, "tool").max(val_u64(tok, "total"));
+            if fallback == 0 {
+                continue;
+            }
+            uncached_input = fallback;
+            total = fallback;
         }
 
         turns.push(GeminiParsedTurn {
@@ -2373,6 +2459,178 @@ mod tests {
         assert_eq!(m90.len(), 3);
         assert_eq!(m90[0].model, "claude-opus-4-6");
         assert_eq!(m90[0].totals.total_tokens, 10500);
+    }
+
+    #[test]
+    fn antigravity_proto3_omitted_gen_idx_zero_resolves_to_gen_metadata_zero() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "vibebar-agy-gen0-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).expect("create temp dir");
+        let db_path = tmp_dir.join("sess-gen0.db");
+
+        let conn = Connection::open(&db_path).expect("create test sqlite db");
+        conn.execute_batch(
+            "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+             CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);",
+        )
+        .expect("create schema");
+
+        // gen_metadata[0] => gemini-pro-orchestrator -> gemini-4-carbon
+        let mut inner0 = Vec::new();
+        push_bytes_field(19, b"gemini-pro-orchestrator", &mut inner0);
+        let mut root0 = Vec::new();
+        push_bytes_field(1, &inner0, &mut root0);
+        conn.execute(
+            "INSERT INTO gen_metadata (idx, data) VALUES (?1, ?2)",
+            rusqlite::params![0i64, root0],
+        )
+        .expect("insert gen_metadata 0");
+
+        // gen_metadata[1] => claude-opus-4-6
+        let mut inner1 = Vec::new();
+        push_bytes_field(19, b"claude-opus-4-6", &mut inner1);
+        let mut root1 = Vec::new();
+        push_bytes_field(1, &inner1, &mut root1);
+        conn.execute(
+            "INSERT INTO gen_metadata (idx, data) VALUES (?1, ?2)",
+            rusqlite::params![1i64, root1],
+        )
+        .expect("insert gen_metadata 1");
+
+        let now_secs = Utc::now().timestamp() as u64;
+        let make_step_meta = |input: u64, output: u64, gen_ref: &[u8]| {
+            let mut ts = Vec::new();
+            push_varint_field(1, now_secs, &mut ts);
+            let mut usage = Vec::new();
+            push_varint_field(2, input, &mut usage);
+            push_varint_field(10, output, &mut usage);
+            let mut meta = Vec::new();
+            push_bytes_field(1, &ts, &mut meta);
+            push_bytes_field(9, &usage, &mut meta);
+            push_bytes_field(20, gen_ref, &mut meta);
+            meta
+        };
+
+        // Step 0: gen_ref has tag 4 = current session_uuid, and OMITS tag 3 (proto3 default 0).
+        let mut gen_ref_0 = Vec::new();
+        push_bytes_field(4, b"sess-gen0", &mut gen_ref_0);
+        conn.execute(
+            "INSERT INTO steps (idx, step_type, status, metadata) VALUES (0, 15, 3, ?1)",
+            rusqlite::params![make_step_meta(1000, 250, &gen_ref_0)],
+        )
+        .expect("insert step 0");
+
+        // Step 1: gen_ref is completely empty (both default src and default gen_idx == 0).
+        conn.execute(
+            "INSERT INTO steps (idx, step_type, status, metadata) VALUES (1, 15, 3, ?1)",
+            rusqlite::params![make_step_meta(400, 100, &[])],
+        )
+        .expect("insert step 1");
+
+        // Step 2: explicit gen_idx == 1 -> resolves to claude-opus-4-6.
+        let mut gen_ref_1 = Vec::new();
+        push_varint_field(3, 1, &mut gen_ref_1);
+        conn.execute(
+            "INSERT INTO steps (idx, step_type, status, metadata) VALUES (2, 15, 3, ?1)",
+            rusqlite::params![make_step_meta(500, 200, &gen_ref_1)],
+        )
+        .expect("insert step 2");
+
+        // Step 3: forked step from another session -> must be skipped.
+        let mut gen_ref_fork = Vec::new();
+        push_bytes_field(4, b"other-parent-session", &mut gen_ref_fork);
+        conn.execute(
+            "INSERT INTO steps (idx, step_type, status, metadata) VALUES (3, 15, 3, ?1)",
+            rusqlite::params![make_step_meta(9999, 9999, &gen_ref_fork)],
+        )
+        .expect("insert forked step");
+        drop(conn);
+
+        let cutoff = Local::now().date_naive() - ChronoDuration::days(1);
+        let missing = tmp_dir.join("missing.jsonl");
+        let events = try_scan_single_antigravity_session(
+            "sess-gen0",
+            &db_path,
+            &missing,
+            &missing,
+            cutoff,
+        )
+        .expect("scan should succeed");
+
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].model, "gemini-4-carbon");
+        assert_eq!(events[0].totals.total_tokens, 1250);
+        assert_eq!(events[1].model, "gemini-4-carbon");
+        assert_eq!(events[1].totals.total_tokens, 500);
+        assert_eq!(events[2].model, "claude-opus-4-6");
+        assert_eq!(events[2].totals.total_tokens, 700);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn gemini_cli_enforces_four_part_sum_invariant_for_tool_and_total_only_turns() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "vibebar-gemini-sum-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).expect("create temp dir");
+        let path = tmp_dir.join("session-sum.jsonl");
+
+        let ts = Utc::now().to_rfc3339();
+        let jsonl = [
+            r#"{"sessionId":"sess-sum"}"#.to_string(),
+            format!(
+                r#"{{"id":"m1","type":"gemini","model":"gemini-2.5-pro","timestamp":"{ts}","tokens":{{"input":1000,"cached":600,"output":100,"thoughts":40,"tool":250,"total":1390}}}}"#
+            ),
+            format!(
+                r#"{{"id":"m2","type":"gemini","model":"gemini-2.5-pro","timestamp":"{ts}","tokens":{{"input":0,"cached":0,"output":0,"thoughts":0,"tool":250,"total":250}}}}"#
+            ),
+            format!(
+                r#"{{"id":"m3","type":"gemini","model":"gemini-2.5-pro","timestamp":"{ts}","tokens":{{"input":0,"cached":0,"output":0,"thoughts":0,"total":320}}}}"#
+            ),
+            format!(
+                r#"{{"id":"m4","type":"gemini","model":"gemini-2.5-pro","timestamp":"{ts}","tokens":{{"input":0,"cached":0,"output":0,"thoughts":0,"tool":0,"total":0}}}}"#
+            ),
+        ]
+        .join("\n");
+        fs::write(&path, jsonl).expect("write test jsonl");
+
+        let cutoff = Local::now().date_naive() - ChronoDuration::days(1);
+        let (sid, turns) = parse_gemini_candidate_file(&path, cutoff);
+        assert_eq!(sid, "sess-sum");
+        assert_eq!(turns.len(), 3, "zero-token turn m4 must be skipped");
+
+        for turn in &turns {
+            let t = &turn.totals;
+            assert_eq!(
+                t.input_tokens + t.cached_input_tokens + t.output_tokens + t.reasoning_tokens,
+                t.total_tokens,
+                "4-part sum invariant must hold for turn {:?}",
+                turn.msg_id
+            );
+        }
+
+        // m1: 400 uncached + 600 cached + 100 output + 40 reasoning = 1140
+        assert_eq!(turns[0].totals.input_tokens, 400);
+        assert_eq!(turns[0].totals.cached_input_tokens, 600);
+        assert_eq!(turns[0].totals.output_tokens, 100);
+        assert_eq!(turns[0].totals.reasoning_tokens, 40);
+        assert_eq!(turns[0].totals.total_tokens, 1140);
+
+        // m2: tool-only remainder attributed into input_tokens
+        assert_eq!(turns[1].totals.input_tokens, 250);
+        assert_eq!(turns[1].totals.total_tokens, 250);
+
+        // m3: total-only remainder attributed into input_tokens
+        assert_eq!(turns[2].totals.input_tokens, 320);
+        assert_eq!(turns[2].totals.total_tokens, 320);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]

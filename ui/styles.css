@@ -81,11 +81,11 @@ input[type="checkbox"]:focus-visible {
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
   box-shadow: var(--shadow-card);
-  padding: 11px 9px 9px;
+  padding: 10px 9px 9px;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   overflow: hidden;
 }
 
@@ -93,7 +93,7 @@ input[type="checkbox"]:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 1px 4px 8px;
+  padding: 1px 4px 7px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
   cursor: grab;
@@ -165,12 +165,22 @@ input[type="checkbox"]:focus-visible {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   min-height: 0;
   flex: 1;
   overflow-y: auto;
-  padding: 3px 3px 6px;
-  margin: -3px -3px -6px;
+  overflow-x: hidden;
+  padding: 2px 3px 2px;
+  margin: 0 -3px;
+}
+
+.sidebar-providers::-webkit-scrollbar {
+  width: 4px;
+}
+
+.sidebar-providers::-webkit-scrollbar-thumb {
+  background: rgba(20, 21, 24, 0.14);
+  border-radius: 99px;
 }
 
 .sidebar-active-thumb {
@@ -179,7 +189,7 @@ input[type="checkbox"]:focus-visible {
   left: 3px;
   width: calc(100% - 6px);
   height: 0;
-  border-radius: 15px;
+  border-radius: 13px;
   background:
     radial-gradient(circle at 92% 14%, rgba(255, 69, 34, 0.24), transparent 58%),
     var(--obsidian);
@@ -207,15 +217,15 @@ input[type="checkbox"]:focus-visible {
   z-index: 1;
   width: 100%;
   flex-shrink: 0;
-  padding: 9px 9px 8px;
+  padding: 6.5px 8px 6px;
   border: 1px solid transparent;
-  border-radius: 15px;
+  border-radius: 13px;
   background: var(--surface-soft);
   color: var(--ink);
   text-align: left;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
   cursor: pointer;
   transition:
     background-color 180ms ease,
@@ -312,9 +322,9 @@ input[type="checkbox"]:focus-visible {
 
 .prov-logo-well {
   position: relative;
-  width: 28px;
-  height: 28px;
-  border-radius: 9px;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
   background: #ffffff;
   border: 1px solid rgba(20, 21, 24, 0.07);
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
@@ -330,8 +340,8 @@ input[type="checkbox"]:focus-visible {
 }
 
 .prov-logo {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   display: block;
   object-fit: contain;
 }
@@ -399,6 +409,14 @@ input[type="checkbox"]:focus-visible {
   background: #22c55e;
 }
 
+.prov-dot.warn {
+  background: #f59e0b;
+}
+
+.prov-dot.error {
+  background: #ef4444;
+}
+
 .prov-dot.missing {
   background: #c5cad4;
 }
@@ -446,7 +464,7 @@ input[type="checkbox"]:focus-visible {
 /* Weekly mini progress bar inside each sidebar provider card */
 .prov-mini-track {
   position: relative;
-  height: 4px;
+  height: 3.5px;
   width: 100%;
   border-radius: 99px;
   background: rgba(20, 21, 24, 0.08);
@@ -485,7 +503,7 @@ input[type="checkbox"]:focus-visible {
 /* Sidebar bottom global actions */
 .sidebar-footer {
   margin-top: auto;
-  padding-top: 8px;
+  padding-top: 7px;
   border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -495,7 +513,7 @@ input[type="checkbox"]:focus-visible {
 
 .sidebar-action-btn {
   width: 100%;
-  height: 31px;
+  height: 30px;
   padding: 0 10px;
   border-radius: 11px;
   border: 1px solid var(--border);
@@ -705,7 +723,7 @@ input[type="checkbox"]:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 11px;
+  padding: 5px 8px 5px 11px;
   border-radius: var(--radius-md);
   background: #fff1ee;
   border: 1px solid rgba(255, 69, 34, 0.24);
@@ -713,6 +731,7 @@ input[type="checkbox"]:focus-visible {
   font-size: 11px;
   line-height: 1.3;
   flex-shrink: 0;
+  min-width: 0;
 }
 
 .error-dot {
@@ -724,9 +743,61 @@ input[type="checkbox"]:focus-visible {
 }
 
 .error-text {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+
+.error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.error-action-btn {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(180, 35, 24, 0.22);
+  background: rgba(255, 255, 255, 0.85);
+  color: #b42318;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.error-action-btn:hover {
+  background: var(--obsidian);
+  border-color: var(--obsidian);
+  color: #ffffff;
+}
+
+.error-dismiss-btn {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(180, 35, 24, 0.72);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.error-dismiss-btn:hover {
+  background: rgba(180, 35, 24, 0.12);
+  color: #b42318;
 }
 
 /* ==================== VIEW PANES ==================== */
@@ -844,7 +915,7 @@ input[type="checkbox"]:focus-visible {
 
 .tag-plan {
   letter-spacing: -0.01em;
-  max-width: 112px;
+  max-width: 148px;
   overflow: hidden;
 }
 
@@ -979,6 +1050,11 @@ input[type="checkbox"]:focus-visible {
 .kpi-badge.critical {
   background: #dc2626;
   color: #ffffff;
+}
+
+.kpi-badge.stale {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
 }
 
 .kpi-label {
@@ -1232,6 +1308,15 @@ input[type="checkbox"]:focus-visible {
   font-size: 13px;
   font-weight: 700;
   letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+.gauge-balance-amount {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
   color: var(--ink);
 }
 
@@ -3302,6 +3387,11 @@ input[type="checkbox"]:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+.status-right.is-stale {
+  color: #c2410c;
+  font-weight: 600;
+}
+
 /* ==================== LOW-QUOTA ALERT SETTINGS ==================== */
 .alert-head-left {
   display: inline-flex;
@@ -3625,6 +3715,7 @@ input[type="checkbox"]:focus-visible {
   gap: 6px;
   flex-shrink: 0;
   min-width: 0;
+  overflow: hidden;
 }
 
 .share-controls-left {
@@ -3634,6 +3725,7 @@ input[type="checkbox"]:focus-visible {
   gap: 5px;
   min-width: 0;
   flex: 1 1 auto;
+  overflow: hidden;
 }
 
 .share-actions-right {
@@ -3829,8 +3921,8 @@ input[type="checkbox"]:focus-visible {
   flex-shrink: 0;
 }
 
-/* Compress 6-provider labels to crisp icon-only pills on narrow container widths (720px-915px window) */
-@container share (max-width: 705px) {
+/* Compress 7-provider labels to crisp icon-only pills on default & narrow widths (<=790px share container) */
+@container share (max-width: 790px) {
   .share-seg-scope .share-seg-btn[data-share-scope]:not([data-share-scope="all"]) {
     width: 27px;
     padding: 0;
@@ -4131,8 +4223,8 @@ input[type="checkbox"]:focus-visible {
     gap: 6px;
   }
   .provider-nav-item {
-    padding: 7px 8px 7px;
-    gap: 5px;
+    padding: 5.5px 7px 5px;
+    gap: 4px;
   }
   .prov-logo-well {
     width: 25px;

@@ -14,7 +14,7 @@ pub const MACOS_BLUR_CONFIRM_DELAY_MS: u64 = 120;
 #[allow(dead_code)]
 pub const WINDOWS_BLUR_CONFIRM_DELAY_MS: u64 = 90;
 
-// Public AppKit `NSWindowCollectionBehavior` bit flags (macOS 10.5 - 10.11+, safe across all macOS versions).
+// Public AppKit `NSWindowCollectionBehavior` bit flags (macOS 10.5 - 13.0+, safe across modern macOS versions).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const BEHAVIOR_CAN_JOIN_ALL_SPACES: usize = 1 << 0;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -39,6 +39,12 @@ pub const BEHAVIOR_FULL_SCREEN_NONE: usize = 1 << 9;
 pub const BEHAVIOR_FULL_SCREEN_ALLOWS_TILING: usize = 1 << 11;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const BEHAVIOR_FULL_SCREEN_DISALLOWS_TILING: usize = 1 << 12;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const BEHAVIOR_PRIMARY: usize = 1 << 16;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const BEHAVIOR_AUXILIARY: usize = 1 << 17;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const BEHAVIOR_CAN_JOIN_ALL_APPLICATIONS: usize = 1 << 18;
 
 /// Compute the AppKit `NSWindowCollectionBehavior` bitmask for the main tray popover window.
 ///
@@ -50,6 +56,8 @@ pub const BEHAVIOR_FULL_SCREEN_DISALLOWS_TILING: usize = 1 << 12;
 /// - `FullScreenAuxiliary` (clears `FullScreenPrimary`, `FullScreenNone`): allows surfacing over
 ///   native fullscreen Spaces without kicking the user back to Desktop 1.
 /// - `FullScreenDisallowsTiling` (clears `FullScreenAllowsTiling`): prevents Split View tiling.
+/// - `CanJoinAllApplications` (clears `Primary`, `Auxiliary`): allows joining other apps' Stage Manager
+///   sets and fullscreen Spaces on macOS 13+.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn popover_collection_behavior(existing: usize) -> usize {
     let conflicting = BEHAVIOR_MOVE_TO_ACTIVE_SPACE
@@ -58,21 +66,25 @@ pub fn popover_collection_behavior(existing: usize) -> usize {
         | BEHAVIOR_PARTICIPATES_IN_CYCLE
         | BEHAVIOR_FULL_SCREEN_PRIMARY
         | BEHAVIOR_FULL_SCREEN_NONE
-        | BEHAVIOR_FULL_SCREEN_ALLOWS_TILING;
+        | BEHAVIOR_FULL_SCREEN_ALLOWS_TILING
+        | BEHAVIOR_PRIMARY
+        | BEHAVIOR_AUXILIARY;
 
     let desired = BEHAVIOR_CAN_JOIN_ALL_SPACES
         | BEHAVIOR_TRANSIENT
         | BEHAVIOR_IGNORES_CYCLE
         | BEHAVIOR_FULL_SCREEN_AUXILIARY
-        | BEHAVIOR_FULL_SCREEN_DISALLOWS_TILING;
+        | BEHAVIOR_FULL_SCREEN_DISALLOWS_TILING
+        | BEHAVIOR_CAN_JOIN_ALL_APPLICATIONS;
 
     (existing & !conflicting) | desired
 }
 
 /// Compute the AppKit `NSWindowCollectionBehavior` bitmask for the non-focusable floating alert toast.
 ///
-/// Uses `Stationary` (instead of `Transient`) alongside `CanJoinAllSpaces | FullScreenAuxiliary`
-/// so quota alerts appear over any active Desktop or Fullscreen Space without stealing focus.
+/// Uses `Stationary` (instead of `Transient`) alongside `CanJoinAllSpaces | FullScreenAuxiliary |
+/// CanJoinAllApplications` so quota alerts appear over any active Desktop, Stage Manager set, or
+/// Fullscreen Space without stealing focus.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn toast_collection_behavior(existing: usize) -> usize {
     let conflicting = BEHAVIOR_MOVE_TO_ACTIVE_SPACE
@@ -81,13 +93,16 @@ pub fn toast_collection_behavior(existing: usize) -> usize {
         | BEHAVIOR_PARTICIPATES_IN_CYCLE
         | BEHAVIOR_FULL_SCREEN_PRIMARY
         | BEHAVIOR_FULL_SCREEN_NONE
-        | BEHAVIOR_FULL_SCREEN_ALLOWS_TILING;
+        | BEHAVIOR_FULL_SCREEN_ALLOWS_TILING
+        | BEHAVIOR_PRIMARY
+        | BEHAVIOR_AUXILIARY;
 
     let desired = BEHAVIOR_CAN_JOIN_ALL_SPACES
         | BEHAVIOR_STATIONARY
         | BEHAVIOR_IGNORES_CYCLE
         | BEHAVIOR_FULL_SCREEN_AUXILIARY
-        | BEHAVIOR_FULL_SCREEN_DISALLOWS_TILING;
+        | BEHAVIOR_FULL_SCREEN_DISALLOWS_TILING
+        | BEHAVIOR_CAN_JOIN_ALL_APPLICATIONS;
 
     (existing & !conflicting) | desired
 }
@@ -381,7 +396,10 @@ pub fn should_reveal_toast(
 mod platform {
     use super::*;
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSEvent, NSScreen, NSWindow, NSWindowCollectionBehavior};
+    use objc2_app_kit::{
+        NSApplication, NSEvent, NSFloatingWindowLevel, NSScreen, NSWindow,
+        NSWindowCollectionBehavior,
+    };
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -464,6 +482,11 @@ mod platform {
             ns_window.setCollectionBehavior(updated);
         }
         ns_window.setHidesOnDeactivate(false);
+        // Float cleanly above fullscreen apps & Stage Manager even when unpinned
+        // (unpinned popovers still auto-hide cleanly on blur).
+        if ns_window.level() < NSFloatingWindowLevel {
+            ns_window.setLevel(NSFloatingWindowLevel);
+        }
     }
 
     fn apply_toast_behavior(ns_window: &NSWindow) {
@@ -645,7 +668,9 @@ mod tests {
             | BEHAVIOR_PARTICIPATES_IN_CYCLE
             | BEHAVIOR_FULL_SCREEN_PRIMARY
             | BEHAVIOR_FULL_SCREEN_NONE
-            | BEHAVIOR_FULL_SCREEN_ALLOWS_TILING;
+            | BEHAVIOR_FULL_SCREEN_ALLOWS_TILING
+            | BEHAVIOR_PRIMARY
+            | BEHAVIOR_AUXILIARY;
 
         let result = popover_collection_behavior(conflicting_existing);
 
@@ -654,6 +679,7 @@ mod tests {
         assert_ne!(result & BEHAVIOR_IGNORES_CYCLE, 0);
         assert_ne!(result & BEHAVIOR_FULL_SCREEN_AUXILIARY, 0);
         assert_ne!(result & BEHAVIOR_FULL_SCREEN_DISALLOWS_TILING, 0);
+        assert_ne!(result & BEHAVIOR_CAN_JOIN_ALL_APPLICATIONS, 0);
 
         // Mutually exclusive bits must all be cleared so AppKit never raises an exception.
         assert_eq!(result & BEHAVIOR_MOVE_TO_ACTIVE_SPACE, 0);
@@ -663,6 +689,8 @@ mod tests {
         assert_eq!(result & BEHAVIOR_FULL_SCREEN_PRIMARY, 0);
         assert_eq!(result & BEHAVIOR_FULL_SCREEN_NONE, 0);
         assert_eq!(result & BEHAVIOR_FULL_SCREEN_ALLOWS_TILING, 0);
+        assert_eq!(result & BEHAVIOR_PRIMARY, 0);
+        assert_eq!(result & BEHAVIOR_AUXILIARY, 0);
 
         // Idempotent when applied repeatedly.
         assert_eq!(popover_collection_behavior(result), result);
@@ -675,7 +703,9 @@ mod tests {
             | BEHAVIOR_MANAGED
             | BEHAVIOR_PARTICIPATES_IN_CYCLE
             | BEHAVIOR_FULL_SCREEN_PRIMARY
-            | BEHAVIOR_FULL_SCREEN_ALLOWS_TILING;
+            | BEHAVIOR_FULL_SCREEN_ALLOWS_TILING
+            | BEHAVIOR_PRIMARY
+            | BEHAVIOR_AUXILIARY;
 
         let result = toast_collection_behavior(existing);
 
@@ -684,6 +714,7 @@ mod tests {
         assert_ne!(result & BEHAVIOR_IGNORES_CYCLE, 0);
         assert_ne!(result & BEHAVIOR_FULL_SCREEN_AUXILIARY, 0);
         assert_ne!(result & BEHAVIOR_FULL_SCREEN_DISALLOWS_TILING, 0);
+        assert_ne!(result & BEHAVIOR_CAN_JOIN_ALL_APPLICATIONS, 0);
 
         assert_eq!(result & BEHAVIOR_MOVE_TO_ACTIVE_SPACE, 0);
         assert_eq!(result & BEHAVIOR_TRANSIENT, 0);
@@ -692,6 +723,8 @@ mod tests {
         assert_eq!(result & BEHAVIOR_FULL_SCREEN_PRIMARY, 0);
         assert_eq!(result & BEHAVIOR_FULL_SCREEN_NONE, 0);
         assert_eq!(result & BEHAVIOR_FULL_SCREEN_ALLOWS_TILING, 0);
+        assert_eq!(result & BEHAVIOR_PRIMARY, 0);
+        assert_eq!(result & BEHAVIOR_AUXILIARY, 0);
 
         assert_eq!(toast_collection_behavior(result), result);
     }
@@ -699,7 +732,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn behavior_bit_constants_match_appkit_bindings() {
-        use objc2_app_kit::NSWindowCollectionBehavior as B;
+        use objc2_app_kit::{NSFloatingWindowLevel, NSWindowCollectionBehavior as B};
         assert_eq!(BEHAVIOR_CAN_JOIN_ALL_SPACES, B::CanJoinAllSpaces.bits());
         assert_eq!(BEHAVIOR_MOVE_TO_ACTIVE_SPACE, B::MoveToActiveSpace.bits());
         assert_eq!(BEHAVIOR_MANAGED, B::Managed.bits());
@@ -724,6 +757,13 @@ mod tests {
             BEHAVIOR_FULL_SCREEN_DISALLOWS_TILING,
             B::FullScreenDisallowsTiling.bits()
         );
+        assert_eq!(BEHAVIOR_PRIMARY, B::Primary.bits());
+        assert_eq!(BEHAVIOR_AUXILIARY, B::Auxiliary.bits());
+        assert_eq!(
+            BEHAVIOR_CAN_JOIN_ALL_APPLICATIONS,
+            B::CanJoinAllApplications.bits()
+        );
+        assert_eq!(NSFloatingWindowLevel, 3);
     }
 
     #[test]

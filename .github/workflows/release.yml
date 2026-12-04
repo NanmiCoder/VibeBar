@@ -31,8 +31,39 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: src-tauri/tauri.conf.json
+          sparse-checkout: |
+            src-tauri/tauri.conf.json
+            src-tauri/Cargo.toml
           sparse-checkout-cone-mode: false
+
+      - name: Verify release version parity
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+
+          conf_ver = json.load(open("src-tauri/tauri.conf.json", encoding="utf-8"))["version"].strip()
+          cargo_text = open("src-tauri/Cargo.toml", encoding="utf-8").read()
+          m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_text)
+          if not m:
+              sys.exit("Could not parse [package] version in src-tauri/Cargo.toml")
+          cargo_ver = m.group(1).strip()
+
+          if conf_ver != cargo_ver:
+              sys.exit(f"Version mismatch: tauri.conf.json={conf_ver} vs Cargo.toml={cargo_ver}")
+
+          tag = os.environ.get("RELEASE_TAG", "").strip()
+          if tag:
+              tag_ver = tag.lstrip("vV")
+              if conf_ver != tag_ver:
+                  sys.exit(
+                      f"Release tag mismatch: tag={tag} (v{tag_ver}) vs tauri.conf.json={conf_ver}. "
+                      "Bump src-tauri/tauri.conf.json and src-tauri/Cargo.toml before tagging."
+                  )
+          print(f"Release version parity OK: v{conf_ver}")
+          PY
 
       - name: Validate signing secrets
         id: check
@@ -404,7 +435,9 @@ jobs:
           if missing:
               raise SystemExit(f"Missing signed updater artifacts for targets: {', '.join(missing)}")
 
-          # ARM64 Windows only distributes NSIS, so alias the generic arch key safely as well.
+          # Alias generic arch keys safely so installs without installer-specific targets still resolve.
+          if "windows-x86_64-nsis" in platforms:
+              platforms["windows-x86_64"] = platforms["windows-x86_64-nsis"]
           platforms["windows-aarch64"] = platforms["windows-aarch64-nsis"]
 
           manifest = {

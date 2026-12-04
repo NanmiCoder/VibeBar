@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 const STDERR_CAP_BYTES: usize = 16 * 1024;
 const STDERR_COLLECT_TIMEOUT: Duration = Duration::from_millis(150);
+const MAX_JSONL_LINE_BYTES: usize = 8 * 1024 * 1024;
 const DEFAULT_MODEL_NAME: &str = "codex";
 const MAX_SANITY_TOKENS: u64 = 10_000_000;
 #[cfg(windows)]
@@ -389,27 +390,61 @@ fn parse_cli_version(user_agent: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+fn non_quota_plan_label(account_type: Option<&str>, is_custom_no_auth: bool) -> Option<String> {
+    if let Some(t) = account_type {
+        match t.trim().to_ascii_lowercase().as_str() {
+            "apikey" | "api_key" | "api-key" => return Some("API Key".to_string()),
+            "amazonbedrock" | "amazon_bedrock" | "bedrock" => {
+                return Some("Amazon Bedrock".to_string());
+            }
+            "gcp" | "vertex" => return Some("Google Cloud".to_string()),
+            _ => {}
+        }
+    }
+    if is_custom_no_auth {
+        return Some("Custom Provider".to_string());
+    }
+    None
+}
+
 fn format_plan_type(account_type: Option<&str>, plan_type: Option<&str>) -> Option<String> {
-    if account_type.is_some_and(|t| t.eq_ignore_ascii_case("apikey")) {
-        return Some("API Key".to_string());
+    if let Some(label) = non_quota_plan_label(account_type, false) {
+        return Some(label);
     }
     let raw = plan_type.map(str::trim).filter(|s| !s.is_empty())?;
-    let formatted = match raw.to_ascii_lowercase().as_str() {
+    let lower = raw.to_ascii_lowercase();
+    let formatted = match lower.as_str() {
+        "unknown" => return None,
         "pro" => "Pro".to_string(),
+        "prolite" | "pro_lite" | "pro-lite" => "Pro Lite".to_string(),
+        "promax" | "pro_max" | "pro-max" => "Pro Max".to_string(),
         "plus" => "Plus".to_string(),
         "team" => "Team".to_string(),
-        "enterprise" => "Enterprise".to_string(),
-        "business" => "Business".to_string(),
+        "enterprise" | "enterprise_cbp_usage_based" => "Enterprise".to_string(),
+        "business" | "self_serve_business_usage_based" => "Business".to_string(),
         "edu" => "Edu".to_string(),
         "free" => "Free".to_string(),
         "go" => "Go".to_string(),
         "apikey" | "api_key" | "api-key" => "API Key".to_string(),
+        other if other.contains("enterprise") => "Enterprise".to_string(),
+        other if other.contains("business") => "Business".to_string(),
         _ => {
-            let mut chars = raw.chars();
-            match chars.next() {
-                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-                None => return None,
+            let cleaned = raw.replace(['_', '-'], " ");
+            let titled: String = cleaned
+                .split_whitespace()
+                .map(|word| {
+                    let mut chars = word.chars();
+                    match chars.next() {
+                        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                        None => String::new(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            if titled.is_empty() {
+                return None;
             }
+            titled
         }
     };
     Some(formatted)
@@ -649,7 +684,9 @@ fn parse_rpc_responses(
     let account_type = account_obj
         .and_then(|a| a.get("type"))
         .and_then(Value::as_str);
-    let is_api_key = account_type.is_some_and(|t| t.eq_ignore_ascii_case("apikey"));
+    let is_custom_no_auth = !requires_auth && account_obj.is_none();
+    let non_quota_plan = non_quota_plan_label(account_type, is_custom_no_auth);
+    let is_non_quota_account = non_quota_plan.is_some();
 
     let email = account_obj
         .and_then(|a| a.get("email"))
@@ -662,16 +699,16 @@ fn parse_rpc_responses(
         .and_then(|a| a.get("planType"))
         .and_then(Value::as_str);
 
-    // Handle `account/rateLimits/read` errors cleanly (tolerate in API Key mode).
+    // Handle `account/rateLimits/read` errors cleanly (tolerate in API Key / Bedrock / GCP / Custom Provider modes).
     if let Some(err_msg) = rpc_error_message(limits_resp) {
-        if is_api_key {
+        if is_non_quota_account {
             return Ok(QuotaSnapshot {
                 provider: "codex".to_string(),
                 source: "official-codex-app-server".to_string(),
                 agy_binary: codex_binary.to_string(),
                 cli_version,
                 account: email,
-                plan: Some("API Key".to_string()),
+                plan: non_quota_plan,
                 fetched_at: now_utc.to_rfc3339(),
                 cached: false,
                 groups: Vec::new(),
@@ -725,7 +762,8 @@ fn parse_rpc_responses(
                 .and_then(Value::as_str)
         });
 
-    let plan = format_plan_type(account_type, account_plan_raw.or(limits_plan_raw));
+    let plan = non_quota_plan
+        .or_else(|| format_plan_type(account_type, account_plan_raw.or(limits_plan_raw)));
 
     let mut groups: Vec<QuotaGroup> = Vec::with_capacity(entries.len());
     for (limit_id, entry) in &entries {
@@ -734,7 +772,7 @@ fn parse_rpc_responses(
         }
     }
 
-    if groups.is_empty() && !is_api_key {
+    if groups.is_empty() && !is_non_quota_account {
         if account_obj.is_none() {
             return Err("Not logged in to Codex CLI. Run `codex login`.".to_string());
         }
@@ -786,6 +824,35 @@ fn collect_stderr_snippet(
     Some(first_line.chars().take(240).collect())
 }
 
+fn read_rpc_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Option<String>> {
+    loop {
+        buf.clear();
+        let n = reader
+            .by_ref()
+            .take((MAX_JSONL_LINE_BYTES + 1) as u64)
+            .read_until(b'\n', buf)?;
+        if n == 0 {
+            return Ok(None);
+        }
+        if buf.len() > MAX_JSONL_LINE_BYTES {
+            while !buf.ends_with(b"\n") {
+                buf.clear();
+                match reader.by_ref().take(64 * 1024).read_until(b'\n', buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+            continue;
+        }
+        if let Ok(line) = String::from_utf8(std::mem::take(buf)) {
+            return Ok(Some(line));
+        }
+    }
+}
+
 /// Launch the unmodified official `codex` binary in JSON-RPC stdio mode (`codex app-server --stdio`),
 /// query `account/read` and `account/rateLimits/read`, and shut down cleanly without any PTY or HTTP.
 pub fn fetch_live_quota(
@@ -823,15 +890,11 @@ pub fn fetch_live_quota(
 
     let (tx, rx) = mpsc::channel::<String>();
     thread::spawn(move || {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines() {
-            match line {
-                Ok(text) => {
-                    if tx.send(text).is_err() {
-                        break;
-                    }
-                }
-                Err(_) => break,
+        let mut reader = BufReader::new(stdout);
+        let mut buf = Vec::new();
+        while let Ok(Some(text)) = read_rpc_line(&mut reader, &mut buf) {
+            if tx.send(text).is_err() {
+                break;
             }
         }
     });
@@ -956,13 +1019,15 @@ struct RawUsageTuple {
 }
 
 impl RawUsageTuple {
+    /// Only check the 5 real billable component fields — ignore `total` alone so post-compaction
+    /// `token_count` snapshots (which write `{input:0, cached:0, output:0, reasoning:0, total:N}`
+    /// to report context window size) are never counted as billable ghost tokens.
     fn is_zero(&self) -> bool {
         self.input == 0
             && self.cached == 0
             && self.cache_write == 0
             && self.output == 0
             && self.reasoning == 0
-            && self.total == 0
     }
 
     fn matches_core(&self, other: &Self) -> bool {
@@ -1044,15 +1109,12 @@ fn normalize_raw_usage(raw: &RawUsageTuple) -> Option<(u64, u64, u64, u64, u64)>
         base_uncached
     };
 
-    let computed_total = uncached_input
+    // Enforce strict 4-part sum invariant (`input + cached + output + reasoning == total`)
+    // so ghost `total_tokens` (e.g. post-compaction context estimates) can never leak through.
+    let total_tokens = uncached_input
         .saturating_add(cached_input)
         .saturating_add(output_tokens)
         .saturating_add(reasoning_tokens);
-    let total_tokens = if reported_total > 0 {
-        reported_total
-    } else {
-        computed_total
-    };
 
     if total_tokens == 0 {
         return None;
@@ -2122,6 +2184,123 @@ mod tests {
             started.elapsed() < Duration::from_millis(500),
             "collect_stderr_snippet should return promptly on timeout"
         );
+    }
+
+    #[test]
+    fn handles_bedrock_gcp_and_custom_no_auth_providers_and_new_plan_types() {
+        let now = fixed_now();
+        let err_limits = json!({
+            "id": 3,
+            "error": { "code": -32000, "message": "Rate limits unsupported for this provider" }
+        });
+        let empty_limits = json!({
+            "id": 3,
+            "result": { "rateLimits": null, "rateLimitsByLimitId": {} }
+        });
+
+        for (acct_resp, expected_plan) in [
+            (
+                json!({
+                    "id": 2,
+                    "result": { "account": { "type": "amazonBedrock" }, "requiresOpenaiAuth": false }
+                }),
+                "Amazon Bedrock",
+            ),
+            (
+                json!({
+                    "id": 2,
+                    "result": { "account": { "type": "gcp" }, "requiresOpenaiAuth": false }
+                }),
+                "Google Cloud",
+            ),
+            (
+                json!({
+                    "id": 2,
+                    "result": { "account": null, "requiresOpenaiAuth": false }
+                }),
+                "Custom Provider",
+            ),
+        ] {
+            let s1 = parse_rpc_responses(None, &acct_resp, &err_limits, "codex", now)
+                .expect("non-quota account should tolerate rateLimits error");
+            assert_eq!(s1.plan.as_deref(), Some(expected_plan));
+            assert!(s1.groups.is_empty());
+
+            let s2 = parse_rpc_responses(None, &acct_resp, &empty_limits, "codex", now)
+                .expect("non-quota account should tolerate empty limits");
+            assert_eq!(s2.plan.as_deref(), Some(expected_plan));
+            assert!(s2.groups.is_empty());
+        }
+
+        assert_eq!(format_plan_type(Some("chatgpt"), Some("unknown")), None);
+        assert_eq!(
+            format_plan_type(Some("chatgpt"), Some("prolite")).as_deref(),
+            Some("Pro Lite")
+        );
+        assert_eq!(
+            format_plan_type(Some("chatgpt"), Some("promax")).as_deref(),
+            Some("Pro Max")
+        );
+        assert_eq!(
+            format_plan_type(Some("chatgpt"), Some("self_serve_business_usage_based")).as_deref(),
+            Some("Business")
+        );
+        assert_eq!(
+            format_plan_type(Some("chatgpt"), Some("enterprise_cbp_usage_based")).as_deref(),
+            Some("Enterprise")
+        );
+        assert_eq!(
+            format_plan_type(Some("chatgpt"), Some("custom_tier_name")).as_deref(),
+            Some("Custom Tier Name")
+        );
+    }
+
+    #[test]
+    fn rejects_post_compaction_ghost_tokens_and_enforces_four_part_sum() {
+        let jsonl = [
+            r#"{"timestamp":"2026-12-01T11:00:00Z","type":"turn_context","payload":{"model":"gpt-5.4"}}"#,
+            // Real turn 1: 1000 input (200 cached), 100 output (20 reasoning) => total 1100
+            r#"{"timestamp":"2026-12-01T11:01:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":100,"reasoning_output_tokens":20,"total_tokens":1100},"last_token_usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":100,"reasoning_output_tokens":20,"total_tokens":1100}}}}"#,
+            // Compaction event followed by post-compaction ghost token_count (all 5 components 0, only total_tokens = 128000!)
+            r#"{"timestamp":"2026-12-01T11:02:00Z","type":"compacted","payload":{"message":"compacted"}}"#,
+            r#"{"timestamp":"2026-12-01T11:02:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":100,"reasoning_output_tokens":20,"total_tokens":129100},"last_token_usage":{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0,"total_tokens":128000}}}}"#,
+        ]
+        .join("\n");
+
+        let cutoff = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        let mut seen = HashSet::new();
+        let records = parse_session_reader(Cursor::new(jsonl), cutoff, &mut seen);
+        assert_eq!(
+            records.len(),
+            1,
+            "post-compaction ghost token_count must be rejected"
+        );
+        assert_eq!(records[0].total_tokens, 1100);
+
+        // Also directly verify normalize_raw_usage rejects zero-component nonzero-total tuples
+        // and enforces `input + cached + output + reasoning == total`.
+        let ghost = RawUsageTuple {
+            input: 0,
+            cached: 0,
+            cache_write: 0,
+            output: 0,
+            reasoning: 0,
+            total: 9_390_000,
+        };
+        assert!(ghost.is_zero());
+        assert!(normalize_raw_usage(&ghost).is_none());
+
+        let mismatched = RawUsageTuple {
+            input: 1000,
+            cached: 300,
+            cache_write: 0,
+            output: 200,
+            reasoning: 50,
+            total: 99_999,
+        };
+        let (inp, cached, outp, reas, tot) = normalize_raw_usage(&mismatched).unwrap();
+        assert_eq!(inp + cached + outp + reas, tot);
+        assert_eq!(tot, 1200);
     }
 
     #[test]

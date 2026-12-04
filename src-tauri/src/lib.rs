@@ -96,20 +96,35 @@ struct ProviderRuntimeState {
 struct AutoSweepTracker {
     active: bool,
     launching: bool,
+    sweep_id: u64,
     any_succeeded: bool,
     any_failed: bool,
+    any_transient_failed: bool,
     any_changed: bool,
     any_had_prev_snapshot: bool,
 }
 
+/// CodeBuddy quota probe only checks local `codebuddy --version` (no network call),
+/// so its success must never mask network outages or advance/reset error backoff for
+/// networked CLIs during an automatic sweep.
+fn is_networked_provider(provider_id: &str) -> bool {
+    provider_id != PROVIDER_CODEBUDDY
+}
+
+/// Finalizes an automatic multi-provider sweep and updates `idle_streak` / `failure_streak`.
+/// Returns `true` when zero networked providers succeeded, at least one failed with a
+/// transient network/proxy error, and this was the first consecutive failed sweep
+/// (`failure_streak == 0`) — signaling a one-shot fast recovery retry (45–90s)
+/// instead of jumping straight into 30–150m error backoff.
 fn finalize_auto_sweep(
     sweep: &mut AutoSweepTracker,
     idle_streak: &mut u8,
     failure_streak: &mut u8,
-) {
+) -> bool {
     if !sweep.active {
-        return;
+        return false;
     }
+    let mut trigger_fast_recovery = false;
     if sweep.any_succeeded {
         *failure_streak = 0;
         if sweep.any_changed || !sweep.any_had_prev_snapshot {
@@ -118,9 +133,35 @@ fn finalize_auto_sweep(
             *idle_streak = idle_streak.saturating_add(1).min(MAX_GRADIENT_LEVEL);
         }
     } else if sweep.any_failed {
+        if *failure_streak == 0 && sweep.any_transient_failed {
+            trigger_fast_recovery = true;
+        }
         *failure_streak = failure_streak.saturating_add(1).min(MAX_GRADIENT_LEVEL);
     }
     *sweep = AutoSweepTracker::default();
+    trigger_fast_recovery
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefreshOrigin {
+    Manual,
+    AutoSweep,
+    SelfHeal,
+}
+
+/// Detect laptop sleep / macOS DarkWake / Windows Modern Standby wall-clock jumps where
+/// wall-clock time jumped significantly ahead of either monotonic elapsed time or the
+/// bounded wait slice (Windows `QueryPerformanceCounter` advances across sleep).
+fn detect_sleep_wake_jump(
+    wall_before: DateTime<Utc>,
+    wall_after: DateTime<Utc>,
+    mono_elapsed: Duration,
+    wait_slice: Duration,
+) -> bool {
+    let wall_delta = (wall_after - wall_before).num_seconds();
+    let mono_delta = mono_elapsed.as_secs().min(i64::MAX as u64) as i64;
+    let slice_delta = wait_slice.as_secs().min(i64::MAX as u64) as i64;
+    wall_delta - mono_delta > 15 || wall_delta - slice_delta > 15
 }
 
 struct SharedState {
@@ -144,6 +185,11 @@ struct SharedState {
     /// Aggregates parallel multi-provider outcomes across a single automatic sweep so
     /// backoff streaks advance at most once per sweep rather than once per provider thread.
     auto_sweep: AutoSweepTracker,
+    /// Monotonic identifier for automatic sweeps so stale workers never pollute newer sweeps.
+    sweep_seq: u64,
+    /// One-shot flag requesting a 45–90s fast recovery retry after the first all-failed
+    /// transient network/proxy sweep.
+    fast_recovery_pending: bool,
     /// Planned next automatic refresh timestamp (UTC), exposed to UI.
     next_refresh_utc: Option<DateTime<Utc>>,
     /// Active random gradient level (0 = base, 1..=3 = stepped-up backoff).
@@ -279,14 +325,20 @@ fn resolve_tray_provider(settings: &AppSettings) -> &'static str {
 struct AppStateHandle {
     inner: Arc<(Mutex<SharedState>, Condvar)>,
     settings_io_lock: Arc<Mutex<()>>,
+    update_check_tx: tauri::async_runtime::Sender<()>,
 }
 
 impl AppStateHandle {
-    fn new(initial: SharedState) -> Self {
-        Self {
-            inner: Arc::new((Mutex::new(initial), Condvar::new())),
-            settings_io_lock: Arc::new(Mutex::new(())),
-        }
+    fn new(initial: SharedState) -> (Self, tauri::async_runtime::Receiver<()>) {
+        let (update_check_tx, update_check_rx) = tauri::async_runtime::channel(1);
+        (
+            Self {
+                inner: Arc::new((Mutex::new(initial), Condvar::new())),
+                settings_io_lock: Arc::new(Mutex::new(())),
+                update_check_tx,
+            },
+            update_check_rx,
+        )
     }
 
     fn effective_lang(&self) -> &'static str {
@@ -632,19 +684,19 @@ fn trim_trailing_zero(mut s: String) -> String {
 fn format_compact_tokens(tokens: u64, is_zh: bool) -> String {
     let num = tokens as f64;
     if is_zh {
-        if num >= 1e8 {
+        if num >= 99_995_000.0 {
             let yi = num / 1e8;
-            if yi >= 100.0 {
+            if yi >= 99.95 {
                 return format!("{}亿", trim_trailing_zero(format!("{yi:.1}")));
             }
-            if yi >= 10.0 {
+            if yi >= 9.995 {
                 return format!("{yi:.1}亿");
             }
             return format!("{yi:.2}亿");
         }
-        if num >= 1e4 {
+        if num >= 9_999.5 {
             let wan = num / 1e4;
-            if wan >= 100.0 {
+            if wan >= 99.95 {
                 return format!("{}万", wan.round() as u64);
             }
             return format!("{}万", trim_trailing_zero(format!("{wan:.1}")));
@@ -652,14 +704,24 @@ fn format_compact_tokens(tokens: u64, is_zh: bool) -> String {
         return tokens.to_string();
     }
 
-    if num >= 1e9 {
+    if num >= 999_995_000_000.0 {
+        format!("{:.2}T", num / 1e12)
+    } else if num >= 999_950_000.0 {
         format!("{:.2}B", num / 1e9)
-    } else if num >= 1e6 {
-        let decimals = if num >= 1e8 { 1 } else { 2 };
-        format!("{:.*}M", decimals, num / 1e6)
-    } else if num >= 1e3 {
-        let decimals = if num >= 1e5 { 0 } else { 1 };
-        format!("{:.*}K", decimals, num / 1e3)
+    } else if num >= 999_500.0 {
+        let m = num / 1e6;
+        if m >= 99.995 {
+            format!("{m:.1}M")
+        } else {
+            format!("{m:.2}M")
+        }
+    } else if num >= 999.5 {
+        let k = num / 1e3;
+        if k >= 99.95 {
+            format!("{}K", k.round() as u64)
+        } else {
+            format!("{k:.1}K")
+        }
     } else {
         tokens.to_string()
     }
@@ -1164,15 +1226,22 @@ struct RefreshingResetGuard {
     app: AppHandle,
     state: AppStateHandle,
     provider_id: &'static str,
+    sweep_id: Option<u64>,
     disarmed: bool,
 }
 
 impl RefreshingResetGuard {
-    fn new(app: AppHandle, state: AppStateHandle, provider_id: &'static str) -> Self {
+    fn new(
+        app: AppHandle,
+        state: AppStateHandle,
+        provider_id: &'static str,
+        sweep_id: Option<u64>,
+    ) -> Self {
         Self {
             app,
             state,
             provider_id,
+            sweep_id,
             disarmed: false,
         }
     }
@@ -1204,7 +1273,11 @@ impl Drop for RefreshingResetGuard {
                     provider_display_name(self.provider_id)
                 ));
             }
-            if guard.auto_sweep.active {
+            if is_networked_provider(self.provider_id)
+                && self.sweep_id.is_some()
+                && guard.auto_sweep.active
+                && Some(guard.auto_sweep.sweep_id) == self.sweep_id
+            {
                 guard.auto_sweep.any_failed = true;
             }
             if !guard.auto_sweep.launching && !guard.providers.values().any(|p| p.refreshing) {
@@ -1214,7 +1287,9 @@ impl Drop for RefreshingResetGuard {
                     failure_streak,
                     ..
                 } = &mut *guard;
-                finalize_auto_sweep(auto_sweep, idle_streak, failure_streak);
+                if finalize_auto_sweep(auto_sweep, idle_streak, failure_streak) {
+                    guard.fast_recovery_pending = true;
+                }
                 guard.next_refresh_utc = None;
                 guard.schedule_epoch = guard.schedule_epoch.wrapping_add(1);
             }
@@ -1224,11 +1299,34 @@ impl Drop for RefreshingResetGuard {
     }
 }
 
+fn fetch_provider_quota_once(
+    provider_id: &str,
+    custom_path: Option<&str>,
+    timeout: Duration,
+) -> Result<QuotaSnapshot, String> {
+    match provider_id {
+        PROVIDER_CODEX => codex_quota::fetch_live_quota(custom_path, timeout),
+        PROVIDER_CLAUDE => claude_quota::fetch_live_quota(custom_path, timeout),
+        PROVIDER_GROK => grok_quota::fetch_grok_quota(custom_path, timeout),
+        PROVIDER_KIMI => kimi_quota::fetch_kimi_quota(custom_path, timeout),
+        PROVIDER_MINIMAX => minimax_quota::fetch_minimax_quota(custom_path, timeout),
+        PROVIDER_CODEBUDDY => codebuddy_quota::fetch_codebuddy_quota(custom_path, timeout),
+        _ => pty_quota::fetch_live_quota(custom_path, timeout),
+    }
+}
+
 /// Core per-provider single-flight refresh runner with anti-spam cooldown protection.
 /// Refreshing one provider never blocks or collides with another provider.
-fn trigger_refresh_provider(app: AppHandle, state: AppStateHandle, provider: &str, force: bool) {
+fn trigger_refresh_provider(
+    app: AppHandle,
+    state: AppStateHandle,
+    provider: &str,
+    origin: RefreshOrigin,
+) {
     let provider_id = storage::normalize_provider(provider);
-    let custom_path = {
+    let is_manual = origin == RefreshOrigin::Manual;
+    let is_self_heal = origin == RefreshOrigin::SelfHeal;
+    let (custom_path, sweep_id) = {
         let mut guard = state.inner.0.lock().unwrap();
         let custom_path = match provider_id {
             PROVIDER_CODEX => guard.settings.custom_codex_path.clone(),
@@ -1239,6 +1337,11 @@ fn trigger_refresh_provider(app: AppHandle, state: AppStateHandle, provider: &st
             PROVIDER_CODEBUDDY => guard.settings.custom_codebuddy_path.clone(),
             _ => guard.settings.custom_agy_path.clone(),
         };
+        let sweep_id = if origin == RefreshOrigin::AutoSweep && guard.auto_sweep.active {
+            Some(guard.auto_sweep.sweep_id)
+        } else {
+            None
+        };
         let entry = guard
             .providers
             .entry(provider_id.to_string())
@@ -1247,56 +1350,97 @@ fn trigger_refresh_provider(app: AppHandle, state: AppStateHandle, provider: &st
         if entry.refreshing {
             return;
         }
-        let min_gap = Duration::from_secs(if force {
+        let min_gap = Duration::from_secs(if is_manual {
             MANUAL_DEBOUNCE_SECS
         } else {
             AUTO_COOLDOWN_SECS
         });
-        if let Some(last) = entry.last_live_fetch {
-            let elapsed = last.elapsed();
-            if elapsed < min_gap && entry.snapshot.is_some() {
-                if force {
-                    entry.cooldown_until = Some(last + min_gap);
+        // Allow immediate manual retry (and >=15s quiet self-heal) when the provider currently
+        // shows an error, even if a stale cached snapshot succeeded recently.
+        let skip_cooldown_for_error = entry.last_error.is_some()
+            && (is_manual
+                || entry
+                    .last_attempt_utc
+                    .map(|t| (Utc::now() - t).num_seconds() >= 15)
+                    .unwrap_or(true));
+        if !skip_cooldown_for_error {
+            if let Some(last) = entry.last_live_fetch {
+                let elapsed = last.elapsed();
+                if elapsed < min_gap && entry.snapshot.is_some() {
+                    if is_manual {
+                        entry.cooldown_until = Some(last + min_gap);
+                    }
+                    drop(guard);
+                    emit_state(&app, &state);
+                    return;
                 }
-                drop(guard);
-                emit_state(&app, &state);
-                return;
             }
         }
         entry.refreshing = true;
         entry.last_error = None;
         entry.cooldown_until = None;
         entry.last_attempt_utc = Some(Utc::now());
-        if force {
-            // Manual check signals active user engagement: reset idle gradient back to base
-            // and replan if we were stepped up in backoff.
-            let was_backed_off = guard.refresh_gradient_level > 0 || guard.idle_streak > 0;
-            guard.idle_streak = 0;
-            guard.refresh_gradient_level = 0;
-            if was_backed_off || guard.last_auto_sweep_utc.is_none() {
+        match origin {
+            RefreshOrigin::Manual => {
+                // Manual check signals active user engagement: reset idle gradient back to base
+                // and replan if we were stepped up in backoff.
+                let was_backed_off = guard.refresh_gradient_level > 0
+                    || guard.idle_streak > 0
+                    || guard.failure_streak > 0;
+                guard.idle_streak = 0;
+                guard.refresh_gradient_level = 0;
+                guard.fast_recovery_pending = false;
+                if was_backed_off || guard.last_auto_sweep_utc.is_none() {
+                    guard.next_refresh_utc = None;
+                }
+            }
+            RefreshOrigin::AutoSweep => {
                 guard.next_refresh_utc = None;
             }
-        } else {
-            guard.next_refresh_utc = None;
+            RefreshOrigin::SelfHeal => {
+                // Quiet single-provider self-heal must NOT wipe a pending 45–90s fast-recovery
+                // deadline needed by other errored providers.
+            }
         }
-        custom_path
+        (custom_path, sweep_id)
     };
 
     emit_state(&app, &state);
 
     thread::spawn(move || {
-        let mut reset_guard = RefreshingResetGuard::new(app.clone(), state.clone(), provider_id);
+        let mut reset_guard =
+            RefreshingResetGuard::new(app.clone(), state.clone(), provider_id, sweep_id);
         let timeout = Duration::from_secs(QUERY_TIMEOUT_SECS);
-        let res = match provider_id {
-            PROVIDER_CODEX => codex_quota::fetch_live_quota(custom_path.as_deref(), timeout),
-            PROVIDER_CLAUDE => claude_quota::fetch_live_quota(custom_path.as_deref(), timeout),
-            PROVIDER_GROK => grok_quota::fetch_grok_quota(custom_path.as_deref(), timeout),
-            PROVIDER_KIMI => kimi_quota::fetch_kimi_quota(custom_path.as_deref(), timeout),
-            PROVIDER_MINIMAX => minimax_quota::fetch_minimax_quota(custom_path.as_deref(), timeout),
-            PROVIDER_CODEBUDDY => {
-                codebuddy_quota::fetch_codebuddy_quota(custom_path.as_deref(), timeout)
+        let res = if is_networked_provider(provider_id) {
+            let initial_plan = cli_proxy::resolve_cli_proxy_plan();
+            let first = cli_proxy::with_proxy_plan_override(initial_plan.clone(), || {
+                fetch_provider_quota_once(provider_id, custom_path.as_deref(), timeout)
+            });
+            match first {
+                Ok(snap) => Ok(snap),
+                Err(first_err) if cli_proxy::looks_like_transient_network_error(&first_err) => {
+                    if let Some(fallback_plan) =
+                        cli_proxy::fallback_proxy_plan_after_error(&initial_plan)
+                    {
+                        let retry_timeout = timeout.min(Duration::from_secs(18));
+                        match cli_proxy::with_proxy_plan_override(fallback_plan, || {
+                            fetch_provider_quota_once(
+                                provider_id,
+                                custom_path.as_deref(),
+                                retry_timeout,
+                            )
+                        }) {
+                            Ok(snap) => Ok(snap),
+                            Err(_) => Err(first_err),
+                        }
+                    } else {
+                        Err(first_err)
+                    }
+                }
+                Err(err) => Err(err),
             }
-            _ => pty_quota::fetch_live_quota(custom_path.as_deref(), timeout),
+        } else {
+            fetch_provider_quota_once(provider_id, custom_path.as_deref(), timeout)
         };
 
         let mut snapshot_to_persist: Option<QuotaSnapshot> = None;
@@ -1310,39 +1454,49 @@ fn trigger_refresh_provider(app: AppHandle, state: AppStateHandle, provider: &st
             let enabled = guard.settings.low_quota_alert_enabled;
             let thresholds = guard.settings.alert_thresholds.clone();
             let lang = resolve_language(&guard.settings.language, detect_system_language());
-            let in_auto_sweep = !force && guard.auto_sweep.active;
+            let networked = is_networked_provider(provider_id);
+            let in_auto_sweep = sweep_id.is_some()
+                && guard.auto_sweep.active
+                && Some(guard.auto_sweep.sweep_id) == sweep_id;
 
             let payload = match res {
                 Ok(mut snapshot) => {
                     snapshot.provider = provider_id.to_string();
+                    // Headless `agy usage --json` omits account/plan metadata; preserve the
+                    // last known account/plan so UI badges stay populated across fast refreshes.
+                    if provider_id == PROVIDER_ANTIGRAVITY {
+                        if let Some(prev) = prev_snapshot.as_ref() {
+                            if snapshot.account.is_none() {
+                                snapshot.account = prev.account.clone();
+                            }
+                            if snapshot.plan.is_none() {
+                                snapshot.plan = prev.plan.clone();
+                            }
+                        }
+                    }
                     let changed = prev_snapshot
                         .as_ref()
                         .map(|prev| refresh_policy::quota_usage_changed(prev, &snapshot));
 
-                    if in_auto_sweep {
-                        guard.auto_sweep.any_succeeded = true;
-                        match changed {
-                            Some(true) => {
-                                guard.auto_sweep.any_had_prev_snapshot = true;
-                                guard.auto_sweep.any_changed = true;
+                    if networked {
+                        if in_auto_sweep {
+                            guard.auto_sweep.any_succeeded = true;
+                            match changed {
+                                Some(true) => {
+                                    guard.auto_sweep.any_had_prev_snapshot = true;
+                                    guard.auto_sweep.any_changed = true;
+                                }
+                                Some(false) => {
+                                    guard.auto_sweep.any_had_prev_snapshot = true;
+                                }
+                                None => {}
                             }
-                            Some(false) => {
-                                guard.auto_sweep.any_had_prev_snapshot = true;
-                            }
-                            None => {}
-                        }
-                    } else {
-                        guard.failure_streak = 0;
-                        if force {
-                            guard.idle_streak = 0;
-                        } else if let Some(did_change) = changed {
-                            if did_change {
-                                guard.idle_streak = 0;
-                            } else {
-                                guard.idle_streak =
-                                    guard.idle_streak.saturating_add(1).min(MAX_GRADIENT_LEVEL);
-                            }
-                        } else {
+                        } else if sweep_id.is_none() && is_manual {
+                            // Explicit manual success clears error/idle backoff.
+                            // Cancelled/superseded auto-sweep workers (`sweep_id.is_some() && !in_auto_sweep`)
+                            // and single-provider `SelfHeal` refreshes never mutate global streaks.
+                            guard.failure_streak = 0;
+                            guard.fast_recovery_pending = false;
                             guard.idle_streak = 0;
                         }
                     }
@@ -1374,18 +1528,30 @@ fn trigger_refresh_provider(app: AppHandle, state: AppStateHandle, provider: &st
                     }
                 }
                 Err(err) => {
+                    let transient_err = cli_proxy::looks_like_transient_network_error(&err);
+                    let is_agy_signed_out = provider_id == PROVIDER_ANTIGRAVITY
+                        && !transient_err
+                        && err.to_ascii_lowercase().contains("not signed in");
                     let entry = guard
                         .providers
                         .entry(provider_id.to_string())
                         .or_default();
                     entry.refreshing = false;
                     entry.cooldown_until = None;
+                    if is_agy_signed_out {
+                        // Clear account/plan on cached Antigravity snapshot so signing into
+                        // a different account later never inherits the previous user's metadata.
+                        if let Some(ref mut snap) = entry.snapshot {
+                            snap.account = None;
+                            snap.plan = None;
+                        }
+                    }
                     entry.last_error = Some(err);
-                    if in_auto_sweep {
+                    if networked && in_auto_sweep {
                         guard.auto_sweep.any_failed = true;
-                    } else {
-                        guard.failure_streak =
-                            guard.failure_streak.saturating_add(1).min(MAX_GRADIENT_LEVEL);
+                        if transient_err {
+                            guard.auto_sweep.any_transient_failed = true;
+                        }
                     }
                     None
                 }
@@ -1400,8 +1566,10 @@ fn trigger_refresh_provider(app: AppHandle, state: AppStateHandle, provider: &st
                     failure_streak,
                     ..
                 } = &mut *guard;
-                finalize_auto_sweep(auto_sweep, idle_streak, failure_streak);
-                if !force || guard.next_refresh_utc.is_none() {
+                if finalize_auto_sweep(auto_sweep, idle_streak, failure_streak) {
+                    guard.fast_recovery_pending = true;
+                }
+                if (!is_manual && !is_self_heal) || guard.next_refresh_utc.is_none() {
                     guard.next_refresh_utc = None;
                     guard.schedule_epoch = guard.schedule_epoch.wrapping_add(1);
                 }
@@ -1444,19 +1612,29 @@ fn trigger_refresh_all_detected(app: AppHandle, state: AppStateHandle, force: bo
     if !force && !detected.is_empty() {
         let mut guard = state.inner.0.lock().unwrap();
         guard.last_auto_sweep_utc = Some(Utc::now());
+        guard.sweep_seq = guard.sweep_seq.wrapping_add(1).max(1);
+        let sid = guard.sweep_seq;
         guard.auto_sweep = AutoSweepTracker {
             active: true,
             launching: true,
+            sweep_id: sid,
             ..AutoSweepTracker::default()
         };
     } else if force && !detected.is_empty() {
         let mut guard = state.inner.0.lock().unwrap();
         guard.last_auto_sweep_utc = Some(Utc::now());
+        guard.auto_sweep = AutoSweepTracker::default();
+        guard.fast_recovery_pending = false;
         guard.next_refresh_utc = None;
     }
 
+    let origin = if force {
+        RefreshOrigin::Manual
+    } else {
+        RefreshOrigin::AutoSweep
+    };
     for provider in &detected {
-        trigger_refresh_provider(app.clone(), state.clone(), provider, force);
+        trigger_refresh_provider(app.clone(), state.clone(), provider, origin);
     }
 
     if !force && !detected.is_empty() {
@@ -1470,8 +1648,23 @@ fn trigger_refresh_all_detected(app: AppHandle, state: AppStateHandle, force: bo
                     failure_streak,
                     ..
                 } = &mut *guard;
-                finalize_auto_sweep(auto_sweep, idle_streak, failure_streak);
+                if finalize_auto_sweep(auto_sweep, idle_streak, failure_streak) {
+                    guard.fast_recovery_pending = true;
+                }
                 guard.next_refresh_utc = None;
+                guard.schedule_epoch = guard.schedule_epoch.wrapping_add(1);
+                true
+            } else {
+                false
+            }
+        };
+        if notify {
+            state.inner.1.notify_all();
+        }
+    } else if force && !detected.is_empty() {
+        let notify = {
+            let mut guard = state.inner.0.lock().unwrap();
+            if !guard.providers.values().any(|p| p.refreshing) && guard.next_refresh_utc.is_none() {
                 guard.schedule_epoch = guard.schedule_epoch.wrapping_add(1);
                 true
             } else {
@@ -1484,10 +1677,51 @@ fn trigger_refresh_all_detected(app: AppHandle, state: AppStateHandle, force: bo
     }
 
     if detected.is_empty() && force {
-        trigger_refresh_provider(app, state, &settings.active_provider, true);
+        trigger_refresh_provider(app, state, &settings.active_provider, RefreshOrigin::Manual);
     }
 
     detected.len()
+}
+
+/// Quietly retry a provider that currently holds a stale transient network/proxy error
+/// when the user opens the popover or switches to that provider's tab.
+fn maybe_self_heal_errored_provider(app: &AppHandle, state: &AppStateHandle, provider: &str) {
+    let provider_id = storage::normalize_provider(provider);
+    let settings_for_detect = {
+        let guard = state.inner.0.lock().unwrap();
+        if guard.settings.refresh_mode == REFRESH_MODE_MANUAL
+            || is_provider_hidden(&guard.settings, provider_id)
+        {
+            return;
+        }
+        let Some(entry) = guard.providers.get(provider_id) else {
+            return;
+        };
+        if entry.refreshing {
+            return;
+        }
+        let Some(ref err) = entry.last_error else {
+            return;
+        };
+        if !cli_proxy::looks_like_transient_network_error(err) {
+            return;
+        }
+        if let Some(last_attempt) = entry.last_attempt_utc {
+            if (Utc::now() - last_attempt).num_seconds() < 15 {
+                return;
+            }
+        }
+        guard.settings.clone()
+    };
+
+    if detect_provider_binary(provider_id, &settings_for_detect).is_some() {
+        trigger_refresh_provider(
+            app.clone(),
+            state.clone(),
+            provider_id,
+            RefreshOrigin::SelfHeal,
+        );
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1891,6 +2125,23 @@ fn anchor_popover_to_tray(
     }
 
     let rect = explicit_rect.or_else(|| {
+        #[cfg(target_os = "macos")]
+        {
+            // On macOS, `tray.rect()` reflects the primary display's status item even when
+            // invoked from another display (e.g. menu bar on secondary monitor or alert toast).
+            // Only reuse `tray.rect()` when the cursor is on the primary monitor; otherwise
+            // anchor to the cursor's monitor via `position_popover_fallback`.
+            if let (Some(cursor_mon), Some(primary_mon)) = (
+                find_monitor_for_cursor(window),
+                window.primary_monitor().ok().flatten(),
+            ) {
+                if cursor_mon.position() != primary_mon.position()
+                    || cursor_mon.size() != primary_mon.size()
+                {
+                    return None;
+                }
+            }
+        }
         app.tray_by_id(TRAY_ID)
             .and_then(|tray| tray.rect().ok().flatten())
     });
@@ -1905,14 +2156,19 @@ fn anchor_popover_to_tray(
     }
 }
 
-fn reveal_window(window: &WebviewWindow, state: &AppStateHandle) {
-    let seq = {
+fn reveal_window(
+    window: &WebviewWindow,
+    state: &AppStateHandle,
+    forward_pending_alert: bool,
+) {
+    let pending_alert = {
         let mut guard = state.inner.0.lock().unwrap();
         guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
         guard.last_show_at = Some(Instant::now());
         guard.last_blur_hide = None;
-        guard.pending_toast_alert.take().map(|p| p.seq)
+        guard.pending_toast_alert.take()
     };
+    let seq = pending_alert.as_ref().map(|p| p.seq);
     let app = window.app_handle();
     if app.get_webview_window(TOAST_WINDOW_LABEL).is_some() {
         let _ = app.emit_to(
@@ -1924,6 +2180,11 @@ fn reveal_window(window: &WebviewWindow, state: &AppStateHandle) {
     }
     macos_window::reveal_popover_window(window);
     state.inner.0.lock().unwrap().last_show_at = Some(Instant::now());
+    if forward_pending_alert {
+        if let Some(payload) = pending_alert {
+            let _ = app.emit_to("main", "quota-alert", &payload);
+        }
+    }
 }
 
 fn toggle_popover(app: &AppHandle, state: &AppStateHandle, tray_rect: Option<tauri::Rect>) {
@@ -1971,7 +2232,16 @@ fn toggle_popover(app: &AppHandle, state: &AppStateHandle, tray_rect: Option<tau
         macos_window::PopoverToggleAction::Reveal => {
             macos_window::prepare_popover_for_active_space(&window);
             anchor_popover_to_tray(app, &window, state, tray_rect);
-            reveal_window(&window, state);
+            reveal_window(&window, state, true);
+            let active_provider = state
+                .inner
+                .0
+                .lock()
+                .unwrap()
+                .settings
+                .active_provider
+                .clone();
+            maybe_self_heal_errored_provider(app, state, &active_provider);
         }
     }
 }
@@ -2053,6 +2323,15 @@ fn start_low_freq_scheduler(app: AppHandle, state: AppStateHandle) {
             // Sample / compute the next deadline once per cycle and publish it to the UI.
             let deadline = if let Some(existing) = guard.next_refresh_utc {
                 existing
+            } else if guard.fast_recovery_pending {
+                guard.fast_recovery_pending = false;
+                let retry_secs = refresh_policy::sample_transient_recovery_secs() as i64;
+                guard.next_refresh_utc = Some(now + chrono::Duration::seconds(retry_secs));
+                guard.refresh_gradient_level = 0;
+                drop(guard);
+                emit_state(&app, &state);
+                guard = lock.lock().unwrap();
+                continue;
             } else {
                 let anchor_utc = {
                     let SharedState {
@@ -2090,12 +2369,12 @@ fn start_low_freq_scheduler(app: AppHandle, state: AppStateHandle) {
 
                 let planned = anchor_utc + chrono::Duration::seconds(target_secs as i64);
                 let effective_deadline = if planned <= now {
-                    if mode == REFRESH_MODE_RANDOM {
-                        let jitter = refresh_policy::sample_wake_jitter_secs() as i64;
-                        now + chrono::Duration::seconds(jitter)
+                    let settle = if mode == REFRESH_MODE_RANDOM {
+                        refresh_policy::sample_wake_jitter_secs() as i64
                     } else {
-                        now
-                    }
+                        refresh_policy::sample_sleep_wake_settle_secs() as i64
+                    };
+                    now + chrono::Duration::seconds(settle)
                 } else {
                     planned
                 };
@@ -2112,21 +2391,40 @@ fn start_low_freq_scheduler(app: AppHandle, state: AppStateHandle) {
             if remaining_secs > 0 {
                 // Cap wait slice at 60s so wall-clock sleep/wake drift is detected promptly.
                 let slice = Duration::from_secs((remaining_secs as u64).min(60));
+                let wall_before = Utc::now();
+                let mono_before = Instant::now();
                 let (next_guard, _) = cvar.wait_timeout(guard, slice).unwrap();
                 guard = next_guard;
                 if guard.schedule_epoch != epoch {
                     continue;
                 }
+                let wall_after = Utc::now();
+                if detect_sleep_wake_jump(wall_before, wall_after, mono_before.elapsed(), slice) {
+                    let remaining_after = (deadline - wall_after).num_seconds();
+                    if remaining_after <= refresh_policy::SLEEP_WAKE_SETTLE_MAX_SECS as i64 {
+                        let settle = refresh_policy::sample_sleep_wake_settle_secs() as i64;
+                        wake_jitter_epoch = Some(epoch);
+                        guard.next_refresh_utc =
+                            Some(wall_after + chrono::Duration::seconds(settle));
+                        drop(guard);
+                        emit_state(&app, &state);
+                        guard = lock.lock().unwrap();
+                        continue;
+                    }
+                }
                 continue;
             }
 
-            // If wall-clock jumped far past deadline (e.g. waking from sleep) in random mode,
-            // insert a one-time short jitter so Wi-Fi/network settles naturally.
-            if mode == REFRESH_MODE_RANDOM
-                && (-remaining_secs) > OVERDUE_WAKE_THRESHOLD_SECS
-                && wake_jitter_epoch != Some(epoch)
+            // If wall-clock jumped far past deadline (e.g. waking from sleep) in either
+            // random or fixed mode, insert a one-time short settle delay so Wi-Fi/DHCP/local
+            // proxies can recover before spawning CLIs.
+            if (-remaining_secs) > OVERDUE_WAKE_THRESHOLD_SECS && wake_jitter_epoch != Some(epoch)
             {
-                let jitter = refresh_policy::sample_wake_jitter_secs() as i64;
+                let jitter = if mode == REFRESH_MODE_RANDOM {
+                    refresh_policy::sample_wake_jitter_secs() as i64
+                } else {
+                    refresh_policy::sample_sleep_wake_settle_secs() as i64
+                };
                 wake_jitter_epoch = Some(epoch);
                 guard.next_refresh_utc = Some(now + chrono::Duration::seconds(jitter));
                 drop(guard);
@@ -2191,7 +2489,12 @@ fn refresh_quota(
             .clone()
     });
     wake_tray_token_watcher(state.inner());
-    trigger_refresh_provider(app, state.inner().clone(), &target, force.unwrap_or(true));
+    let origin = if force.unwrap_or(true) {
+        RefreshOrigin::Manual
+    } else {
+        RefreshOrigin::SelfHeal
+    };
+    trigger_refresh_provider(app, state.inner().clone(), &target, origin);
     state.view()
 }
 
@@ -2226,7 +2529,9 @@ fn set_active_provider(
         let mut guard = state.inner.0.lock().unwrap();
         guard.settings = updated;
     }
-    Ok(emit_state(&app, state.inner()))
+    let snap = emit_state(&app, state.inner());
+    maybe_self_heal_errored_provider(&app, state.inner(), &snap.active_provider);
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -2342,7 +2647,7 @@ fn update_settings(
     storage::save_settings(&clean)?;
 
     let pinned_val = clean.pinned;
-    let (notify_workers, lang_changed, pinned_changed) = {
+    let (notify_workers, lang_changed, pinned_changed, notify_updater) = {
         let mut guard = state.inner.0.lock().unwrap();
         let schedule_changed = guard.settings.refresh_mode != clean.refresh_mode
             || guard.settings.random_refresh_tier != clean.random_refresh_tier
@@ -2364,6 +2669,10 @@ fn update_settings(
         let alert_changed = guard.settings.low_quota_alert_enabled
             != clean.low_quota_alert_enabled
             || guard.settings.alert_thresholds != clean.alert_thresholds;
+        let notify_updater = (!guard.settings.auto_check_updates && clean.auto_check_updates)
+            || (clean.auto_check_updates
+                && (guard.settings.update_proxy_mode != clean.update_proxy_mode
+                    || guard.settings.update_custom_proxy != clean.update_custom_proxy));
 
         guard.settings = clean;
         for (provider_id, changed) in [
@@ -2378,14 +2687,16 @@ fn update_settings(
             if let Some(entry) = guard.providers.get_mut(provider_id) {
                 entry.cooldown_until = None;
                 if changed {
-                    // Allow immediate manual refresh after changing a custom binary path.
+                    // Allow immediate manual refresh and clear stale path errors after changing a custom binary path.
                     entry.last_live_fetch = None;
+                    entry.last_error = None;
                 }
             }
         }
         if schedule_changed {
             guard.idle_streak = 0;
             guard.failure_streak = 0;
+            guard.fast_recovery_pending = false;
             guard.refresh_gradient_level = 0;
             guard.next_refresh_utc = None;
             guard.schedule_epoch = guard.schedule_epoch.wrapping_add(1);
@@ -2400,11 +2711,15 @@ fn update_settings(
             schedule_changed || (tray_tokens_changed && tray_tokens_enabled),
             lang_changed,
             pinned_changed,
+            notify_updater,
         )
     };
 
     if notify_workers {
         state.inner.1.notify_all();
+    }
+    if notify_updater {
+        let _ = state.update_check_tx.try_send(());
     }
 
     if lang_changed {
@@ -2767,11 +3082,11 @@ fn open_release_page() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn get_update_status(
+async fn get_update_status(
     app: AppHandle,
     state: State<'_, AppStateHandle>,
     updater: State<'_, UpdateManager>,
-) -> UpdateStatusSnapshot {
+) -> Result<UpdateStatusSnapshot, String> {
     let skipped = state
         .inner
         .0
@@ -2780,7 +3095,8 @@ fn get_update_status(
         .settings
         .skipped_update_version
         .clone();
-    updater.snapshot(&app, skipped.as_deref())
+    let manager = updater.inner().clone();
+    Ok(manager.snapshot_async(&app, skipped.as_deref()).await)
 }
 
 #[tauri::command]
@@ -2940,7 +3256,7 @@ fn open_main_from_toast(app: AppHandle, state: State<'_, AppStateHandle>) {
     if let Some(main_win) = app.get_webview_window("main") {
         macos_window::prepare_popover_for_active_space(&main_win);
         anchor_popover_to_tray(&app, &main_win, state.inner(), None);
-        reveal_window(&main_win, state.inner());
+        reveal_window(&main_win, state.inner(), false);
         let _ = app.emit_to("main", "navigate-view", "models");
     } else {
         let seq = state.inner.0.lock().unwrap().pending_toast_alert.take().map(|p| p.seq);
@@ -2961,7 +3277,7 @@ fn show_main_window(app: AppHandle, state: State<'_, AppStateHandle>) {
         if !is_main_window_effectively_visible_here(&window) {
             macos_window::prepare_popover_for_active_space(&window);
             anchor_popover_to_tray(&app, &window, state.inner(), None);
-            reveal_window(&window, state.inner());
+            reveal_window(&window, state.inner(), true);
         }
     }
 }
@@ -3053,7 +3369,7 @@ pub fn run() {
         (today_ymd, report.today.totals.total_tokens)
     });
 
-    let shared = AppStateHandle::new(SharedState {
+    let (shared, mut update_check_rx) = AppStateHandle::new(SharedState {
         providers: initial_providers,
         settings: initial_settings,
         // Leave None so `resolve_scheduler_anchor` naturally picks the stalest cached provider.
@@ -3066,6 +3382,8 @@ pub fn run() {
         idle_streak: 0,
         failure_streak: 0,
         auto_sweep: AutoSweepTracker::default(),
+        sweep_seq: 0,
+        fast_recovery_pending: false,
         next_refresh_utc: None,
         refresh_gradient_level: 0,
         alert_tracker: AlertTracker::default(),
@@ -3213,7 +3531,10 @@ pub fn run() {
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| match event.id.as_ref() {
-                    "toggle" => toggle_popover(app, &state_for_menu, None),
+                    "toggle" => {
+                        state_for_menu.inner.0.lock().unwrap().last_blur_hide = None;
+                        toggle_popover(app, &state_for_menu, None);
+                    }
                     "refresh" => {
                         let active = state_for_menu
                             .inner
@@ -3224,7 +3545,12 @@ pub fn run() {
                             .active_provider
                             .clone();
                         wake_tray_token_watcher(&state_for_menu);
-                        trigger_refresh_provider(app.clone(), state_for_menu.clone(), &active, true);
+                        trigger_refresh_provider(
+                            app.clone(),
+                            state_for_menu.clone(),
+                            &active,
+                            RefreshOrigin::Manual,
+                        );
                     }
                     "refresh_all" => {
                         wake_tray_token_watcher(&state_for_menu);
@@ -3265,12 +3591,15 @@ pub fn run() {
             start_low_freq_scheduler(app.handle().clone(), shared.clone());
             start_tray_token_watcher(app.handle().clone(), shared.clone(), token_index_setup.clone());
 
-            // Gentle background update check: wait 20s after launch, then every 12 hours when enabled.
+            // Gentle background update check: wait 20s after launch, retry once in 5m on
+            // initial network error, then every 12 hours (or immediately when user enables
+            // auto-check or changes update proxy settings).
             let auto_update_app = app.handle().clone();
             let auto_update_state = shared.clone();
             let auto_update_mgr = update_manager_setup.clone();
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(20)).await;
+                let _ = tokio::time::timeout(Duration::from_secs(20), update_check_rx.recv()).await;
+                let mut startup_retry_done = false;
                 loop {
                     let (enabled, proxy_mode, custom_proxy, skipped) = {
                         let guard = auto_update_state.inner.0.lock().unwrap();
@@ -3281,17 +3610,24 @@ pub fn run() {
                             guard.settings.skipped_update_version.clone(),
                         )
                     };
+                    let mut wait_dur = Duration::from_secs(12 * 3600);
                     if enabled {
-                        let _ = auto_update_mgr
-                            .check_for_updates(
+                        let snap = auto_update_mgr
+                            .check_for_updates_silent(
                                 &auto_update_app,
                                 &proxy_mode,
                                 custom_proxy.as_deref(),
                                 skipped.as_deref(),
                             )
                             .await;
+                        if snap.last_error.is_some() && !startup_retry_done {
+                            startup_retry_done = true;
+                            wait_dur = Duration::from_secs(5 * 60);
+                        } else {
+                            startup_retry_done = true;
+                        }
                     }
-                    tokio::time::sleep(Duration::from_secs(12 * 3600)).await;
+                    let _ = tokio::time::timeout(wait_dur, update_check_rx.recv()).await;
                 }
             });
 
@@ -3527,12 +3863,14 @@ mod tests {
         let mut sweep = AutoSweepTracker {
             active: true,
             launching: false,
+            sweep_id: 1,
             any_succeeded: true,
             any_failed: false,
+            any_transient_failed: false,
             any_changed: false,
             any_had_prev_snapshot: true,
         };
-        finalize_auto_sweep(&mut sweep, &mut idle, &mut fail);
+        assert!(!finalize_auto_sweep(&mut sweep, &mut idle, &mut fail));
         assert_eq!(idle, 1);
         assert_eq!(fail, 0);
         assert!(!sweep.active);
@@ -3543,26 +3881,78 @@ mod tests {
         let mut mixed = AutoSweepTracker {
             active: true,
             launching: false,
+            sweep_id: 2,
             any_succeeded: true,
             any_failed: true,
+            any_transient_failed: true,
             any_changed: true,
             any_had_prev_snapshot: true,
         };
-        finalize_auto_sweep(&mut mixed, &mut idle, &mut fail);
+        assert!(!finalize_auto_sweep(&mut mixed, &mut idle, &mut fail));
         assert_eq!(idle, 0);
         assert_eq!(fail, 0);
 
-        // All 3 providers fail in one sweep: increments failure_streak by 1 (not 3).
-        let mut offline = AutoSweepTracker {
+        // First all-failed sweep with transient network errors triggers one-shot fast recovery.
+        let mut offline_first = AutoSweepTracker {
             active: true,
             launching: false,
+            sweep_id: 3,
             any_succeeded: false,
             any_failed: true,
+            any_transient_failed: true,
             any_changed: false,
             any_had_prev_snapshot: false,
         };
-        finalize_auto_sweep(&mut offline, &mut idle, &mut fail);
+        assert!(finalize_auto_sweep(&mut offline_first, &mut idle, &mut fail));
         assert_eq!(fail, 1);
+
+        // Second consecutive all-failed sweep does NOT re-trigger fast recovery (falls into backoff).
+        let mut offline_second = AutoSweepTracker {
+            active: true,
+            launching: false,
+            sweep_id: 4,
+            any_succeeded: false,
+            any_failed: true,
+            any_transient_failed: true,
+            any_changed: false,
+            any_had_prev_snapshot: false,
+        };
+        assert!(!finalize_auto_sweep(&mut offline_second, &mut idle, &mut fail));
+        assert_eq!(fail, 2);
+    }
+
+    #[test]
+    fn sleep_wake_jump_and_networked_provider_helpers() {
+        assert!(!is_networked_provider(PROVIDER_CODEBUDDY));
+        assert!(is_networked_provider(PROVIDER_ANTIGRAVITY));
+        assert!(is_networked_provider(PROVIDER_MINIMAX));
+        assert!(is_networked_provider(PROVIDER_GROK));
+
+        let t0 = DateTime::parse_from_rfc3339("2026-12-03T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let t_normal = t0 + chrono::Duration::seconds(60);
+        assert!(!detect_sleep_wake_jump(
+            t0,
+            t_normal,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        ));
+        // 45-minute laptop sleep where monotonic timer paused (macOS/Linux)
+        let t_slept = t0 + chrono::Duration::seconds(2700);
+        assert!(detect_sleep_wake_jump(
+            t0,
+            t_slept,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        ));
+        // Windows sleep/Modern Standby where QPC/monotonic timer also advanced during sleep
+        assert!(detect_sleep_wake_jump(
+            t0,
+            t_slept,
+            Duration::from_secs(2700),
+            Duration::from_secs(60),
+        ));
     }
 
     #[test]
@@ -3614,7 +4004,9 @@ mod tests {
         assert_eq!(format_compact_tokens(12_340, true), "1.2万");
         assert_eq!(format_compact_tokens(120_000, true), "12万");
         assert_eq!(format_compact_tokens(1_234_567, true), "123万");
+        assert_eq!(format_compact_tokens(99_995_000, true), "1.00亿");
         assert_eq!(format_compact_tokens(125_000_000, true), "1.25亿");
+        assert_eq!(format_compact_tokens(999_500_000, true), "10.0亿");
         assert_eq!(format_compact_tokens(1_500_000_000, true), "15.0亿");
         assert_eq!(format_compact_tokens(10_000_000_000, true), "100亿");
 
@@ -3623,9 +4015,12 @@ mod tests {
         assert_eq!(format_compact_tokens(850, false), "850");
         assert_eq!(format_compact_tokens(12_340, false), "12.3K");
         assert_eq!(format_compact_tokens(100_000, false), "100K");
+        assert_eq!(format_compact_tokens(999_500, false), "1.00M");
         assert_eq!(format_compact_tokens(1_234_567, false), "1.23M");
         assert_eq!(format_compact_tokens(125_000_000, false), "125.0M");
+        assert_eq!(format_compact_tokens(999_950_000, false), "1.00B");
         assert_eq!(format_compact_tokens(1_500_000_000, false), "1.50B");
+        assert_eq!(format_compact_tokens(1_250_000_000_000, false), "1.25T");
     }
 
     #[test]
