@@ -2383,18 +2383,6 @@ input[type="checkbox"]:focus-visible {
   grid-template-columns: repeat(4, 1fr);
 }
 
-.seg-5 {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-}
-
-.seg-5 .seg-item {
-  flex: 1 1 42px;
-  min-width: 0;
-  font-size: 10.5px;
-}
-
 .seg-tray-mode {
   grid-template-columns: 0.82fr 0.9fr 1fr 1.38fr;
 }

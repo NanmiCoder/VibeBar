@@ -305,20 +305,7 @@ fn is_provider_hidden(settings: &AppSettings, provider: &str) -> bool {
 }
 
 fn resolve_tray_provider(settings: &AppSettings) -> &'static str {
-    match storage::normalize_tray_provider(&settings.tray_provider) {
-        p @ (PROVIDER_ANTIGRAVITY
-        | PROVIDER_CODEX
-        | PROVIDER_CLAUDE
-        | PROVIDER_GROK
-        | PROVIDER_KIMI
-        | PROVIDER_MINIMAX
-        | PROVIDER_CODEBUDDY)
-            if !is_provider_hidden(settings, p) =>
-        {
-            p
-        }
-        _ => storage::normalize_provider(&settings.active_provider),
-    }
+    storage::normalize_provider(&settings.active_provider)
 }
 
 #[derive(Clone)]
@@ -3956,16 +3943,48 @@ mod tests {
     }
 
     #[test]
-    fn tray_provider_resolution_follows_active_or_explicit() {
+    fn tray_provider_resolution_always_follows_active_provider() {
         let mut s = AppSettings {
-            active_provider: PROVIDER_CODEX.to_string(),
-            tray_provider: "active".to_string(),
+            active_provider: PROVIDER_ANTIGRAVITY.to_string(),
+            tray_provider: PROVIDER_MINIMAX.to_string(),
             ..AppSettings::default()
         };
-        assert_eq!(resolve_tray_provider(&s), PROVIDER_CODEX);
+        assert_eq!(resolve_tray_provider(&s), PROVIDER_ANTIGRAVITY);
 
-        s.tray_provider = PROVIDER_CLAUDE.to_string();
-        assert_eq!(resolve_tray_provider(&s), PROVIDER_CLAUDE);
+        let mut snaps = BTreeMap::new();
+        snaps.insert(
+            PROVIDER_ANTIGRAVITY.to_string(),
+            Some(make_snap(
+                PROVIDER_ANTIGRAVITY,
+                "Gemini Models",
+                Some(99.62),
+                Some(23.54),
+            )),
+        );
+        snaps.insert(
+            PROVIDER_MINIMAX.to_string(),
+            Some(make_snap(
+                PROVIDER_MINIMAX,
+                "MiniMax General",
+                Some(100.0),
+                Some(78.0),
+            )),
+        );
+        snaps.insert(
+            PROVIDER_CODEX.to_string(),
+            Some(make_snap(PROVIDER_CODEX, "CODEX MODELS", None, Some(100.0))),
+        );
+
+        let (agy_title, _) = format_multi_provider_tray(resolve_tray_provider(&s), &snaps);
+        assert_eq!(agy_title.as_deref(), Some(" 24%"));
+
+        s.active_provider = PROVIDER_CODEX.to_string();
+        let (codex_title, _) = format_multi_provider_tray(resolve_tray_provider(&s), &snaps);
+        assert_eq!(codex_title.as_deref(), Some(" 100%"));
+
+        s.active_provider = PROVIDER_MINIMAX.to_string();
+        let (mmx_title, _) = format_multi_provider_tray(resolve_tray_provider(&s), &snaps);
+        assert_eq!(mmx_title.as_deref(), Some(" 78%"));
     }
 
     #[test]

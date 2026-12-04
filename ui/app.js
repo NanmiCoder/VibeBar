@@ -352,10 +352,9 @@
       trayBadgeTokens: "Today's Tokens",
       trayBadgeBoth: (src) => `Quota + Tokens · ${src}`,
       trayHelpOff: "Icon only in the macOS menu bar, with 0 background token scans.",
-      trayHelpQuota: "macOS menu bar only. Shows remaining quota for the active CLI or a pinned provider.",
+      trayHelpQuota: "macOS menu bar only. Always shows weekly remaining quota for the currently selected CLI.",
       trayHelpTokens:
         "macOS menu bar only. Sums today's local tokens across all CLIs (matches All → Today), refreshed offline every 60s.",
-      trayProviderActive: "Active",
       trayProviderFollows: "Active",
       settingsAlert: "Low-Quota Alert",
       alertBadgeOff: "Off",
@@ -640,10 +639,9 @@
       trayBadgeTokens: "今日 Token",
       trayBadgeBoth: (src) => `额度 + Token · ${src}`,
       trayHelpOff: "仅保留顶部状态栏图标，不显示文字且零后台 Token 扫描。",
-      trayHelpQuota: "仅 macOS 顶栏生效；下方可选择跟随当前或固定 CLI 额度来源。",
+      trayHelpQuota: "仅 macOS 顶栏生效；自动显示当前选中 CLI 的每周剩余额度。",
       trayHelpTokens:
         "仅 macOS 顶栏生效；今日 Token 汇总全部 CLI 本地消耗（与「全部 → 今日」一致），每分钟轻量离线更新。",
-      trayProviderActive: "当前",
       trayProviderFollows: "跟随当前",
       settingsAlert: "余额报警",
       alertBadgeOff: "已关闭",
@@ -1427,7 +1425,6 @@
     $("btn-tray-quota").textContent = dict.trayModeQuota;
     $("btn-tray-tokens").textContent = dict.trayModeTokens;
     $("btn-tray-both").textContent = dict.trayModeBoth;
-    $("btn-tp-active").textContent = dict.trayProviderActive;
     $("lbl-updates").textContent = dict.settingsUpdates;
     $("lbl-auto-updates-wrap").title = dict.autoUpdateTitle;
     $("btn-proxy-system").textContent = dict.updateProxySystem;
@@ -3990,11 +3987,7 @@
           : showTokens
             ? "tokens"
             : "off";
-    const trayProv = s.tray_provider || "active";
-    const traySrcLabel =
-      trayProv === "active"
-        ? dict.trayProviderFollows
-        : getProviderMeta(trayProv).shortName;
+    const traySrcLabel = dict.trayProviderFollows;
 
     const trayBadge = $("badge-tray-display");
     if (trayMode === "both") {
@@ -4019,16 +4012,6 @@
 
     const hiddenProvs = getHiddenProviders(view);
     const visibleProvs = getVisibleProviders(view);
-
-    $("tray-provider-segmented").classList.toggle("hidden", !showQuota);
-    document.querySelectorAll("#tray-provider-segmented .seg-item").forEach((btn) => {
-      const tp = btn.dataset.trayProvider;
-      const isHiddenProv = tp !== "active" && hiddenProvs.includes(tp);
-      btn.classList.toggle("hidden", isHiddenProv);
-      const active = tp === trayProv;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-checked", String(active));
-    });
 
     $("help-tray-display").textContent =
       trayMode === "off"
@@ -5753,14 +5736,6 @@
             show_tray_tokens: mode === "tokens" || mode === "both",
           };
           await saveSettingsPatch(patch);
-        });
-      });
-
-    document
-      .querySelectorAll("#tray-provider-segmented .seg-item")
-      .forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          await saveSettingsPatch({ tray_provider: btn.dataset.trayProvider });
         });
       });
 

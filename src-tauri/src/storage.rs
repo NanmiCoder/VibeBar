@@ -44,18 +44,10 @@ pub fn normalize_provider(raw: &str) -> &'static str {
     }
 }
 
-pub fn normalize_tray_provider(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "antigravity" => PROVIDER_ANTIGRAVITY,
-        "codex" => PROVIDER_CODEX,
-        "claude" => PROVIDER_CLAUDE,
-        "grok" => PROVIDER_GROK,
-        "kimi" => PROVIDER_KIMI,
-        "minimax" | "mmx" => PROVIDER_MINIMAX,
-        // CodeBuddy is local-tokens-only (no quota % pool) and intentionally omitted from
-        // the UI tray quota provider selector, so normalize it to "active".
-        _ => "active",
-    }
+pub fn normalize_tray_provider(_raw: &str) -> &'static str {
+    // Menu bar quota always follows the currently selected active CLI provider;
+    // normalize any legacy pinned provider value (e.g. "minimax", "claude") to "active".
+    "active"
 }
 
 pub fn normalize_update_proxy_mode(raw: &str) -> &'static str {
@@ -134,7 +126,7 @@ pub struct AppSettings {
     pub show_tray_title: bool,
     /// Show today's total local token usage (all CLIs) next to the macOS menu bar icon.
     pub show_tray_tokens: bool,
-    /// Which provider's quota is shown in the menu bar: "active", "antigravity", "codex", "claude", or "grok".
+    /// Legacy tray quota source field kept for settings compatibility; always normalized to "active".
     pub tray_provider: String,
     /// Keep popover window pinned above other windows.
     pub pinned: bool,
@@ -211,9 +203,6 @@ impl AppSettings {
             }
         }
         self.tray_provider = normalize_tray_provider(&self.tray_provider).to_string();
-        if self.tray_provider != "active" && self.hidden_providers.contains(&self.tray_provider) {
-            self.tray_provider = "active".to_string();
-        }
         self.custom_agy_path = sanitize_optional_path(self.custom_agy_path);
         self.custom_codex_path = sanitize_optional_path(self.custom_codex_path);
         self.custom_claude_path = sanitize_optional_path(self.custom_claude_path);
@@ -622,14 +611,14 @@ mod tests {
         );
         assert_eq!(clean.custom_claude_path, None);
 
-        let claude_tray = AppSettings {
+        let legacy_pinned_tray = AppSettings {
             tray_provider: "CLAUDE".to_string(),
             active_provider: "unknown".to_string(),
             ..AppSettings::default()
         }
         .sanitize();
-        assert_eq!(claude_tray.tray_provider, "claude");
-        assert_eq!(claude_tray.active_provider, "antigravity");
+        assert_eq!(legacy_pinned_tray.tray_provider, "active");
+        assert_eq!(legacy_pinned_tray.active_provider, "antigravity");
     }
 
     #[test]
@@ -858,11 +847,19 @@ mod tests {
     }
 
     #[test]
-    fn normalize_tray_provider_maps_codebuddy_to_active() {
+    fn normalize_tray_provider_always_migrates_legacy_values_to_active() {
+        assert_eq!(normalize_tray_provider("active"), "active");
         assert_eq!(normalize_tray_provider("codebuddy"), "active");
         assert_eq!(normalize_tray_provider("cbc"), "active");
         assert_eq!(normalize_tray_provider("workbuddy"), "active");
-        assert_eq!(normalize_tray_provider("codex"), PROVIDER_CODEX);
-        assert_eq!(normalize_tray_provider("minimax"), PROVIDER_MINIMAX);
+        assert_eq!(normalize_tray_provider("codex"), "active");
+        assert_eq!(normalize_tray_provider("minimax"), "active");
+
+        let parsed = parse_settings_json(
+            r#"{"active_provider":"antigravity","tray_provider":"minimax"}"#,
+        )
+        .expect("legacy pinned tray_provider json should parse");
+        assert_eq!(parsed.active_provider, PROVIDER_ANTIGRAVITY);
+        assert_eq!(parsed.tray_provider, "active");
     }
 }
