@@ -2,6 +2,7 @@
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
 
+  const APP_THEME_STORAGE_KEY = "vibebar.appTheme";
   const AUTO_DISMISS_MS = 8000;
   let dismissTimer = null;
   let remainingMs = AUTO_DISMISS_MS;
@@ -9,6 +10,56 @@
   let activeSeq = null;
   let revealingSeq = null;
   let isActive = false;
+  let currentThemePref = normalizeThemePref(
+    document.documentElement?.dataset?.themePref
+  );
+
+  function normalizeThemePref(raw) {
+    const v = String(raw || "").trim().toLowerCase();
+    if (v === "light" || v === "dark" || v === "system") return v;
+    return "system";
+  }
+
+  function getSystemResolvedTheme() {
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches
+    ) {
+      return "dark";
+    }
+    return "light";
+  }
+
+  function normalizeResolvedTheme(raw) {
+    const value = String(raw || "").trim().toLowerCase();
+    return value === "dark" || value === "light" ? value : null;
+  }
+
+  function applyToastTheme(pref, fallbackResolved) {
+    const rawPref = typeof pref === "string" ? pref.trim().toLowerCase() : "";
+    const hasPref = rawPref === "system" || rawPref === "light" || rawPref === "dark";
+    const normPref = hasPref ? normalizeThemePref(rawPref) : currentThemePref;
+    const normFallback = normalizeResolvedTheme(fallbackResolved);
+    currentThemePref = normPref;
+
+    let resolved;
+    if (normPref === "light" || normPref === "dark") {
+      resolved = normPref;
+    } else if (normFallback) {
+      resolved = normFallback;
+    } else {
+      resolved = getSystemResolvedTheme();
+    }
+
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.dataset.themePref = normPref;
+    if (hasPref) {
+      try {
+        window.localStorage?.setItem(APP_THEME_STORAGE_KEY, normPref);
+      } catch (_) {}
+    }
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -166,6 +217,9 @@
   }
 
   async function presentAlert(payload) {
+    if (payload) {
+      applyToastTheme(payload.theme, payload.resolved_theme);
+    }
     if (!renderAlert(payload)) return;
     const seq = activeSeq;
     revealingSeq = seq;
@@ -204,6 +258,33 @@
     root.addEventListener("click", () => {
       deactivate();
       invoke("open_main_from_toast").catch(() => {});
+    });
+
+    const handleSystemThemeChange = () => {
+      if (currentThemePref !== "system") return;
+      document.documentElement.dataset.theme = getSystemResolvedTheme();
+    };
+    if (window.matchMedia) {
+      const darkMql = window.matchMedia("(prefers-color-scheme: dark)");
+      if (typeof darkMql.addEventListener === "function") {
+        darkMql.addEventListener("change", handleSystemThemeChange);
+      } else if (typeof darkMql.addListener === "function") {
+        darkMql.addListener(handleSystemThemeChange);
+      }
+    }
+
+    await listen("quota-state-updated", (event) => {
+      const payload = event?.payload;
+      if (!payload) return;
+      const pref = payload.settings?.theme;
+      if (pref || payload.resolved_theme) {
+        applyToastTheme(pref, payload.resolved_theme);
+      }
+    });
+
+    await listen("tauri://theme-changed", (event) => {
+      if (currentThemePref !== "system") return;
+      applyToastTheme("system", event?.payload);
     });
 
     await listen("quota-alert-toast-hide", (event) => {

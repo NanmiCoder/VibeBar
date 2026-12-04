@@ -58,6 +58,14 @@ pub fn normalize_tray_provider(raw: &str) -> &'static str {
     }
 }
 
+pub fn normalize_theme(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "light" => "light".to_string(),
+        "dark" => "dark".to_string(),
+        _ => "system".to_string(),
+    }
+}
+
 pub fn normalize_update_proxy_mode(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "custom" => "custom",
@@ -107,6 +115,8 @@ fn sanitize_optional_path(path: Option<String>) -> Option<String> {
 pub struct AppSettings {
     /// UI & tray language: "auto" (follow OS locale), "en", or "zh".
     pub language: String,
+    /// UI & native window theme: "system" (follow OS appearance), "light", or "dark".
+    pub theme: String,
     /// Refresh strategy: "random" (default), "fixed", or "manual".
     pub refresh_mode: String,
     /// Random refresh cadence tier when `refresh_mode == "random"`:
@@ -160,6 +170,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             language: "auto".to_string(),
+            theme: "system".to_string(),
             refresh_mode: REFRESH_MODE_RANDOM.to_string(),
             random_refresh_tier: RANDOM_TIER_BALANCED.to_string(),
             refresh_interval_minutes: DEFAULT_FIXED_INTERVAL_MINUTES,
@@ -194,6 +205,7 @@ impl AppSettings {
             "zh" | "zh-cn" | "zh-hans" | "zh-tw" | "zh-hant" => "zh".to_string(),
             _ => "auto".to_string(),
         };
+        self.theme = normalize_theme(&self.theme);
         self.refresh_mode = normalize_refresh_mode(&self.refresh_mode).to_string();
         self.random_refresh_tier = normalize_random_tier(&self.random_refresh_tier).to_string();
         if !ALLOWED_FIXED_INTERVALS.contains(&self.refresh_interval_minutes) {
@@ -864,5 +876,54 @@ mod tests {
         assert_eq!(normalize_tray_provider("workbuddy"), "active");
         assert_eq!(normalize_tray_provider("codex"), PROVIDER_CODEX);
         assert_eq!(normalize_tray_provider("minimax"), PROVIDER_MINIMAX);
+    }
+
+    #[test]
+    fn theme_defaults_normalizes_and_deserializes_backward_compatibly() {
+        // Default is "system"
+        assert_eq!(AppSettings::default().theme, "system");
+
+        // normalize_theme valid, case-insensitive, whitespace-trimmed, and fallback cases
+        assert_eq!(normalize_theme("system"), "system");
+        assert_eq!(normalize_theme("light"), "light");
+        assert_eq!(normalize_theme("dark"), "dark");
+        assert_eq!(normalize_theme("  LIGHT  "), "light");
+        assert_eq!(normalize_theme("DaRk"), "dark");
+        assert_eq!(normalize_theme("SYSTEM"), "system");
+        assert_eq!(normalize_theme(""), "system");
+        assert_eq!(normalize_theme("auto"), "system");
+        assert_eq!(normalize_theme("obsidian"), "system");
+
+        // sanitize() normalizes theme
+        let sanitized = AppSettings {
+            theme: "  DARK ".to_string(),
+            ..AppSettings::default()
+        }
+        .sanitize();
+        assert_eq!(sanitized.theme, "dark");
+
+        let sanitized_invalid = AppSettings {
+            theme: "sepia".to_string(),
+            ..AppSettings::default()
+        }
+        .sanitize();
+        assert_eq!(sanitized_invalid.theme, "system");
+
+        // Backward-compatible deserialization: missing "theme"
+        let missing = parse_settings_json(r#"{"language":"en","pinned":true}"#).unwrap();
+        assert_eq!(missing.theme, "system");
+
+        // Backward-compatible deserialization: null "theme"
+        let null_theme =
+            parse_settings_json(r#"{"language":"zh","theme":null,"pinned":true}"#).unwrap();
+        assert_eq!(null_theme.theme, "system");
+        assert_eq!(null_theme.language, "zh");
+        assert!(null_theme.pinned);
+
+        // Explicit valid and invalid JSON values
+        let explicit_dark = parse_settings_json(r#"{"theme":" DARK "}"#).unwrap();
+        assert_eq!(explicit_dark.theme, "dark");
+        let explicit_bad = parse_settings_json(r#"{"theme":"bogus"}"#).unwrap();
+        assert_eq!(explicit_bad.theme, "system");
     }
 }

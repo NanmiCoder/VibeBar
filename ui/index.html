@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>VibeBar</title>
+    <script src="./theme-init.js"></script>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -14,8 +15,8 @@
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
               <circle cx="9.5" cy="9.5" r="3.4" fill="#FF4522" />
-              <circle cx="15.8" cy="14.5" r="2.7" fill="#141518" />
-              <circle cx="15.2" cy="7.8" r="1.7" fill="#141518" opacity="0.32" />
+              <circle cx="15.8" cy="14.5" r="2.7" fill="currentColor" />
+              <circle cx="15.2" cy="7.8" r="1.7" fill="currentColor" opacity="0.32" />
             </svg>
           </span>
           <span class="brand-name" data-tauri-drag-region>VibeBar</span>
@@ -219,6 +220,12 @@
           </nav>
 
           <div class="top-actions">
+            <button class="circle-btn" id="btn-theme" type="button" aria-label="Theme">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                <circle cx="8" cy="8" r="5.3" stroke="currentColor" stroke-width="1.45" />
+                <path d="M8 2.7a5.3 5.3 0 0 1 0 10.6V2.7Z" fill="currentColor" />
+              </svg>
+            </button>
             <button class="circle-btn" id="btn-pin" type="button" aria-label="Pin window" aria-pressed="false">
               <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
                 <path d="M5.5 2.5h5l-.8 4.2 1.8 1.8v1H4.5v-1l1.8-1.8-.8-4.2ZM8 9.5v4" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
@@ -403,6 +410,19 @@
               <button type="button" class="seg-item" data-lang="en">English</button>
               <button type="button" class="seg-item" data-lang="zh">中文</button>
             </div>
+
+            <div class="settings-divider"></div>
+
+            <div class="card-head">
+              <h2 class="card-title" id="lbl-theme"></h2>
+              <span class="chip-muted" id="badge-theme"></span>
+            </div>
+            <div class="seg-group seg-3" id="theme-seg" role="radiogroup" aria-labelledby="lbl-theme">
+              <button type="button" class="seg-item" data-theme-opt="system" id="btn-theme-system" role="radio" aria-checked="true"></button>
+              <button type="button" class="seg-item" data-theme-opt="light" id="btn-theme-light" role="radio" aria-checked="false"></button>
+              <button type="button" class="seg-item" data-theme-opt="dark" id="btn-theme-dark" role="radio" aria-checked="false"></button>
+            </div>
+            <p class="settings-note" id="help-theme"></p>
 
             <div class="settings-divider"></div>
 

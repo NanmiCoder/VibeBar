@@ -326,6 +326,17 @@
       settingsLanguageAuto: "Follows OS",
       settingsLanguageManual: "Manual",
       langAuto: "System",
+      settingsTheme: "Appearance",
+      settingsThemeSystem: "Follows OS",
+      settingsThemeLight: "Light",
+      settingsThemeDark: "Dark",
+      themeSystem: "System",
+      themeLight: "Light",
+      themeDark: "Dark",
+      helpTheme: "Follow OS appearance by default or lock Light / Dark.",
+      themeBtnTitleSystem: "Theme: System (click for Light)",
+      themeBtnTitleLight: "Theme: Light (click for Dark)",
+      themeBtnTitleDark: "Theme: Dark (click for System)",
       settingsRefresh: "Auto-Refresh Policy",
       badgeRefreshRandom: "Default · Smart Jitter",
       badgeRefreshFixed: "Fixed Interval",
@@ -407,6 +418,8 @@
       shareRange90d: "90D",
       shareThemeDark: "Obsidian dark card",
       shareThemeLight: "Alabaster light card",
+      shareThemeFollowing: "Following app theme",
+      shareThemeLocked: "Locked override",
       shareCopy: "Copy Image",
       shareCopied: "Copied",
       shareScanningBtn: "Scanning…",
@@ -614,6 +627,17 @@
       settingsLanguageAuto: "跟随系统",
       settingsLanguageManual: "手动指定",
       langAuto: "跟随系统",
+      settingsTheme: "外观主题",
+      settingsThemeSystem: "跟随系统",
+      settingsThemeLight: "亮色",
+      settingsThemeDark: "暗色",
+      themeSystem: "跟随系统",
+      themeLight: "亮色",
+      themeDark: "暗色",
+      helpTheme: "默认跟随系统外观，也可手动固定亮色或暗色。",
+      themeBtnTitleSystem: "主题：跟随系统（点击切换为亮色）",
+      themeBtnTitleLight: "主题：亮色（点击切换为暗色）",
+      themeBtnTitleDark: "主题：暗色（点击切换为跟随系统）",
       settingsRefresh: "自动刷新策略",
       badgeRefreshRandom: "默认 · 智能梯度",
       badgeRefreshFixed: "固定周期",
@@ -695,6 +719,8 @@
       shareRange90d: "90天",
       shareThemeDark: "暗夜曜石风格",
       shareThemeLight: "瑞士纸白风格",
+      shareThemeFollowing: "跟随应用主题",
+      shareThemeLocked: "已手动锁定",
       shareCopy: "复制图片",
       shareCopied: "已复制",
       shareScanningBtn: "扫描中…",
@@ -718,24 +744,78 @@
     },
   };
 
-  const SHARE_THEME_STORAGE_KEY = "vibebar.shareTheme";
+  const APP_THEME_STORAGE_KEY = "vibebar.appTheme";
+  const SHARE_THEME_OVERRIDE_KEY = "vibebar.shareThemeOverride";
   const HEATMAP_STALE_MS = 180_000;
   const SHARE_REVEAL_MS = 420;
   const SHARE_SCAN_FRAME_MS = 33; // ~30fps low-CPU scan choreography
 
-  function loadPersistedShareTheme() {
-    try {
-      const saved = window.localStorage?.getItem(SHARE_THEME_STORAGE_KEY);
-      if (saved === "alabaster" || saved === "obsidian") return saved;
-    } catch (_) {}
-    return "alabaster";
+  function normalizeAppThemePref(raw) {
+    const v = String(raw || "").trim().toLowerCase();
+    if (v === "light" || v === "dark" || v === "system") return v;
+    return "system";
   }
 
-  function savePersistedShareTheme(theme) {
+  function getSystemResolvedTheme() {
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches
+    ) {
+      return "dark";
+    }
+    return "light";
+  }
+
+  function loadPersistedAppThemePref() {
+    const fromDom = document.documentElement?.dataset?.themePref;
+    if (fromDom === "system" || fromDom === "light" || fromDom === "dark") {
+      return fromDom;
+    }
     try {
-      window.localStorage?.setItem(SHARE_THEME_STORAGE_KEY, theme);
+      return normalizeAppThemePref(window.localStorage?.getItem(APP_THEME_STORAGE_KEY));
+    } catch (_) {
+      return "system";
+    }
+  }
+
+  function savePersistedAppThemePref(pref) {
+    try {
+      window.localStorage?.setItem(APP_THEME_STORAGE_KEY, normalizeAppThemePref(pref));
     } catch (_) {}
   }
+
+  function loadShareThemeOverride() {
+    try {
+      const saved = window.localStorage?.getItem(SHARE_THEME_OVERRIDE_KEY);
+      if (saved === "alabaster" || saved === "obsidian") return saved;
+    } catch (_) {}
+    return null;
+  }
+
+  function saveShareThemeOverride(theme) {
+    try {
+      if (theme === "alabaster" || theme === "obsidian") {
+        window.localStorage?.setItem(SHARE_THEME_OVERRIDE_KEY, theme);
+      } else {
+        window.localStorage?.removeItem(SHARE_THEME_OVERRIDE_KEY);
+      }
+    } catch (_) {}
+  }
+
+  function getAppCardTheme(resolved = state.resolvedTheme) {
+    return resolved === "dark" ? "obsidian" : "alabaster";
+  }
+
+  function resolveShareTheme(resolved = state.resolvedTheme) {
+    return loadShareThemeOverride() || getAppCardTheme(resolved);
+  }
+
+  const initialThemePref = loadPersistedAppThemePref();
+  const initialResolvedTheme =
+    initialThemePref === "light" || initialThemePref === "dark"
+      ? initialThemePref
+      : getSystemResolvedTheme();
 
   const state = {
     view: null,
@@ -766,6 +846,8 @@
     lastTokenScopeKey: "",
     pinned: false,
     lang: "en",
+    themePref: initialThemePref, // "system" | "light" | "dark"
+    resolvedTheme: initialResolvedTheme, // "light" | "dark"
     lastQuotaKey: "",
     lastPoolsRenderKey: "",
     lastLeaderRenderKey: "",
@@ -788,7 +870,7 @@
     shareScope: "all", // "all" | "antigravity" | "codex" | "claude" | "grok" | "kimi" | "minimax" | "codebuddy"
     shareRange: "30d", // "30d" | "90d"
     shareRangeLocked: false,
-    shareTheme: loadPersistedShareTheme(), // "alabaster" | "obsidian"
+    shareTheme: resolveShareTheme(initialResolvedTheme), // "alabaster" | "obsidian"
     heatmapReport: null,
     heatmapStale: false,
     heatmapLastLiveAt: 0,
@@ -1018,6 +1100,119 @@
     }
     const nav = (navigator.language || "en").toLowerCase();
     return nav.startsWith("zh") ? "zh" : "en";
+  }
+
+  const THEME_ICONS = {
+    system: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.3" stroke="currentColor" stroke-width="1.45"/><path d="M8 2.7a5.3 5.3 0 0 1 0 10.6V2.7Z" fill="currentColor"/></svg>`,
+    light: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.45"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`,
+    dark: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true"><path d="M12.8 9.9A5.2 5.2 0 0 1 6.1 3.2a5.4 5.4 0 1 0 6.7 6.7Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/></svg>`,
+  };
+
+  function resolveAppTheme(view) {
+    const pref = normalizeAppThemePref(view?.settings?.theme || state.themePref);
+    if (pref === "light" || pref === "dark") return pref;
+    if (view?.resolved_theme === "dark" || view?.resolved_theme === "light") {
+      return view.resolved_theme;
+    }
+    return getSystemResolvedTheme();
+  }
+
+  function syncShareThemeTooltips() {
+    const dict = t();
+    const override = loadShareThemeOverride();
+    const alabasterBtn = $("share-theme-alabaster");
+    const obsidianBtn = $("share-theme-obsidian");
+    if (alabasterBtn) {
+      const status =
+        state.shareTheme === "alabaster"
+          ? ` (${override === "alabaster" ? dict.shareThemeLocked : dict.shareThemeFollowing})`
+          : "";
+      const label = `${dict.shareThemeLight}${status}`;
+      alabasterBtn.title = label;
+      alabasterBtn.setAttribute("aria-label", label);
+    }
+    if (obsidianBtn) {
+      const status =
+        state.shareTheme === "obsidian"
+          ? ` (${override === "obsidian" ? dict.shareThemeLocked : dict.shareThemeFollowing})`
+          : "";
+      const label = `${dict.shareThemeDark}${status}`;
+      obsidianBtn.title = label;
+      obsidianBtn.setAttribute("aria-label", label);
+    }
+  }
+
+  function getThemeButtonTitle(pref) {
+    const dict = t();
+    if (pref === "light") return dict.themeBtnTitleLight;
+    if (pref === "dark") return dict.themeBtnTitleDark;
+    return dict.themeBtnTitleSystem;
+  }
+
+  function syncThemeControls() {
+    const dict = t();
+    const pref = normalizeAppThemePref(state.themePref);
+
+    const themeBtn = $("btn-theme");
+    if (themeBtn) {
+      const title = getThemeButtonTitle(pref);
+      themeBtn.innerHTML = THEME_ICONS[pref] || THEME_ICONS.system;
+      themeBtn.title = title;
+      themeBtn.setAttribute("aria-label", title);
+      themeBtn.dataset.themePref = pref;
+    }
+
+    const badge = $("badge-theme");
+    if (badge) {
+      badge.textContent =
+        pref === "light"
+          ? dict.settingsThemeLight
+          : pref === "dark"
+            ? dict.settingsThemeDark
+            : dict.settingsThemeSystem;
+    }
+
+    document.querySelectorAll("#theme-seg .seg-item").forEach((btn) => {
+      const active = btn.dataset.themeOpt === pref;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+
+    syncShareThemeTooltips();
+  }
+
+  function applyAppTheme(pref, resolved, options = {}) {
+    const normPref = normalizeAppThemePref(pref);
+    const nextResolved =
+      resolved === "dark" || resolved === "light"
+        ? resolved
+        : normPref === "light" || normPref === "dark"
+          ? normPref
+          : getSystemResolvedTheme();
+    const resolvedChanged = state.resolvedTheme !== nextResolved;
+
+    state.themePref = normPref;
+    state.resolvedTheme = nextResolved;
+    document.documentElement.dataset.theme = nextResolved;
+    document.documentElement.dataset.themePref = normPref;
+    savePersistedAppThemePref(normPref);
+
+    syncThemeControls();
+
+    if (resolvedChanged) {
+      const nextShareTheme = resolveShareTheme(nextResolved);
+      if (nextShareTheme !== state.shareTheme) {
+        state.shareTheme = nextShareTheme;
+        if (!options.skipShareRerender && state.activeView === "share") {
+          renderShareView(false);
+        }
+      }
+      // Bust WKWebView's <pattern id="hatch-capsule"> raster cache on theme flip
+      if (!options.skipChartRerender && $("analytics-card")?.childElementCount) {
+        state.animateNextBars = false;
+        renderAnalyticsCard();
+      }
+    }
   }
 
   function getHiddenProviders(view = state.view) {
@@ -1355,16 +1550,7 @@
     if (r30) r30.textContent = dict.shareRange30d;
     const r90 = $("share-range-90d");
     if (r90) r90.textContent = dict.shareRange90d;
-    const thObs = $("share-theme-obsidian");
-    if (thObs) {
-      thObs.title = dict.shareThemeDark;
-      thObs.setAttribute("aria-label", dict.shareThemeDark);
-    }
-    const thAla = $("share-theme-alabaster");
-    if (thAla) {
-      thAla.title = dict.shareThemeLight;
-      thAla.setAttribute("aria-label", dict.shareThemeLight);
-    }
+    syncShareThemeTooltips();
     const copyBtn = $("btn-share-copy");
     const copyLbl = $("btn-share-copy-label");
     if (copyLbl && (!copyBtn || !copyBtn.classList.contains("copied"))) {
@@ -1406,6 +1592,17 @@
 
     $("lbl-language").textContent = dict.settingsLanguage;
     $("btn-lang-auto").textContent = dict.langAuto;
+    const lblTheme = $("lbl-theme");
+    if (lblTheme) lblTheme.textContent = dict.settingsTheme;
+    const btnThemeSys = $("btn-theme-system");
+    if (btnThemeSys) btnThemeSys.textContent = dict.themeSystem;
+    const btnThemeLight = $("btn-theme-light");
+    if (btnThemeLight) btnThemeLight.textContent = dict.themeLight;
+    const btnThemeDark = $("btn-theme-dark");
+    if (btnThemeDark) btnThemeDark.textContent = dict.themeDark;
+    const helpTheme = $("help-theme");
+    if (helpTheme) helpTheme.textContent = dict.helpTheme;
+    syncThemeControls();
     $("lbl-refresh").textContent = dict.settingsRefresh;
     $("btn-mode-random").textContent = dict.modeRandom;
     $("btn-mode-fixed").textContent = dict.modeFixed;
@@ -2098,13 +2295,12 @@
       const x2 = (cx + Math.cos(rad) * rOuter).toFixed(2);
       const y2 = (cy - Math.sin(rad) * rOuter).toFixed(2);
       if (scanning) {
-        ticksSvg += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#E4E6EC" stroke-width="5.3" stroke-linecap="round" />`;
-        ticksSvg += `<line class="gauge-tick-sweep" style="--i:${i}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#FF4522" stroke-width="5.3" stroke-linecap="round" />`;
+        ticksSvg += `<line class="gauge-tick-bg" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke-width="5.3" stroke-linecap="round" />`;
+        ticksSvg += `<line class="gauge-tick-sweep" style="--i:${i}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke-width="5.3" stroke-linecap="round" />`;
       } else {
         const active = i < filledTicks;
-        const stroke = active ? "#FF4522" : "#E4E6EC";
         const opacity = active ? (0.82 + (i / totalTicks) * 0.18).toFixed(2) : "1";
-        ticksSvg += `<line class="gauge-tick-live" data-tick-idx="${i}" style="--i:${i}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-opacity="${opacity}" stroke-width="5.3" stroke-linecap="round" />`;
+        ticksSvg += `<line class="gauge-tick-live${active ? " is-active" : ""}" data-tick-idx="${i}" style="--i:${i}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke-opacity="${opacity}" stroke-width="5.3" stroke-linecap="round" />`;
       }
     }
 
@@ -2431,7 +2627,7 @@
         card.querySelectorAll(".gauge-tick-live").forEach((line) => {
           const i = Number(line.dataset.tickIdx);
           const active = i < targetFilled;
-          line.setAttribute("stroke", active ? "#FF4522" : "#E4E6EC");
+          line.classList.toggle("is-active", active);
           line.setAttribute(
             "stroke-opacity",
             active ? (0.82 + (i / 26) * 0.18).toFixed(2) : "1"
@@ -2787,10 +2983,10 @@
       : 0;
 
     const yTicks = [0, maxVal / 3, (maxVal * 2) / 3, maxVal];
-    let yAxisSvg = `<line x1="${padL}" y1="${(padT + plotH).toFixed(1)}" x2="${W - padR}" y2="${(padT + plotH).toFixed(1)}" stroke="#141518" stroke-opacity="0.06" stroke-width="1" />`;
+    let yAxisSvg = `<line class="chart-baseline" x1="${padL}" y1="${(padT + plotH).toFixed(1)}" x2="${W - padR}" y2="${(padT + plotH).toFixed(1)}" />`;
     yTicks.forEach((v, idx) => {
       const y = (padT + plotH - (v / maxVal) * plotH).toFixed(1);
-      yAxisSvg += `<text x="${padL - 8}" y="${Number(y) + 3.5}" text-anchor="end" font-size="9.5" font-family="SF Mono, ui-monospace, Consolas, Menlo, monospace" fill="#9CA3AF">${escapeHtml(
+      yAxisSvg += `<text class="chart-y-label" x="${padL - 8}" y="${Number(y) + 3.5}" text-anchor="end" font-size="9.5" font-family="SF Mono, ui-monospace, Consolas, Menlo, monospace">${escapeHtml(
         idx === 0 ? "0" : formatAxisTokens(v)
       )}</text>`;
     });
@@ -2809,21 +3005,20 @@
       const barH = item.value > 0 ? Math.max(minBarH, rawH) : 10;
       const y = (padT + plotH - barH).toFixed(1);
       const isSelected = i === selectedIdx;
-      const fill =
+      const barStateClass =
         item.value === 0
-          ? "#ECEEF2"
+          ? "chart-bar-zero"
           : isSelected
-            ? "#FF4522"
-            : "url(#hatch-capsule)";
-      const labelColor = isSelected ? "#141518" : "#8B919D";
-      const labelWeight = isSelected ? "700" : "500";
+            ? "chart-bar-selected"
+            : "";
+      const fillAttr = item.value === 0 ? "" : ' fill="url(#hatch-capsule)"';
       const fontSize = count > 8 ? "8.5" : "10";
 
       barsSvg += `
         <g class="bar-hit ${isSelected ? "selected" : ""}" data-bar-idx="${i}">
           <rect x="${(cx - slotW / 2).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH + padB}" fill="transparent" />
-          <rect class="bar-shape ${animateBars ? "bar-rise" : ""}" style="--bar-idx:${i}" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="${rx}" ry="${rx}" fill="${fill}" />
-          <text class="bar-label" x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="${fontSize}" font-weight="${labelWeight}" fill="${labelColor}">${escapeHtml(item.label)}</text>
+          <rect class="bar-shape ${barStateClass} ${animateBars ? "bar-rise" : ""}" style="--bar-idx:${i}" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="${rx}" ry="${rx}"${fillAttr} />
+          <text class="bar-label chart-bar-label ${isSelected ? "is-selected" : ""}" x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="${fontSize}">${escapeHtml(item.label)}</text>
         </g>
       `;
     });
@@ -2838,9 +3033,9 @@
       const tagW = Math.max(52, measurePillTextWidth(tagText) + 16);
       const tagX = W - padR - tagW + 2;
       avgOverlaySvg = `
-        <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${tagX - 5}" y2="${avgY.toFixed(1)}" stroke="#8B919D" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="2.5 3.5" />
-        <rect x="${tagX.toFixed(1)}" y="${(avgY - 9.5).toFixed(1)}" width="${tagW.toFixed(1)}" height="19" rx="9.5" fill="#141518" />
-        <text x="${(tagX + tagW / 2).toFixed(1)}" y="${(avgY + 3.4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" font-family="SF Mono, ui-monospace, Consolas, Menlo, monospace" fill="#FFFFFF">${escapeHtml(tagText)}</text>
+        <line class="chart-avg-line" x1="${padL}" y1="${avgY.toFixed(1)}" x2="${tagX - 5}" y2="${avgY.toFixed(1)}" />
+        <rect class="chart-avg-pill" x="${tagX.toFixed(1)}" y="${(avgY - 9.5).toFixed(1)}" width="${tagW.toFixed(1)}" height="19" rx="9.5" />
+        <text class="chart-avg-pill-text" x="${(tagX + tagW / 2).toFixed(1)}" y="${(avgY + 3.4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" font-family="SF Mono, ui-monospace, Consolas, Menlo, monospace">${escapeHtml(tagText)}</text>
       `;
     }
 
@@ -2848,8 +3043,8 @@
       <svg class="capsule-chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
         <defs>
           <pattern id="hatch-capsule" width="6" height="6" patternTransform="rotate(-45)" patternUnits="userSpaceOnUse">
-            <rect width="6" height="6" fill="#E7E9EF" />
-            <line x1="0" y1="0" x2="0" y2="6" stroke="#C9CED8" stroke-width="2" />
+            <rect class="chart-hatch-bg" width="6" height="6" />
+            <line class="chart-hatch-stripe" x1="0" y1="0" x2="0" y2="6" stroke-width="2" />
           </pattern>
         </defs>
         ${yAxisSvg}
@@ -3473,15 +3668,17 @@
           node.classList.toggle("selected", isSel);
           const shape = node.querySelector(".bar-shape");
           if (shape && item) {
-            shape.setAttribute(
-              "fill",
-              item.value === 0 ? "#ECEEF2" : isSel ? "#FF4522" : "url(#hatch-capsule)"
-            );
+            shape.classList.toggle("chart-bar-zero", item.value === 0);
+            shape.classList.toggle("chart-bar-selected", item.value > 0 && isSel);
+            if (item.value === 0) {
+              shape.removeAttribute("fill");
+            } else {
+              shape.setAttribute("fill", "url(#hatch-capsule)");
+            }
           }
           const lbl = node.querySelector(".bar-label");
           if (lbl) {
-            lbl.setAttribute("fill", isSel ? "#141518" : "#8B919D");
-            lbl.setAttribute("font-weight", isSel ? "700" : "500");
+            lbl.classList.toggle("is-selected", isSel);
           }
         });
         const readout = card.querySelector(".chart-selected-readout");
@@ -3937,6 +4134,8 @@
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-checked", String(active));
     });
+
+    syncThemeControls();
 
     const mode = s.refresh_mode || "random";
     const tier = s.random_refresh_tier || "balanced";
@@ -4544,8 +4743,14 @@
     const activePid = getActiveProvider(view);
     const providerSwitched = !!(prevActive && prevActive !== activePid);
     const prevLang = state.lang;
+    const prevResolvedTheme = state.resolvedTheme;
     state.lang = resolveLanguage(view);
     state.pinned = !!view?.settings?.pinned;
+    applyAppTheme(
+      normalizeAppThemePref(view?.settings?.theme || state.themePref),
+      resolveAppTheme(view),
+      { skipChartRerender: true, skipShareRerender: true }
+    );
     applyStaticStrings();
 
     // Hydrate cached scoped token report BEFORE rendering so returning providers show instantly
@@ -4588,8 +4793,12 @@
     if (
       prevLang !== state.lang ||
       providerSwitched ||
+      prevResolvedTheme !== state.resolvedTheme ||
       !$("analytics-card").childElementCount
     ) {
+      if (prevResolvedTheme !== state.resolvedTheme && !providerSwitched) {
+        state.animateNextBars = false;
+      }
       renderAnalyticsCard();
     }
     if (prevLang !== state.lang && state.activeView === "overview") {
@@ -5007,6 +5216,7 @@
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-checked", String(active));
     });
+    syncShareThemeTooltips();
 
     syncShareThumbs(immediateThumbs);
     syncShareOverlays();
@@ -5594,9 +5804,18 @@
     document.querySelectorAll("#share-theme-toggle .share-theme-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const nextTheme = btn.dataset.shareTheme;
-        if (!nextTheme || nextTheme === state.shareTheme) return;
+        if (nextTheme !== "alabaster" && nextTheme !== "obsidian") return;
+        const appCardTheme = getAppCardTheme();
+        if (nextTheme === appCardTheme) {
+          saveShareThemeOverride(null);
+        } else {
+          saveShareThemeOverride(nextTheme);
+        }
+        if (nextTheme === state.shareTheme) {
+          syncShareThemeTooltips();
+          return;
+        }
         state.shareTheme = nextTheme;
-        savePersistedShareTheme(nextTheme);
         renderShareView(false);
       });
     });
@@ -5665,6 +5884,36 @@
       await invoke("hide_window");
     });
 
+    const handleSelectTheme = async (nextPref) => {
+      if (!state.view) return;
+      const norm = normalizeAppThemePref(nextPref);
+      if (norm === "light" || norm === "dark") {
+        applyAppTheme(norm, norm);
+      } else {
+        // Switching back to "system": do not read window.matchMedia synchronously because
+        // the native WebView still carries the prior manual override until Rust calls
+        // app.set_theme(None) and returns the authoritative OS resolved_theme.
+        state.themePref = "system";
+        document.documentElement.dataset.themePref = "system";
+        savePersistedAppThemePref("system");
+        syncThemeControls();
+      }
+      await saveSettingsPatch({ theme: norm });
+    };
+
+    const themeBtn = $("btn-theme");
+    if (themeBtn) {
+      themeBtn.addEventListener("click", async () => {
+        const nextPref =
+          state.themePref === "system"
+            ? "light"
+            : state.themePref === "light"
+              ? "dark"
+              : "system";
+        await handleSelectTheme(nextPref);
+      });
+    }
+
     $("btn-pin").addEventListener("click", async () => {
       if (!state.view) return;
       await saveSettingsPatch({ pinned: !state.view.settings.pinned });
@@ -5716,6 +5965,12 @@
     document.querySelectorAll("#language-segmented .seg-item").forEach((btn) => {
       btn.addEventListener("click", async () => {
         await saveSettingsPatch({ language: btn.dataset.lang });
+      });
+    });
+
+    document.querySelectorAll("#theme-seg .seg-item").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await handleSelectTheme(btn.dataset.themeOpt);
       });
     });
 
@@ -6009,6 +6264,10 @@
 
   async function init() {
     state.lang = resolveLanguage(null);
+    applyAppTheme(state.themePref, state.resolvedTheme, {
+      skipChartRerender: true,
+      skipShareRerender: true,
+    });
     if (window.VibeBarShareCard) {
       window.VibeBarShareCard.preloadIcons(() => {
         if (state.activeView === "share") {
@@ -6018,6 +6277,32 @@
     }
     applyStaticStrings();
     wireEvents();
+
+    const handleSystemThemeChange = () => {
+      if (state.themePref !== "system") return;
+      const resolved = getSystemResolvedTheme();
+      if (state.view) state.view.resolved_theme = resolved;
+      applyAppTheme("system", resolved);
+    };
+    if (window.matchMedia) {
+      const darkMql = window.matchMedia("(prefers-color-scheme: dark)");
+      if (typeof darkMql.addEventListener === "function") {
+        darkMql.addEventListener("change", handleSystemThemeChange);
+      } else if (typeof darkMql.addListener === "function") {
+        darkMql.addListener(handleSystemThemeChange);
+      }
+    }
+
+    await listen("tauri://theme-changed", (event) => {
+      if (state.themePref !== "system") return;
+      const payload = typeof event?.payload === "string" ? event.payload.trim().toLowerCase() : "";
+      const resolved =
+        payload === "dark" || payload === "light"
+          ? payload
+          : getSystemResolvedTheme();
+      if (state.view) state.view.resolved_theme = resolved;
+      applyAppTheme("system", resolved);
+    });
 
     await listen("quota-state-updated", (event) => {
       if (event && event.payload) {

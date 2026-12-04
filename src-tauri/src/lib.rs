@@ -73,6 +73,7 @@ pub struct AppStateSnapshot {
     pub snapshot: Option<QuotaSnapshot>,
     pub settings: AppSettings,
     pub resolved_language: String,
+    pub resolved_theme: String,
     pub refreshing: bool,
     pub last_error: Option<String>,
     pub cooldown_remaining_secs: Option<u64>,
@@ -201,6 +202,17 @@ struct SharedState {
     today_tokens: Option<(String, u64)>,
     /// Incremented to wake the lightweight tray token watcher immediately.
     tray_token_epoch: u64,
+    /// Genuine OS theme observed from the native main window ("light" or "dark").
+    observed_system_theme: String,
+    /// Monotonic counter bumped whenever `settings.theme` changes so stale main-thread
+    /// theme-application closures abort cleanly during rapid toggles.
+    theme_epoch: u64,
+}
+
+impl SharedState {
+    fn effective_theme(&self) -> String {
+        resolve_effective_theme(&self.settings.theme, &self.observed_system_theme)
+    }
 }
 
 fn detect_system_language() -> &'static str {
@@ -223,6 +235,147 @@ fn resolve_language(pref: &str, system_lang: &str) -> &'static str {
                 "en"
             }
         }
+    }
+}
+
+fn parse_tauri_theme(pref: &str) -> Option<tauri::Theme> {
+    match pref.trim().to_ascii_lowercase().as_str() {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    }
+}
+
+fn tauri_theme_to_str(theme: tauri::Theme) -> &'static str {
+    match theme {
+        tauri::Theme::Dark => "dark",
+        tauri::Theme::Light => "light",
+        _ => "light",
+    }
+}
+
+fn resolve_effective_theme(pref: &str, observed_system: &str) -> String {
+    match pref.trim().to_ascii_lowercase().as_str() {
+        "light" => "light".to_string(),
+        "dark" => "dark".to_string(),
+        _ => match observed_system.trim().to_ascii_lowercase().as_str() {
+            "dark" => "dark".to_string(),
+            _ => "light".to_string(),
+        },
+    }
+}
+
+fn main_window_bg_color(resolved: &str) -> Color {
+    if resolved.trim().eq_ignore_ascii_case("dark") {
+        Color(13, 14, 17, 255)
+    } else {
+        Color(243, 244, 246, 255)
+    }
+}
+
+fn toast_window_bg_color(resolved: &str) -> Color {
+    if resolved.trim().eq_ignore_ascii_case("dark") {
+        Color(19, 20, 22, 255)
+    } else {
+        Color(255, 255, 255, 255)
+    }
+}
+
+fn apply_window_theme_backgrounds(app: &AppHandle, resolved: &str) {
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.set_background_color(Some(main_window_bg_color(resolved)));
+    }
+    if let Some(toast_win) = app.get_webview_window(TOAST_WINDOW_LABEL) {
+        let _ = toast_win.set_background_color(Some(toast_window_bg_color(resolved)));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WindowThemeChangedAction {
+    Noop,
+    ApplySystem(String),
+    ReassertLocked {
+        locked_pref: String,
+        observed_system: String,
+    },
+}
+
+fn decide_window_theme_changed_action(
+    settings_theme: &str,
+    observed_system: &str,
+    incoming_theme: &str,
+    is_linux: bool,
+) -> WindowThemeChangedAction {
+    let pref = storage::normalize_theme(settings_theme);
+    let next_observed = if incoming_theme.trim().eq_ignore_ascii_case("dark") {
+        "dark"
+    } else {
+        "light"
+    };
+    if pref == "system" {
+        if !observed_system.trim().eq_ignore_ascii_case(next_observed) {
+            return WindowThemeChangedAction::ApplySystem(next_observed.to_string());
+        }
+        return WindowThemeChangedAction::Noop;
+    }
+
+    // On Linux, tao's XDG Desktop Portal listener mutates GTK's global dark preference
+    // and emits ThemeChanged even when the app explicitly locked Light or Dark. Re-assert
+    // the locked preference whenever the incoming theme diverges (never when it already
+    // matches, preventing feedback loops) while recording the real OS theme for later.
+    if is_linux && !pref.eq_ignore_ascii_case(next_observed) {
+        return WindowThemeChangedAction::ReassertLocked {
+            locked_pref: pref,
+            observed_system: next_observed.to_string(),
+        };
+    }
+
+    WindowThemeChangedAction::Noop
+}
+
+async fn apply_app_theme_on_main_thread(app: &AppHandle, state: &AppStateHandle, epoch: u64) {
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let app_main = app.clone();
+    let state_main = state.clone();
+    let scheduled = app.run_on_main_thread(move || {
+        let pref = {
+            let guard = state_main.inner.0.lock().unwrap();
+            if guard.theme_epoch != epoch {
+                let _ = tx.send(());
+                return;
+            }
+            guard.settings.theme.clone()
+        };
+
+        app_main.set_theme(parse_tauri_theme(&pref));
+
+        let observed_from_os = if pref == "system" {
+            app_main
+                .get_webview_window("main")
+                .and_then(|w| w.theme().ok())
+                .map(|t| tauri_theme_to_str(t).to_string())
+        } else {
+            None
+        };
+
+        let resolved = {
+            let mut guard = state_main.inner.0.lock().unwrap();
+            if guard.theme_epoch != epoch {
+                let _ = tx.send(());
+                return;
+            }
+            if let Some(os_theme) = observed_from_os {
+                guard.observed_system_theme = os_theme;
+            }
+            resolve_effective_theme(&pref, &guard.observed_system_theme)
+        };
+
+        apply_window_theme_backgrounds(&app_main, &resolved);
+        let _ = tx.send(());
+    });
+
+    if scheduled.is_ok() {
+        let _ = tokio::time::timeout(Duration::from_millis(500), rx).await;
     }
 }
 
@@ -346,10 +499,14 @@ impl AppStateHandle {
         resolve_language(&pref, detect_system_language())
     }
 
+    fn effective_theme(&self) -> String {
+        self.inner.0.lock().unwrap().effective_theme()
+    }
+
     fn view(&self) -> AppStateSnapshot {
         // Clone state and drop mutex BEFORE scanning PATH on disk.
         let now = Instant::now();
-        let (settings, raw_providers, next_refresh_at, refresh_gradient_level) = {
+        let (settings, resolved_theme, raw_providers, next_refresh_at, refresh_gradient_level) = {
             let guard = self.inner.0.lock().unwrap();
             let mut cloned = BTreeMap::new();
             for &id in ALL_PROVIDERS {
@@ -373,6 +530,7 @@ impl AppStateHandle {
             }
             (
                 guard.settings.clone(),
+                guard.effective_theme(),
                 cloned,
                 guard.next_refresh_utc.map(|dt| dt.to_rfc3339()),
                 guard.refresh_gradient_level,
@@ -424,6 +582,7 @@ impl AppStateHandle {
             snapshot: active.snapshot,
             settings,
             resolved_language,
+            resolved_theme,
             refreshing: active.refreshing,
             last_error: active.last_error,
             cooldown_remaining_secs: active.cooldown_remaining_secs,
@@ -1121,14 +1280,24 @@ fn show_desktop_toast_window(
     let app_clone = app.clone();
     let state_clone = state.clone();
     run_toast_op_on_main_thread(app, move || {
-        let still_current = state_clone
-            .inner
-            .0
-            .lock()
-            .unwrap()
-            .pending_toast_alert
-            .as_ref()
-            .is_some_and(|p| p.seq == target_seq);
+        let (still_current, resolved_theme) = {
+            let mut guard = state_clone.inner.0.lock().unwrap();
+            let current = guard
+                .pending_toast_alert
+                .as_ref()
+                .is_some_and(|p| p.seq == target_seq);
+            let resolved = guard.effective_theme();
+            if current {
+                let live_theme = guard.settings.theme.clone();
+                if let Some(ref mut pending) = guard.pending_toast_alert {
+                    pending.theme = live_theme.clone();
+                    pending.resolved_theme = resolved.clone();
+                }
+                payload.theme = live_theme;
+                payload.resolved_theme = resolved.clone();
+            }
+            (current, resolved)
+        };
         if !still_current {
             return;
         }
@@ -1154,6 +1323,7 @@ fn show_desktop_toast_window(
         }
 
         if let Some(existing) = app_clone.get_webview_window(TOAST_WINDOW_LABEL) {
+            let _ = existing.set_background_color(Some(toast_window_bg_color(&resolved_theme)));
             macos_window::configure_toast_window(&existing);
             position_alert_toast(&existing);
             // Wait for `toast.js` to render & invoke `show_alert_toast_window(seq)` to avoid stale-frame flash.
@@ -1162,6 +1332,7 @@ fn show_desktop_toast_window(
         }
 
         // Lazily create a frameless, non-focusable floating toast window (revealed after first paint).
+        // Intentionally omit `.theme(...)` so the window inherits the app-level theme on Windows (`tao`).
         let builder = WebviewWindowBuilder::new(
             &app_clone,
             TOAST_WINDOW_LABEL,
@@ -1177,7 +1348,7 @@ fn show_desktop_toast_window(
         .focusable(false)
         .visible(false)
         .shadow(true)
-        .background_color(Color(19, 20, 22, 255));
+        .background_color(toast_window_bg_color(&resolved_theme));
 
         if let Ok(win) = builder.build() {
             macos_window::configure_toast_window(&win);
@@ -1454,6 +1625,8 @@ fn trigger_refresh_provider(
             let enabled = guard.settings.low_quota_alert_enabled;
             let thresholds = guard.settings.alert_thresholds.clone();
             let lang = resolve_language(&guard.settings.language, detect_system_language());
+            let theme = guard.settings.theme.clone();
+            let resolved_theme = guard.effective_theme();
             let networked = is_networked_provider(provider_id);
             let in_auto_sweep = sweep_id.is_some()
                 && guard.auto_sweep.active
@@ -1522,6 +1695,8 @@ fn trigger_refresh_provider(
                             seq: 0,
                             items,
                             language: lang.to_string(),
+                            theme,
+                            resolved_theme,
                             is_test: false,
                             triggered_at: Utc::now().to_rfc3339(),
                         })
@@ -2166,7 +2341,13 @@ fn reveal_window(
         guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
         guard.last_show_at = Some(Instant::now());
         guard.last_blur_hide = None;
-        guard.pending_toast_alert.take()
+        let theme = guard.settings.theme.clone();
+        let resolved_theme = guard.effective_theme();
+        guard.pending_toast_alert.take().map(|mut p| {
+            p.theme = theme;
+            p.resolved_theme = resolved_theme;
+            p
+        })
     };
     let seq = pending_alert.as_ref().map(|p| p.seq);
     let app = window.app_handle();
@@ -2536,11 +2717,12 @@ fn set_active_provider(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-fn update_settings(
+async fn update_settings(
     app: AppHandle,
     state: State<'_, AppStateHandle>,
     settings: Option<AppSettings>,
     language: Option<String>,
+    theme: Option<String>,
     refresh_mode: Option<String>,
     random_refresh_tier: Option<String>,
     refresh_interval_minutes: Option<u32>,
@@ -2565,153 +2747,173 @@ fn update_settings(
     update_custom_proxy: Option<String>,
     skipped_update_version: Option<String>,
 ) -> Result<AppStateSnapshot, String> {
-    // Serialize file persistence and in-memory mutation so rapid toggles cannot race.
-    let _io_guard = state.settings_io_lock.lock().unwrap();
+    // Serialize file persistence and in-memory mutation inside a scoped block so the
+    // std::sync::MutexGuard is dropped before any `.await`.
+    let (pinned_val, notify_workers, lang_changed, pinned_changed, notify_updater, theme_epoch) = {
+        let _io_guard = state.settings_io_lock.lock().unwrap();
 
-    let clean = if let Some(full) = settings {
-        full.sanitize()
-    } else {
-        let current = state.inner.0.lock().unwrap().settings.clone();
-        let is_full_flat_payload = language.is_some()
-            && refresh_interval_minutes.is_some()
-            && show_tray_title.is_some()
-            && mask_account.is_some();
+        let clean = if let Some(full) = settings {
+            full.sanitize()
+        } else {
+            let current = state.inner.0.lock().unwrap().settings.clone();
+            let is_full_flat_payload = language.is_some()
+                && refresh_interval_minutes.is_some()
+                && show_tray_title.is_some()
+                && mask_account.is_some();
 
-        let merged = AppSettings {
-            language: language.unwrap_or(current.language),
-            refresh_mode: refresh_mode.unwrap_or(current.refresh_mode),
-            random_refresh_tier: random_refresh_tier.unwrap_or(current.random_refresh_tier),
-            refresh_interval_minutes: refresh_interval_minutes
-                .unwrap_or(current.refresh_interval_minutes),
-            active_provider: active_provider.unwrap_or(current.active_provider),
-            custom_agy_path: if is_full_flat_payload {
-                custom_agy_path
-            } else {
-                custom_agy_path.or(current.custom_agy_path)
-            },
-            custom_codex_path: if is_full_flat_payload {
-                custom_codex_path
-            } else {
-                custom_codex_path.or(current.custom_codex_path)
-            },
-            custom_claude_path: if is_full_flat_payload {
-                custom_claude_path
-            } else {
-                custom_claude_path.or(current.custom_claude_path)
-            },
-            custom_grok_path: if is_full_flat_payload {
-                custom_grok_path
-            } else {
-                custom_grok_path.or(current.custom_grok_path)
-            },
-            custom_kimi_path: if is_full_flat_payload {
-                custom_kimi_path
-            } else {
-                custom_kimi_path.or(current.custom_kimi_path)
-            },
-            custom_minimax_path: if is_full_flat_payload {
-                custom_minimax_path
-            } else {
-                custom_minimax_path.or(current.custom_minimax_path)
-            },
-            custom_codebuddy_path: if is_full_flat_payload {
-                custom_codebuddy_path
-            } else {
-                custom_codebuddy_path.or(current.custom_codebuddy_path)
-            },
-            show_tray_title: show_tray_title.unwrap_or(current.show_tray_title),
-            show_tray_tokens: show_tray_tokens.unwrap_or(current.show_tray_tokens),
-            tray_provider: tray_provider.unwrap_or(current.tray_provider),
-            pinned: pinned.unwrap_or(current.pinned),
-            mask_account: mask_account.unwrap_or(current.mask_account),
-            low_quota_alert_enabled: low_quota_alert_enabled
-                .unwrap_or(current.low_quota_alert_enabled),
-            alert_thresholds: alert_thresholds.unwrap_or(current.alert_thresholds),
-            hidden_providers: hidden_providers.unwrap_or(current.hidden_providers),
-            auto_check_updates: auto_check_updates.unwrap_or(current.auto_check_updates),
-            update_proxy_mode: update_proxy_mode.unwrap_or(current.update_proxy_mode),
-            update_custom_proxy: if is_full_flat_payload {
-                update_custom_proxy
-            } else {
-                update_custom_proxy.or(current.update_custom_proxy)
-            },
-            skipped_update_version: if is_full_flat_payload {
-                skipped_update_version
-            } else {
-                skipped_update_version.or(current.skipped_update_version)
-            },
+            let merged = AppSettings {
+                language: language.unwrap_or(current.language),
+                theme: theme.unwrap_or(current.theme),
+                refresh_mode: refresh_mode.unwrap_or(current.refresh_mode),
+                random_refresh_tier: random_refresh_tier.unwrap_or(current.random_refresh_tier),
+                refresh_interval_minutes: refresh_interval_minutes
+                    .unwrap_or(current.refresh_interval_minutes),
+                active_provider: active_provider.unwrap_or(current.active_provider),
+                custom_agy_path: if is_full_flat_payload {
+                    custom_agy_path
+                } else {
+                    custom_agy_path.or(current.custom_agy_path)
+                },
+                custom_codex_path: if is_full_flat_payload {
+                    custom_codex_path
+                } else {
+                    custom_codex_path.or(current.custom_codex_path)
+                },
+                custom_claude_path: if is_full_flat_payload {
+                    custom_claude_path
+                } else {
+                    custom_claude_path.or(current.custom_claude_path)
+                },
+                custom_grok_path: if is_full_flat_payload {
+                    custom_grok_path
+                } else {
+                    custom_grok_path.or(current.custom_grok_path)
+                },
+                custom_kimi_path: if is_full_flat_payload {
+                    custom_kimi_path
+                } else {
+                    custom_kimi_path.or(current.custom_kimi_path)
+                },
+                custom_minimax_path: if is_full_flat_payload {
+                    custom_minimax_path
+                } else {
+                    custom_minimax_path.or(current.custom_minimax_path)
+                },
+                custom_codebuddy_path: if is_full_flat_payload {
+                    custom_codebuddy_path
+                } else {
+                    custom_codebuddy_path.or(current.custom_codebuddy_path)
+                },
+                show_tray_title: show_tray_title.unwrap_or(current.show_tray_title),
+                show_tray_tokens: show_tray_tokens.unwrap_or(current.show_tray_tokens),
+                tray_provider: tray_provider.unwrap_or(current.tray_provider),
+                pinned: pinned.unwrap_or(current.pinned),
+                mask_account: mask_account.unwrap_or(current.mask_account),
+                low_quota_alert_enabled: low_quota_alert_enabled
+                    .unwrap_or(current.low_quota_alert_enabled),
+                alert_thresholds: alert_thresholds.unwrap_or(current.alert_thresholds),
+                hidden_providers: hidden_providers.unwrap_or(current.hidden_providers),
+                auto_check_updates: auto_check_updates.unwrap_or(current.auto_check_updates),
+                update_proxy_mode: update_proxy_mode.unwrap_or(current.update_proxy_mode),
+                update_custom_proxy: if is_full_flat_payload {
+                    update_custom_proxy
+                } else {
+                    update_custom_proxy.or(current.update_custom_proxy)
+                },
+                skipped_update_version: if is_full_flat_payload {
+                    skipped_update_version
+                } else {
+                    skipped_update_version.or(current.skipped_update_version)
+                },
+            };
+            merged.sanitize()
         };
-        merged.sanitize()
-    };
 
-    storage::save_settings(&clean)?;
+        storage::save_settings(&clean)?;
 
-    let pinned_val = clean.pinned;
-    let (notify_workers, lang_changed, pinned_changed, notify_updater) = {
-        let mut guard = state.inner.0.lock().unwrap();
-        let schedule_changed = guard.settings.refresh_mode != clean.refresh_mode
-            || guard.settings.random_refresh_tier != clean.random_refresh_tier
-            || guard.settings.refresh_interval_minutes != clean.refresh_interval_minutes
-            || guard.settings.hidden_providers != clean.hidden_providers;
-        let tray_tokens_changed = guard.settings.show_tray_tokens != clean.show_tray_tokens;
-        let tray_tokens_enabled = clean.show_tray_tokens;
-        let agy_path_changed = guard.settings.custom_agy_path != clean.custom_agy_path;
-        let codex_path_changed = guard.settings.custom_codex_path != clean.custom_codex_path;
-        let claude_path_changed = guard.settings.custom_claude_path != clean.custom_claude_path;
-        let grok_path_changed = guard.settings.custom_grok_path != clean.custom_grok_path;
-        let kimi_path_changed = guard.settings.custom_kimi_path != clean.custom_kimi_path;
-        let minimax_path_changed =
-            guard.settings.custom_minimax_path != clean.custom_minimax_path;
-        let codebuddy_path_changed =
-            guard.settings.custom_codebuddy_path != clean.custom_codebuddy_path;
-        let lang_changed = guard.settings.language != clean.language;
-        let pinned_changed = guard.settings.pinned != clean.pinned;
-        let alert_changed = guard.settings.low_quota_alert_enabled
-            != clean.low_quota_alert_enabled
-            || guard.settings.alert_thresholds != clean.alert_thresholds;
-        let notify_updater = (!guard.settings.auto_check_updates && clean.auto_check_updates)
-            || (clean.auto_check_updates
-                && (guard.settings.update_proxy_mode != clean.update_proxy_mode
-                    || guard.settings.update_custom_proxy != clean.update_custom_proxy));
+        let pinned_val = clean.pinned;
+        let (notify_workers, lang_changed, pinned_changed, notify_updater, theme_epoch) = {
+            let mut guard = state.inner.0.lock().unwrap();
+            let schedule_changed = guard.settings.refresh_mode != clean.refresh_mode
+                || guard.settings.random_refresh_tier != clean.random_refresh_tier
+                || guard.settings.refresh_interval_minutes != clean.refresh_interval_minutes
+                || guard.settings.hidden_providers != clean.hidden_providers;
+            let tray_tokens_changed = guard.settings.show_tray_tokens != clean.show_tray_tokens;
+            let tray_tokens_enabled = clean.show_tray_tokens;
+            let agy_path_changed = guard.settings.custom_agy_path != clean.custom_agy_path;
+            let codex_path_changed = guard.settings.custom_codex_path != clean.custom_codex_path;
+            let claude_path_changed = guard.settings.custom_claude_path != clean.custom_claude_path;
+            let grok_path_changed = guard.settings.custom_grok_path != clean.custom_grok_path;
+            let kimi_path_changed = guard.settings.custom_kimi_path != clean.custom_kimi_path;
+            let minimax_path_changed =
+                guard.settings.custom_minimax_path != clean.custom_minimax_path;
+            let codebuddy_path_changed =
+                guard.settings.custom_codebuddy_path != clean.custom_codebuddy_path;
+            let lang_changed = guard.settings.language != clean.language;
+            let theme_changed = guard.settings.theme != clean.theme;
+            let pinned_changed = guard.settings.pinned != clean.pinned;
+            let alert_changed = guard.settings.low_quota_alert_enabled
+                != clean.low_quota_alert_enabled
+                || guard.settings.alert_thresholds != clean.alert_thresholds;
+            let notify_updater = (!guard.settings.auto_check_updates && clean.auto_check_updates)
+                || (clean.auto_check_updates
+                    && (guard.settings.update_proxy_mode != clean.update_proxy_mode
+                        || guard.settings.update_custom_proxy != clean.update_custom_proxy));
 
-        guard.settings = clean;
-        for (provider_id, changed) in [
-            (PROVIDER_ANTIGRAVITY, agy_path_changed),
-            (PROVIDER_CODEX, codex_path_changed),
-            (PROVIDER_CLAUDE, claude_path_changed),
-            (PROVIDER_GROK, grok_path_changed),
-            (PROVIDER_KIMI, kimi_path_changed),
-            (PROVIDER_MINIMAX, minimax_path_changed),
-            (PROVIDER_CODEBUDDY, codebuddy_path_changed),
-        ] {
-            if let Some(entry) = guard.providers.get_mut(provider_id) {
-                entry.cooldown_until = None;
-                if changed {
-                    // Allow immediate manual refresh and clear stale path errors after changing a custom binary path.
-                    entry.last_live_fetch = None;
-                    entry.last_error = None;
+            guard.settings = clean;
+            for (provider_id, changed) in [
+                (PROVIDER_ANTIGRAVITY, agy_path_changed),
+                (PROVIDER_CODEX, codex_path_changed),
+                (PROVIDER_CLAUDE, claude_path_changed),
+                (PROVIDER_GROK, grok_path_changed),
+                (PROVIDER_KIMI, kimi_path_changed),
+                (PROVIDER_MINIMAX, minimax_path_changed),
+                (PROVIDER_CODEBUDDY, codebuddy_path_changed),
+            ] {
+                if let Some(entry) = guard.providers.get_mut(provider_id) {
+                    entry.cooldown_until = None;
+                    if changed {
+                        // Allow immediate manual refresh and clear stale path errors after changing a custom binary path.
+                        entry.last_live_fetch = None;
+                        entry.last_error = None;
+                    }
                 }
             }
-        }
-        if schedule_changed {
-            guard.idle_streak = 0;
-            guard.failure_streak = 0;
-            guard.fast_recovery_pending = false;
-            guard.refresh_gradient_level = 0;
-            guard.next_refresh_utc = None;
-            guard.schedule_epoch = guard.schedule_epoch.wrapping_add(1);
-        }
-        if tray_tokens_changed && tray_tokens_enabled {
-            guard.tray_token_epoch = guard.tray_token_epoch.wrapping_add(1);
-        }
-        if alert_changed {
-            guard.alert_tracker.reset();
-        }
+            if schedule_changed {
+                guard.idle_streak = 0;
+                guard.failure_streak = 0;
+                guard.fast_recovery_pending = false;
+                guard.refresh_gradient_level = 0;
+                guard.next_refresh_utc = None;
+                guard.schedule_epoch = guard.schedule_epoch.wrapping_add(1);
+            }
+            if tray_tokens_changed && tray_tokens_enabled {
+                guard.tray_token_epoch = guard.tray_token_epoch.wrapping_add(1);
+            }
+            if alert_changed {
+                guard.alert_tracker.reset();
+            }
+            let theme_epoch = if theme_changed {
+                guard.theme_epoch = guard.theme_epoch.wrapping_add(1);
+                Some(guard.theme_epoch)
+            } else {
+                None
+            };
+            (
+                schedule_changed || (tray_tokens_changed && tray_tokens_enabled),
+                lang_changed,
+                pinned_changed,
+                notify_updater,
+                theme_epoch,
+            )
+        };
         (
-            schedule_changed || (tray_tokens_changed && tray_tokens_enabled),
+            pinned_val,
+            notify_workers,
             lang_changed,
             pinned_changed,
             notify_updater,
+            theme_epoch,
         )
     };
 
@@ -2741,7 +2943,15 @@ fn update_settings(
         }
     }
 
-    Ok(emit_state(&app, state.inner()))
+    // Apply native theme & refresh OS observed_system_theme on the main thread BEFORE
+    // broadcasting or returning AppStateSnapshot so callers never observe a stale
+    // resolved_theme snapshot.
+    if let Some(epoch) = theme_epoch {
+        apply_app_theme_on_main_thread(&app, state.inner(), epoch).await;
+    }
+
+    let emitted = emit_state(&app, state.inner());
+    Ok(emitted)
 }
 
 #[tauri::command]
@@ -3147,11 +3357,17 @@ async fn test_quota_alert(
     let payload = {
         let mut guard = state.inner.0.lock().unwrap();
         let lang = resolve_language(&guard.settings.language, detect_system_language());
+        let theme = guard.settings.theme.clone();
+        let resolved_theme = guard.effective_theme();
         let thresholds = guard.settings.alert_thresholds.clone();
         let active_provider = guard.settings.active_provider.clone();
-        guard
-            .alert_tracker
-            .build_test_payload_for(&active_provider, &thresholds, lang)
+        guard.alert_tracker.build_test_payload_for(
+            &active_provider,
+            &thresholds,
+            lang,
+            &theme,
+            &resolved_theme,
+        )
     };
     let state_handle = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -3164,7 +3380,12 @@ async fn test_quota_alert(
 
 #[tauri::command]
 fn get_pending_alert(state: State<'_, AppStateHandle>) -> Option<QuotaAlertPayload> {
-    state.inner.0.lock().unwrap().pending_toast_alert.clone()
+    let guard = state.inner.0.lock().unwrap();
+    guard.pending_toast_alert.clone().map(|mut payload| {
+        payload.theme = guard.settings.theme.clone();
+        payload.resolved_theme = guard.effective_theme();
+        payload
+    })
 }
 
 #[tauri::command]
@@ -3353,6 +3574,7 @@ pub fn run() {
     }
 
     let initial_pinned = initial_settings.pinned;
+    let initial_theme = initial_settings.theme.clone();
     let initial_has_any_cache = initial_providers
         .iter()
         .filter(|(id, _)| !is_provider_hidden(&initial_settings, id))
@@ -3391,6 +3613,8 @@ pub fn run() {
         pending_toast_alert: None,
         today_tokens: initial_today_tokens,
         tray_token_epoch: 0,
+        observed_system_theme: "light".to_string(),
+        theme_epoch: 0,
     });
 
     let token_index = TokenIndexManager::new_default();
@@ -3409,11 +3633,61 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             if let Some(window) = app.get_webview_window("main") {
+                // 1. Read the genuine OS theme BEFORE calling `set_theme(...)`.
+                if let Ok(os_theme) = window.theme() {
+                    shared.inner.0.lock().unwrap().observed_system_theme =
+                        tauri_theme_to_str(os_theme).to_string();
+                }
+                // 2. Apply initial app-level theme via AppHandle::set_theme.
+                app.handle().set_theme(parse_tauri_theme(&initial_theme));
+                // 3. Sync main window background color immediately before first reveal.
+                let resolved_initial_theme = shared.effective_theme();
+                let _ = window.set_background_color(Some(main_window_bg_color(
+                    &resolved_initial_theme,
+                )));
+
                 let _ = window.set_always_on_top(initial_pinned);
                 macos_window::configure_main_popover_window(&window);
                 let state_for_blur = shared.clone();
                 let win_clone = window.clone();
                 window.on_window_event(move |event| match event {
+                    WindowEvent::ThemeChanged(new_theme) => {
+                        let next_observed = tauri_theme_to_str(*new_theme);
+                        let action = {
+                            let mut guard = state_for_blur.inner.0.lock().unwrap();
+                            let action = decide_window_theme_changed_action(
+                                &guard.settings.theme,
+                                &guard.observed_system_theme,
+                                next_observed,
+                                cfg!(target_os = "linux"),
+                            );
+                            match &action {
+                                WindowThemeChangedAction::ApplySystem(resolved) => {
+                                    guard.observed_system_theme = resolved.clone();
+                                }
+                                WindowThemeChangedAction::ReassertLocked {
+                                    observed_system, ..
+                                } => {
+                                    guard.observed_system_theme = observed_system.clone();
+                                }
+                                WindowThemeChangedAction::Noop => {}
+                            }
+                            action
+                        };
+                        match action {
+                            WindowThemeChangedAction::ApplySystem(resolved) => {
+                                let app_handle = win_clone.app_handle();
+                                apply_window_theme_backgrounds(app_handle, &resolved);
+                                emit_state(app_handle, &state_for_blur);
+                            }
+                            WindowThemeChangedAction::ReassertLocked { locked_pref, .. } => {
+                                let app_handle = win_clone.app_handle();
+                                app_handle.set_theme(parse_tauri_theme(&locked_pref));
+                                apply_window_theme_backgrounds(app_handle, &locked_pref);
+                            }
+                            WindowThemeChangedAction::Noop => {}
+                        }
+                    }
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         {
@@ -3509,6 +3783,8 @@ pub fn run() {
                     }
                     _ => {}
                 });
+            } else {
+                app.handle().set_theme(parse_tauri_theme(&initial_theme));
             }
 
             // Build native system tray icon + localized context menu
@@ -4087,5 +4363,137 @@ mod tests {
             "VibeBar · Today 1.23M | Gemini 7d:93% 5h:100%"
         );
         assert_eq!(append_today_tokens_to_tooltip(base.clone(), None, true), base);
+    }
+
+    #[test]
+    fn theme_helpers_parse_resolve_and_map_window_backgrounds() {
+        // parse_tauri_theme
+        assert_eq!(parse_tauri_theme("light"), Some(tauri::Theme::Light));
+        assert_eq!(parse_tauri_theme(" LIGHT "), Some(tauri::Theme::Light));
+        assert_eq!(parse_tauri_theme("dark"), Some(tauri::Theme::Dark));
+        assert_eq!(parse_tauri_theme("DaRk"), Some(tauri::Theme::Dark));
+        assert_eq!(parse_tauri_theme("system"), None);
+        assert_eq!(parse_tauri_theme("unknown"), None);
+
+        // tauri_theme_to_str
+        assert_eq!(tauri_theme_to_str(tauri::Theme::Dark), "dark");
+        assert_eq!(tauri_theme_to_str(tauri::Theme::Light), "light");
+
+        // resolve_effective_theme
+        assert_eq!(resolve_effective_theme("light", "dark"), "light");
+        assert_eq!(resolve_effective_theme("dark", "light"), "dark");
+        assert_eq!(resolve_effective_theme("system", "dark"), "dark");
+        assert_eq!(resolve_effective_theme("system", "DARK"), "dark");
+        assert_eq!(resolve_effective_theme("system", "light"), "light");
+        assert_eq!(resolve_effective_theme("system", "unknown"), "light");
+        assert_eq!(resolve_effective_theme("invalid", "dark"), "dark");
+
+        // main_window_bg_color & toast_window_bg_color
+        assert_eq!(main_window_bg_color("dark"), Color(13, 14, 17, 255));
+        assert_eq!(main_window_bg_color("DARK"), Color(13, 14, 17, 255));
+        assert_eq!(main_window_bg_color("light"), Color(243, 244, 246, 255));
+        assert_eq!(main_window_bg_color("other"), Color(243, 244, 246, 255));
+
+        assert_eq!(toast_window_bg_color("dark"), Color(19, 20, 22, 255));
+        assert_eq!(toast_window_bg_color("light"), Color(255, 255, 255, 255));
+        assert_eq!(toast_window_bg_color("other"), Color(255, 255, 255, 255));
+    }
+
+    #[test]
+    fn shared_state_view_and_alert_payload_reflect_resolved_theme() {
+        let (handle, _rx) = AppStateHandle::new(SharedState {
+            providers: BTreeMap::new(),
+            settings: AppSettings {
+                theme: "system".to_string(),
+                ..AppSettings::default()
+            },
+            last_auto_sweep_utc: None,
+            last_blur_hide: None,
+            last_show_at: None,
+            window_focus_epoch: 0,
+            last_anchored_pos: None,
+            schedule_epoch: 0,
+            idle_streak: 0,
+            failure_streak: 0,
+            auto_sweep: AutoSweepTracker::default(),
+            sweep_seq: 0,
+            fast_recovery_pending: false,
+            next_refresh_utc: None,
+            refresh_gradient_level: 0,
+            alert_tracker: AlertTracker::default(),
+            toast_seq: 0,
+            pending_toast_alert: None,
+            today_tokens: None,
+            tray_token_epoch: 0,
+            observed_system_theme: "dark".to_string(),
+            theme_epoch: 0,
+        });
+
+        let snap = handle.view();
+        assert_eq!(snap.settings.theme, "system");
+        assert_eq!(snap.resolved_theme, "dark");
+
+        // Switching preference to explicit light overrides observed OS dark theme
+        {
+            let mut guard = handle.inner.0.lock().unwrap();
+            guard.settings.theme = "light".to_string();
+        }
+        assert_eq!(handle.effective_theme(), "light");
+        let snap_light = handle.view();
+        assert_eq!(snap_light.resolved_theme, "light");
+
+        // Serialized AppStateSnapshot includes `resolved_theme`
+        let snap_json = serde_json::to_value(&snap_light).expect("serialize AppStateSnapshot");
+        assert_eq!(snap_json["resolved_theme"], "light");
+        assert_eq!(snap_json["settings"]["theme"], "light");
+
+        // QuotaAlertPayload preserves theme & resolved_theme
+        let alert = QuotaAlertPayload {
+            seq: 1,
+            items: Vec::new(),
+            language: "en".to_string(),
+            theme: snap_light.settings.theme.clone(),
+            resolved_theme: snap_light.resolved_theme.clone(),
+            is_test: true,
+            triggered_at: Utc::now().to_rfc3339(),
+        };
+        let alert_json = serde_json::to_value(&alert).expect("serialize QuotaAlertPayload");
+        assert_eq!(alert_json["theme"], "light");
+        assert_eq!(alert_json["resolved_theme"], "light");
+    }
+
+    #[test]
+    fn window_theme_changed_decision_handles_system_and_linux_lock_reassertion() {
+        // System mode applies only when observed OS theme actually changes.
+        assert_eq!(
+            decide_window_theme_changed_action("system", "light", "dark", false),
+            WindowThemeChangedAction::ApplySystem("dark".to_string())
+        );
+        assert_eq!(
+            decide_window_theme_changed_action("system", "dark", "dark", false),
+            WindowThemeChangedAction::Noop
+        );
+
+        // Non-Linux ignores ThemeChanged when manually locked.
+        assert_eq!(
+            decide_window_theme_changed_action("light", "light", "dark", false),
+            WindowThemeChangedAction::Noop
+        );
+
+        // Linux re-asserts locked preference when OS portal flips away from locked theme,
+        // and records observed_system for when the user returns to "system".
+        assert_eq!(
+            decide_window_theme_changed_action("light", "light", "dark", true),
+            WindowThemeChangedAction::ReassertLocked {
+                locked_pref: "light".to_string(),
+                observed_system: "dark".to_string(),
+            }
+        );
+
+        // Linux does NOT loop when ThemeChanged arrives with the already-locked theme.
+        assert_eq!(
+            decide_window_theme_changed_action("light", "dark", "light", true),
+            WindowThemeChangedAction::Noop
+        );
     }
 }
