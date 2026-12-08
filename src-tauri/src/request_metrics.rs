@@ -5862,7 +5862,20 @@ mod tests {
             .timestamp_millis();
         let prev_hour_start = cur_hour_start - 3_600_000;
 
-        let seed_rows: &[(&str, &str, &str, i64, i64, i64, i64, Option<i64>, Option<i64>, Option<i64>, &str)] = &[
+        type SeedRow<'a> = (
+            &'a str,
+            &'a str,
+            &'a str,
+            i64,
+            i64,
+            i64,
+            i64,
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+            &'a str,
+        );
+        let seed_rows: &[SeedRow<'_>] = &[
             // id, provider, model, ts_ms, input, cached, output, lat, ttft, dec, prec
             // Fast normal request in current hour (200 tok/s, 90% cache hit, 800ms ttft)
             ("r5", "antigravity", "Gemini 4 Neon", cur_hour_start + 5000, 100, 900, 600, Some(3800), Some(800), Some(3000), PRECISION_EXACT),
