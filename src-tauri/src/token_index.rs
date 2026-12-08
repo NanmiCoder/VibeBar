@@ -2198,32 +2198,40 @@ impl TokenIndexManager {
         (report, should_save)
     }
 
-    /// Ultra-lightweight Today total tokens scan for the macOS menu bar watcher.
+    /// Ultra-lightweight Today totals scan for the macOS menu bar watcher and hover preview card.
     /// Only stats files modified since `local_midnight - 1h` and only parses files whose
     /// `(mtime, size)` changed since the previous tick.
-    /// Returns `(today_ymd, total_tokens, any_files_parsed)`.
-    pub fn scan_today_total_tokens(&self, force: bool) -> (String, u64, bool) {
+    /// Returns `(today_ymd, today_totals, any_files_parsed)`.
+    pub fn scan_today_totals(&self, force: bool) -> (String, token_usage::TokenTotals, bool) {
         let before_parsed = self.inner.0.lock().unwrap().stats.files_parsed;
         let _ = self.ensure_synced(ALL_PROVIDERS, 1, force, TODAY_FAST_REUSE_TTL, None);
         let today = Local::now().date_naive();
         let cutoff_sys = token_usage::today_cutoff_system_time(today);
 
-        let (total_tokens, after_parsed) = {
+        let (totals, after_parsed) = {
             let guard = self.inner.0.lock().unwrap();
             let projected = project_from_index(&guard.index, "all", today, cutoff_sys);
-            let sum = projected
-                .events
-                .into_iter()
-                .filter(|ev| ev.local_date == today)
-                .fold(0u64, |acc, ev| acc.saturating_add(ev.totals.total_tokens));
+            let mut sum = token_usage::TokenTotals::default();
+            for ev in projected.events {
+                if ev.local_date == today {
+                    sum.add(&ev.totals);
+                }
+            }
             (sum, guard.stats.files_parsed)
         };
 
         (
             today.format("%Y-%m-%d").to_string(),
-            total_tokens,
+            totals,
             after_parsed > before_parsed,
         )
+    }
+
+    /// Ultra-lightweight Today total tokens scan (wrapper over `scan_today_totals`).
+    #[allow(dead_code)]
+    pub fn scan_today_total_tokens(&self, force: bool) -> (String, u64, bool) {
+        let (date, totals, any_parsed) = self.scan_today_totals(force);
+        (date, totals.total_tokens, any_parsed)
     }
 }
 

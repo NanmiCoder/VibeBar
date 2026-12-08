@@ -397,11 +397,15 @@ mod platform {
     use super::*;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
-        NSApplication, NSEvent, NSFloatingWindowLevel, NSScreen, NSWindow,
+        NSApplication, NSColor, NSEvent, NSFloatingWindowLevel, NSScreen, NSWindow,
         NSWindowCollectionBehavior,
     };
+    use objc2_quartz_core::kCACornerCurveContinuous;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    const MAIN_WINDOW_CORNER_RADIUS: f64 = 18.0;
+    const TOAST_WINDOW_CORNER_RADIUS: f64 = 16.0;
 
     const MAIN_THREAD_QUERY_TIMEOUT: Duration = Duration::from_millis(250);
 
@@ -473,6 +477,37 @@ mod platform {
         });
     }
 
+    fn apply_rounded_window_chrome(
+        ns_window: &NSWindow,
+        radius: f64,
+        layer_bg: Option<(u8, u8, u8)>,
+    ) {
+        ns_window.setOpaque(false);
+        ns_window.setBackgroundColor(Some(&NSColor::clearColor()));
+        ns_window.setHasShadow(true);
+        if let Some(content_view) = ns_window.contentView() {
+            content_view.setWantsLayer(true);
+            if let Some(layer) = content_view.layer() {
+                layer.setCornerRadius(radius);
+                unsafe {
+                    layer.setCornerCurve(kCACornerCurveContinuous);
+                }
+                layer.setMasksToBounds(true);
+                if let Some((r, g, b)) = layer_bg {
+                    let bg = NSColor::colorWithSRGBRed_green_blue_alpha(
+                        f64::from(r) / 255.0,
+                        f64::from(g) / 255.0,
+                        f64::from(b) / 255.0,
+                        1.0,
+                    );
+                    let cg = bg.CGColor();
+                    layer.setBackgroundColor(Some(&cg));
+                }
+            }
+        }
+        ns_window.invalidateShadow();
+    }
+
     fn apply_popover_behavior(ns_window: &NSWindow) {
         let current = ns_window.collectionBehavior().bits();
         let updated = NSWindowCollectionBehavior::from_bits_retain(popover_collection_behavior(
@@ -487,6 +522,7 @@ mod platform {
         if ns_window.level() < NSFloatingWindowLevel {
             ns_window.setLevel(NSFloatingWindowLevel);
         }
+        apply_rounded_window_chrome(ns_window, MAIN_WINDOW_CORNER_RADIUS, None);
     }
 
     fn apply_toast_behavior(ns_window: &NSWindow) {
@@ -497,6 +533,22 @@ mod platform {
             ns_window.setCollectionBehavior(updated);
         }
         ns_window.setHidesOnDeactivate(false);
+        if ns_window.level() < NSFloatingWindowLevel {
+            ns_window.setLevel(NSFloatingWindowLevel);
+        }
+        apply_rounded_window_chrome(ns_window, TOAST_WINDOW_CORNER_RADIUS, None);
+    }
+
+    pub fn apply_main_window_theme_chrome(window: &WebviewWindow, rgb: (u8, u8, u8)) {
+        run_with_ns_window_async(window, move |ns_window, _mtm| {
+            apply_rounded_window_chrome(ns_window, MAIN_WINDOW_CORNER_RADIUS, Some(rgb));
+        });
+    }
+
+    pub fn apply_toast_window_theme_chrome(window: &WebviewWindow, rgb: (u8, u8, u8)) {
+        run_with_ns_window_async(window, move |ns_window, _mtm| {
+            apply_rounded_window_chrome(ns_window, TOAST_WINDOW_CORNER_RADIUS, Some(rgb));
+        });
     }
 
     pub fn configure_main_popover_window(window: &WebviewWindow) {
@@ -602,6 +654,12 @@ mod platform {
 
     pub fn configure_toast_window(_window: &WebviewWindow) {}
 
+    #[allow(dead_code)]
+    pub fn apply_main_window_theme_chrome(_window: &WebviewWindow, _rgb: (u8, u8, u8)) {}
+
+    #[allow(dead_code)]
+    pub fn apply_toast_window_theme_chrome(_window: &WebviewWindow, _rgb: (u8, u8, u8)) {}
+
     pub fn is_on_active_space(_window: &WebviewWindow) -> bool {
         true
     }
@@ -633,6 +691,7 @@ mod platform {
 }
 
 pub use platform::{
+    apply_main_window_theme_chrome, apply_toast_window_theme_chrome,
     configure_main_popover_window, configure_toast_window, is_main_thread, is_on_active_space,
     prepare_popover_for_active_space, reveal_popover_window, reveal_toast_window,
 };

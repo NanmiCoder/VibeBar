@@ -11,6 +11,26 @@
     "minimax",
     "codebuddy",
   ];
+  const QUOTA_TRAY_PROVIDERS = [
+    "antigravity",
+    "codex",
+    "claude",
+    "grok",
+    "kimi",
+    "minimax",
+  ];
+  const SETTINGS_TABS = ["general", "menubar", "clis"];
+
+  // Monochrome template icons matching macOS native menu bar (`tray_render.rs`)
+  const TRAY_PREVIEW_ICONS = {
+    vibebar: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true"><path d="M5.6 17.8a8.5 8.5 0 1 1 12.8 0" stroke="currentColor" stroke-width="3.2" stroke-linecap="butt"/><circle cx="12" cy="12" r="2.7" fill="currentColor"/></svg>`,
+    antigravity: `<svg viewBox="-1 -1 26 26" width="15" height="15" aria-hidden="true"><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="currentColor"/></svg>`,
+    codex: `<svg viewBox="1.6 1.6 20.8 20.8" width="15" height="15" aria-hidden="true"><path d="M9.064 3.344a4.578 4.578 0 012.285-.312c1 .115 1.891.54 2.673 1.275.01.01.024.017.037.021a.09.09 0 00.043 0 4.55 4.55 0 013.046.275l.047.022.116.057a4.581 4.581 0 012.188 2.399c.209.51.313 1.041.315 1.595a4.24 4.24 0 01-.134 1.223.123.123 0 00.03.115c.594.607.988 1.33 1.183 2.17.289 1.425-.007 2.71-.887 3.854l-.136.166a4.548 4.548 0 01-2.201 1.388.123.123 0 00-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838-1.187-.006-2.239-.44-3.157-1.302a.107.107 0 00-.105-.024c-.388.125-.78.143-1.204.138a4.441 4.441 0 01-1.945-.466 4.544 4.544 0 01-1.61-1.335c-.152-.202-.303-.392-.414-.617a5.81 5.81 0 01-.37-.961 4.582 4.582 0 01-.014-2.298.124.124 0 00.006-.056.085.085 0 00-.027-.048 4.467 4.467 0 01-1.034-1.651 3.896 3.896 0 01-.251-1.192 5.189 5.189 0 01.141-1.6c.337-1.112.982-1.985 1.933-2.618.212-.141.413-.251.601-.33.215-.089.43-.164.646-.227a.098.098 0 00.065-.066 4.51 4.51 0 01.829-1.615 4.535 4.535 0 011.837-1.388zm3.482 10.565a.637.637 0 000 1.272h3.636a.637.637 0 100-1.272h-3.636zM8.462 9.23a.637.637 0 00-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 101.095.649l1.454-2.455a.636.636 0 00.005-.64L8.462 9.23z" fill="currentColor" fill-rule="evenodd"/></svg>`,
+    claude: `<svg viewBox="-0.8 -0.8 25.6 25.6" width="15" height="15" aria-hidden="true"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z" fill="currentColor" fill-rule="nonzero"/></svg>`,
+    grok: `<svg viewBox="-1 -1 26 26" width="15" height="15" aria-hidden="true"><path d="M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815" fill="currentColor" fill-rule="evenodd"/></svg>`,
+    kimi: `<svg viewBox="-1 -2.5 26 26" width="15" height="15" aria-hidden="true"><path d="M21.846 0a1.923 1.923 0 110 3.846H20.15a.226.226 0 01-.227-.226V1.923C19.923.861 20.784 0 21.846 0z" fill="currentColor"/><path d="M11.065 11.199l7.257-7.2c.137-.136.06-.41-.116-.41H14.3a.164.164 0 00-.117.051l-7.82 7.756c-.122.12-.302.013-.302-.179V3.82c0-.127-.083-.23-.185-.23H3.186c-.103 0-.186.103-.186.23V19.77c0 .128.083.23.186.23h2.69c.103 0 .186-.102.186-.23v-3.25c0-.069.025-.135.069-.178l2.424-2.406a.158.158 0 01.205-.023l6.484 4.772a7.677 7.677 0 003.453 1.283c.108.012.2-.095.2-.23v-3.06c0-.117-.07-.212-.164-.227a5.028 5.028 0 01-2.027-.807l-5.613-4.064c-.117-.078-.132-.279-.028-.381z" fill="currentColor"/></svg>`,
+    minimax: `<svg viewBox="-0.8 -0.8 25.6 25.6" width="15" height="15" aria-hidden="true"><path d="M16.278 2c1.156 0 2.093.927 2.093 2.07v12.501a.74.74 0 00.744.709.74.74 0 00.743-.709V9.099a2.06 2.06 0 012.071-2.049A2.06 2.06 0 0124 9.1v6.561a.649.649 0 01-.652.645.649.649 0 01-.653-.645V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v7.472a2.037 2.037 0 01-2.048 2.026 2.037 2.037 0 01-2.048-2.026v-12.5a.785.785 0 00-.788-.753.785.785 0 00-.789.752l-.001 15.904A2.037 2.037 0 0113.441 22a2.037 2.037 0 01-2.048-2.026V18.04c0-.356.292-.645.652-.645.36 0 .652.289.652.645v1.934c0 .263.142.506.372.638.23.131.514.131.744 0a.734.734 0 00.372-.638V4.07c0-1.143.937-2.07 2.093-2.07zm-5.674 0c1.156 0 2.093.927 2.093 2.07v11.523a.648.648 0 01-.652.645.648.648 0 01-.652-.645V4.07a.785.785 0 00-.789-.78.785.785 0 00-.789.78v14.013a2.06 2.06 0 01-2.07 2.048 2.06 2.06 0 01-2.071-2.048V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v3.8a2.06 2.06 0 01-2.071 2.049A2.06 2.06 0 010 12.9v-1.378c0-.357.292-.646.652-.646.36 0 .653.29.653.646V12.9c0 .418.343.757.766.757s.766-.339.766-.757V9.099a2.06 2.06 0 012.07-2.048 2.06 2.06 0 012.071 2.048v8.984c0 .419.343.758.767.758.423 0 .766-.339.766-.758V4.07c0-1.143.937-2.07 2.093-2.07z" fill="currentColor" fill-rule="nonzero"/></svg>`,
+  };
 
   const PROVIDER_META = {
     antigravity: {
@@ -301,6 +321,21 @@
       chartMetricTotal: "Local Tokens",
       planLocalTokens: "Local Tokens",
       chartMetricBreakdown: "Today Breakdown",
+      chartModeBreakdown: "Split",
+      chartModeTrend: "Trend",
+      chartModeModels: "Models",
+      chartCacheHitLabel: "Cache Hit",
+      chartTodayChip: (v) => `Today ${v}`,
+      chartTodayBarLabel: "Today",
+      chartModelsCount: (n) => (n === 1 ? "1 model" : `${n} models`),
+      chartModelsEmpty: "No per-model usage data for this range yet.",
+      chartEmptyTodayHint: "No tokens used today.",
+      chartJumpRangeBtn: (rangeLabel, totalStr, hitStr) =>
+        hitStr
+          ? `View ${rangeLabel} · ${totalStr} · ${hitStr} hit`
+          : `View ${rangeLabel} · ${totalStr}`,
+      hoverTotalTokens: "Total",
+      cachePillToggleTitle: "Click to view token usage by model",
       turnsCount: (n) => `${n} turns`,
       avgPrefix: (v) => `avg ${v}`,
       hoverPeak: "Peak",
@@ -323,46 +358,63 @@
       weeklyLabel: "Weekly Limit",
       usedPrefix: (pct) => `Used ${pct}%`,
       modelsCount: (n) => (n === 1 ? "1 model" : `${n} models`),
+      settingsTitle: "Settings",
+      settingsTabGeneral: "General",
+      settingsTabMenubar: "Menu Bar",
+      settingsTabClis: "CLIs & Updates",
+      settingsGroupAppearance: "Appearance & Refresh",
+      settingsGroupAlerts: "Alerts & Privacy",
+      settingsGroupTrayQuota: "Quota Display",
+      settingsGroupTrayTokens: "Today's Tokens",
       settingsLanguage: "Language",
-      settingsLanguageAuto: "Follows OS",
-      settingsLanguageManual: "Manual",
       langAuto: "System",
-      settingsRefresh: "Auto-Refresh Policy",
-      badgeRefreshRandom: "Default · Smart Jitter",
-      badgeRefreshFixed: "Fixed Interval",
-      badgeRefreshManual: "0 Wakeups",
-      modeRandom: "Random",
-      modeFixed: "Fixed",
-      modeManual: "Manual",
+      settingsTheme: "Appearance",
+      themeSystem: "System",
+      themeLight: "Light",
+      themeDark: "Dark",
+      themeBtnTitleSystem: "Theme: System (click for Light)",
+      themeBtnTitleLight: "Theme: Light (click for Dark)",
+      themeBtnTitleDark: "Theme: Dark (click for System)",
+      settingsRefresh: "Auto-Refresh",
       tierActive: "Active",
       tierBalanced: "Balanced",
       tierRelaxed: "Relaxed",
-      helpRefreshRandomHtml: (tierLabel, base, idleMax) =>
-        `Random jitter (<strong>${tierLabel}</strong> ${base}) with irregular seconds. Auto-steps up to ${idleMax} when idle (further on errors), and resets when active.`,
-      helpRefreshFixedHtml: (m) =>
-        `Runs detected official CLIs (<code>agy</code>, <code>codex</code>, <code>claude</code>, <code>grok</code>, <code>kimi</code>, <code>mmx</code>, <code>codebuddy</code>) on a fixed low-frequency interval (every ${m}m).`,
-      helpRefreshManualHtml:
-        "Manual-only mode keeps 0 background wakeups. Runs official CLIs only when you click refresh.",
-      settingsTrayDisplay: "Menu Bar Display",
+      refreshGroupRandom: "Smart Jitter (Recommended)",
+      refreshGroupFixed: "Fixed Interval",
+      refreshGroupManual: "Manual",
+      refreshOptRandomActive: "Active · 12–24m",
+      refreshOptRandomBalanced: "Balanced · 20–40m (Default)",
+      refreshOptRandomRelaxed: "Relaxed · 40–70m",
+      refreshOptFixed: (m) => `Every ${m} min`,
+      refreshOptManual: "Manual only",
+      helpRefreshRandomShort: (base, idleMax) =>
+        `${base} smart jitter · slows to ${idleMax} when idle`,
+      helpRefreshFixedShort: (m) => `Fixed refresh every ${m}m`,
+      helpRefreshManualShort: "Zero background wakeups · manual refresh only",
+      trayPreviewLabel: "Menu Bar Preview",
+      settingsTrayDisplay: "Display Mode",
       trayModeOff: "Off",
-      trayModeQuota: "Quota",
-      trayModeTokens: "Tokens",
-      trayModeBoth: "Both",
-      trayBadgeOff: "Icon Only",
-      trayBadgeQuota: (src) => `Quota · ${src}`,
-      trayBadgeTokens: "Today's Tokens",
-      trayBadgeBoth: (src) => `Quota + Tokens · ${src}`,
-      trayHelpOff: "Icon only in the macOS menu bar, with 0 background token scans.",
-      trayHelpQuota: "macOS menu bar only. Always shows weekly remaining quota for the currently selected CLI.",
-      trayHelpTokens:
-        "macOS menu bar only. Sums today's local tokens across all CLIs (matches All → Today), refreshed offline every 60s.",
-      trayProviderFollows: "Active",
+      trayModeFollow: "Follow Active",
+      trayModeCustom: "Custom",
+      trayMetricLabel: "Quota Metric",
+      trayMetricSub: "Choose which remaining window appears in the menu bar",
+      trayMetricWeekly: "Weekly",
+      trayMetricSession: "5h",
+      trayMetricLowest: "Lowest",
+      trayTokensLabel: "Show Today's Tokens",
+      trayTokensSub: "All CLIs sum · 60s offline scan",
+      trayHelpOffOnly: "Menu bar icon only",
+      trayHelpOffWithTokens: "Quota hidden · showing Today's Tokens only",
+      trayHelpFollow: "Follows the active CLI selected in the sidebar",
+      trayHelpCustom: (n) =>
+        `Pins ${n === 1 ? "1 selected CLI" : `${n} selected CLIs`} in the menu bar`,
+      trayHelpWide: (n) =>
+        `${n} CLIs pinned — 2–4 recommended for notched MacBooks`,
       settingsAlert: "Low-Quota Alert",
-      alertBadgeOff: "Off",
-      alertBadgeOn: (list) => list.map((v) => `≤${v}%`).join(" · "),
+      alertThresholdLabel: "Alert below",
       alertTestBtn: "Test Toast",
       helpAlert:
-        "Toast alert when remaining drops below threshold; floats on desktop when hidden.",
+        "Toast alert when remaining drops below threshold",
       toastWarningTitle: (th) => `Low Quota · ≤${th}%`,
       toastCriticalTitle: (th) => `Critical Quota · ≤${th}%`,
       toastTestTag: "Preview",
@@ -371,13 +423,22 @@
       toastCloseTitle: "Dismiss",
       trustTitle: "Zero-OAuth Compliance Guarantee",
       trustDesc:
-        "All 7 official CLIs (agy, codex, claude, grok, kimi, mmx, codebuddy) run locally with zero credential reading and zero AI API calls from this app. Optional update checks only contact GitHub Releases.",
-      settingsDisplay: "Privacy & CLI Paths",
-      maskAccountLabel: "Privacy mode (mask account)",
-      maskAccountSub: "Hide account email or key for screenshots & demos",
-      cliPathsTitle: "Custom CLI binary paths",
+        "All 7 official CLIs run locally — zero credential reads, zero AI API calls; updates check GitHub only.",
+      launchAtLoginLabel: "Launch at Login",
+      launchAtLoginSub: "Start VibeBar quietly in the menu bar when you sign in",
+      launchAtLoginFailed: (e) => `Failed to update launch at login: ${e}`,
+      maskAccountLabel: "Privacy Mode",
+      maskAccountSub: "Mask account email or key for screenshots & demos",
+      cliPathsTitle: "Custom CLI Paths",
+      cliPathsSummaryAuto: (found, total) =>
+        `Auto-detect · ${found}/${total} detected`,
+      cliPathsSummaryCustom: (custom, found, total) =>
+        `${custom} custom · ${found}/${total} detected`,
       cliPathPlaceholder: (cli) => `Auto-detect (${cli})`,
       cliNotDetected: "Not detected",
+      autoUpdatesLabel: "Auto-check updates",
+      autoUpdatesSub: "Check GitHub Releases automatically on launch",
+      updateProxyLabel: "Update Proxy",
       saveBtn: "Save",
       backBtn: "Back",
       quitBtn: "Quit App",
@@ -407,6 +468,8 @@
       shareRange90d: "90D",
       shareThemeDark: "Obsidian dark card",
       shareThemeLight: "Alabaster light card",
+      shareThemeFollowing: "Following app theme",
+      shareThemeLocked: "Locked override",
       shareCopy: "Copy Image",
       shareCopied: "Copied",
       shareScanningBtn: "Scanning…",
@@ -660,6 +723,21 @@
       chartMetricTotal: "本地消耗",
       planLocalTokens: "本地 Token",
       chartMetricBreakdown: "今日构成",
+      chartModeBreakdown: "构成",
+      chartModeTrend: "趋势",
+      chartModeModels: "按模型",
+      chartCacheHitLabel: "缓存命中",
+      chartTodayChip: (v) => `今日 ${v}`,
+      chartTodayBarLabel: "今日",
+      chartModelsCount: (n) => `${n} 个模型`,
+      chartModelsEmpty: "当前时间段暂无按模型的消耗数据。",
+      chartEmptyTodayHint: "今日暂无消耗",
+      chartJumpRangeBtn: (rangeLabel, totalStr, hitStr) =>
+        hitStr
+          ? `查看 ${rangeLabel} · ${totalStr} · 命中 ${hitStr}`
+          : `查看 ${rangeLabel} · ${totalStr}`,
+      hoverTotalTokens: "总消耗",
+      cachePillToggleTitle: "点击按模型查看 Token 消耗与缓存命中率",
       turnsCount: (n) => `${n} 轮对话`,
       avgPrefix: (v) => `均 ${v}`,
       hoverPeak: "峰值",
@@ -682,46 +760,60 @@
       weeklyLabel: "每周总额度",
       usedPrefix: (pct) => `已用 ${pct}%`,
       modelsCount: (n) => `${n} 个模型`,
+      settingsTitle: "设置",
+      settingsTabGeneral: "通用",
+      settingsTabMenubar: "顶部状态栏",
+      settingsTabClis: "CLI 与更新",
+      settingsGroupAppearance: "外观与刷新",
+      settingsGroupAlerts: "提醒与隐私",
+      settingsGroupTrayQuota: "额度显示",
+      settingsGroupTrayTokens: "今日 Token",
       settingsLanguage: "界面语言",
-      settingsLanguageAuto: "跟随系统",
-      settingsLanguageManual: "手动指定",
       langAuto: "跟随系统",
-      settingsRefresh: "自动刷新策略",
-      badgeRefreshRandom: "默认 · 智能梯度",
-      badgeRefreshFixed: "固定周期",
-      badgeRefreshManual: "零后台唤醒",
-      modeRandom: "随机",
-      modeFixed: "固定",
-      modeManual: "手动",
+      settingsTheme: "外观主题",
+      themeSystem: "跟随系统",
+      themeLight: "亮色",
+      themeDark: "暗色",
+      themeBtnTitleSystem: "主题：跟随系统（点击切换为亮色）",
+      themeBtnTitleLight: "主题：亮色（点击切换为暗色）",
+      themeBtnTitleDark: "主题：暗色（点击切换为跟随系统）",
+      settingsRefresh: "自动刷新",
       tierActive: "活跃",
       tierBalanced: "均衡",
       tierRelaxed: "舒缓",
-      helpRefreshRandomHtml: (tierLabel, base, idleMax) =>
-        `默认随机抖动（<strong>${tierLabel}</strong> ${base}，秒级分散）；额度无变化时最高放缓至 ${idleMax}（异常时进一步退避），活跃后即恢复。`,
-      helpRefreshFixedHtml: (m) =>
-        `按固定低频周期（每 ${m} 分钟）刷新已安装的官方 CLI（<code>agy</code>、<code>codex</code>、<code>claude</code>、<code>grok</code>、<code>kimi</code>、<code>mmx</code>、<code>codebuddy</code>）。`,
-      helpRefreshManualHtml:
-        "手动模式零后台唤醒；仅在你主动点击刷新时调用官方 CLI。",
-      settingsTrayDisplay: "顶部状态栏显示",
+      refreshGroupRandom: "智能刷新（推荐）",
+      refreshGroupFixed: "固定周期",
+      refreshGroupManual: "手动",
+      refreshOptRandomActive: "活跃 · 12–24m",
+      refreshOptRandomBalanced: "均衡 · 20–40m（推荐）",
+      refreshOptRandomRelaxed: "舒缓 · 40–70m",
+      refreshOptFixed: (m) => `每 ${m} 分钟`,
+      refreshOptManual: "仅手动刷新",
+      helpRefreshRandomShort: (base, idleMax) =>
+        `${base} 随机刷新，空闲放缓至 ${idleMax}`,
+      helpRefreshFixedShort: (m) => `每 ${m} 分钟固定刷新`,
+      helpRefreshManualShort: "零后台唤醒，仅手动刷新",
+      trayPreviewLabel: "macOS 顶栏预览",
+      settingsTrayDisplay: "显示模式",
       trayModeOff: "关闭",
-      trayModeQuota: "额度",
-      trayModeTokens: "Token",
-      trayModeBoth: "额度+Token",
-      trayBadgeOff: "仅图标",
-      trayBadgeQuota: (src) => `额度 · ${src}`,
-      trayBadgeTokens: "今日 Token",
-      trayBadgeBoth: (src) => `额度 + Token · ${src}`,
-      trayHelpOff: "仅保留顶部状态栏图标，不显示文字且零后台 Token 扫描。",
-      trayHelpQuota: "仅 macOS 顶栏生效；自动显示当前选中 CLI 的每周剩余额度。",
-      trayHelpTokens:
-        "仅 macOS 顶栏生效；今日 Token 汇总全部 CLI 本地消耗（与「全部 → 今日」一致），每分钟轻量离线更新。",
-      trayProviderFollows: "跟随当前",
+      trayModeFollow: "跟随当前",
+      trayModeCustom: "自选 CLI",
+      trayMetricLabel: "显示指标",
+      trayMetricSub: "决定状态栏优先显示的剩余周期",
+      trayMetricWeekly: "周额度",
+      trayMetricSession: "5小时",
+      trayMetricLowest: "最低优先",
+      trayTokensLabel: "显示今日 Token",
+      trayTokensSub: "全部 CLI 本地汇总 · 每分钟离线更新",
+      trayHelpOffOnly: "仅保留顶栏图标",
+      trayHelpOffWithTokens: "已关闭额度，仅显示今日 Token",
+      trayHelpFollow: "自动跟随侧边栏当前选中的 CLI",
+      trayHelpCustom: (n) => `常驻显示已选的 ${n} 款 CLI 额度`,
+      trayHelpWide: (n) => `已选 ${n} 款，刘海屏建议保留 2–4 款`,
       settingsAlert: "余额报警",
-      alertBadgeOff: "已关闭",
-      alertBadgeOn: (list) => list.map((v) => `≤${v}%`).join(" · "),
+      alertThresholdLabel: "触发阈值",
       alertTestBtn: "试弹",
-      helpAlert:
-        "剩余低于阈值时弹出 Toast 提醒；收起至托盘时自动桌面浮窗提醒。",
+      helpAlert: "剩余低于阈值时弹出 Toast 提醒，托盘态浮窗提示",
       toastWarningTitle: (th) => `余额预警 · ≤${th}%`,
       toastCriticalTitle: (th) => `余额告急 · ≤${th}%`,
       toastTestTag: "演示",
@@ -730,13 +822,22 @@
       toastCloseTitle: "关闭提醒",
       trustTitle: "零封号风险 · 合规架构保障",
       trustDesc:
-        "全部 7 款官方 CLI（agy、codex、claude、grok、kimi、mmx、codebuddy）均在本地直接运行，零凭据读取、绝不请求 AI 厂商接口；仅软件在线更新访问 GitHub Releases。",
-      settingsDisplay: "隐私与 CLI 路径",
-      maskAccountLabel: "隐私模式（遮罩账号）",
-      maskAccountSub: "截图或录屏时自动隐藏真实账号或密钥标识",
-      cliPathsTitle: "自定义 CLI 可执行文件路径",
+        "全部 7 款官方 CLI 均在本地直接运行，零凭据读取、绝不请求 AI 厂商接口；仅在线更新访问 GitHub Releases。",
+      launchAtLoginLabel: "开机自启动",
+      launchAtLoginSub: "登录系统后自动静默常驻顶部状态栏 / 系统托盘",
+      launchAtLoginFailed: (e) => `设置开机自启动失败: ${e}`,
+      maskAccountLabel: "隐私模式",
+      maskAccountSub: "截图或录屏时自动遮罩真实账号或密钥标识",
+      cliPathsTitle: "自定义 CLI 路径",
+      cliPathsSummaryAuto: (found, total) =>
+        `自动探测 · 已检测到 ${found}/${total} 款`,
+      cliPathsSummaryCustom: (custom, found, total) =>
+        `已自定义 ${custom} 项 · ${found}/${total} 已检测`,
       cliPathPlaceholder: (cli) => `留空自动探测 (${cli})`,
       cliNotDetected: "未检测到",
+      autoUpdatesLabel: "自动检查更新",
+      autoUpdatesSub: "启动与定时检查 GitHub Releases 新版本",
+      updateProxyLabel: "更新网络代理",
       saveBtn: "保存",
       backBtn: "返回",
       quitBtn: "退出程序",
@@ -766,6 +867,8 @@
       shareRange90d: "90天",
       shareThemeDark: "暗夜曜石风格",
       shareThemeLight: "瑞士纸白风格",
+      shareThemeFollowing: "跟随应用主题",
+      shareThemeLocked: "已手动锁定",
       shareCopy: "复制图片",
       shareCopied: "已复制",
       shareScanningBtn: "扫描中…",
@@ -859,32 +962,90 @@
     },
   };
 
-  const SHARE_THEME_STORAGE_KEY = "vibebar.shareTheme";
+  const APP_THEME_STORAGE_KEY = "vibebar.appTheme";
+  const SHARE_THEME_OVERRIDE_KEY = "vibebar.shareThemeOverride";
   const HEATMAP_STALE_MS = 180_000;
   const SHARE_REVEAL_MS = 420;
   const SHARE_SCAN_FRAME_MS = 33; // ~30fps low-CPU scan choreography
 
-  function loadPersistedShareTheme() {
-    try {
-      const saved = window.localStorage?.getItem(SHARE_THEME_STORAGE_KEY);
-      if (saved === "alabaster" || saved === "obsidian") return saved;
-    } catch (_) {}
-    return "alabaster";
+  function normalizeAppThemePref(raw) {
+    const v = String(raw || "").trim().toLowerCase();
+    if (v === "light" || v === "dark" || v === "system") return v;
+    return "system";
   }
 
-  function savePersistedShareTheme(theme) {
+  function getSystemResolvedTheme() {
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches
+    ) {
+      return "dark";
+    }
+    return "light";
+  }
+
+  function loadPersistedAppThemePref() {
+    const fromDom = document.documentElement?.dataset?.themePref;
+    if (fromDom === "system" || fromDom === "light" || fromDom === "dark") {
+      return fromDom;
+    }
     try {
-      window.localStorage?.setItem(SHARE_THEME_STORAGE_KEY, theme);
+      return normalizeAppThemePref(window.localStorage?.getItem(APP_THEME_STORAGE_KEY));
+    } catch (_) {
+      return "system";
+    }
+  }
+
+  function savePersistedAppThemePref(pref) {
+    try {
+      window.localStorage?.setItem(APP_THEME_STORAGE_KEY, normalizeAppThemePref(pref));
     } catch (_) {}
   }
+
+  function loadShareThemeOverride() {
+    try {
+      const saved = window.localStorage?.getItem(SHARE_THEME_OVERRIDE_KEY);
+      if (saved === "alabaster" || saved === "obsidian") return saved;
+    } catch (_) {}
+    return null;
+  }
+
+  function saveShareThemeOverride(theme) {
+    try {
+      if (theme === "alabaster" || theme === "obsidian") {
+        window.localStorage?.setItem(SHARE_THEME_OVERRIDE_KEY, theme);
+      } else {
+        window.localStorage?.removeItem(SHARE_THEME_OVERRIDE_KEY);
+      }
+    } catch (_) {}
+  }
+
+  function getAppCardTheme(resolved = state.resolvedTheme) {
+    return resolved === "dark" ? "obsidian" : "alabaster";
+  }
+
+  function resolveShareTheme(resolved = state.resolvedTheme) {
+    return loadShareThemeOverride() || getAppCardTheme(resolved);
+  }
+
+  const initialThemePref = loadPersistedAppThemePref();
+  const initialResolvedTheme =
+    initialThemePref === "light" || initialThemePref === "dark"
+      ? initialThemePref
+      : getSystemResolvedTheme();
 
   const state = {
     view: null,
-    activeView: "overview", // "overview" | "models" | "settings"
-    lastContentView: "overview", // "overview" | "models"
+    activeView: "overview", // "overview" | "models" | "share" | "settings"
+    lastContentView: "overview", // "overview" | "models" | "share"
+    settingsTab: "general", // "general" | "menubar" | "clis"
+    settingsTabThumbInitialized: false,
+    lastCustomTrayProviders: [],
     gaugeWindow: "weekly", // "weekly" | "5h" (weekly prioritized by default)
     tokenScope: "current", // "current" | "all"
     tokenRange: "last_7d", // "today" | "last_7d" | "last_30d"
+    tokenChartMode: "usage", // "usage" | "models"
     tokenSource: "all", // "all" | "antigravity" | "gemini" | "codex" | "claude"
     selectedBarIdx: null,
     currentSeries: [],
@@ -907,6 +1068,8 @@
     lastTokenScopeKey: "",
     pinned: false,
     lang: "en",
+    themePref: initialThemePref, // "system" | "light" | "dark"
+    resolvedTheme: initialResolvedTheme, // "light" | "dark"
     lastQuotaKey: "",
     lastPoolsRenderKey: "",
     lastLeaderRenderKey: "",
@@ -923,13 +1086,14 @@
     saveQueue: Promise.resolve(),
     savePatchSeq: 0,
     pendingSettingsPatch: new Map(),
+    launchAtLoginPending: false,
     dirtyPathInputs: new Set(),
     cooldownDeadlines: new Map(),
     cooldownClearTimer: null,
     shareScope: "all", // "all" | "antigravity" | "codex" | "claude" | "grok" | "kimi" | "minimax" | "codebuddy"
     shareRange: "30d", // "30d" | "90d"
     shareRangeLocked: false,
-    shareTheme: loadPersistedShareTheme(), // "alabaster" | "obsidian"
+    shareTheme: resolveShareTheme(initialResolvedTheme), // "alabaster" | "obsidian"
     heatmapReport: null,
     heatmapStale: false,
     heatmapLastLiveAt: 0,
@@ -1192,6 +1356,109 @@
     }
     const nav = (navigator.language || "en").toLowerCase();
     return nav.startsWith("zh") ? "zh" : "en";
+  }
+
+  const THEME_ICONS = {
+    system: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="5.3" stroke="currentColor" stroke-width="1.45"/><path d="M8 2.7a5.3 5.3 0 0 1 0 10.6V2.7Z" fill="currentColor"/></svg>`,
+    light: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.45"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`,
+    dark: `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true"><path d="M12.8 9.9A5.2 5.2 0 0 1 6.1 3.2a5.4 5.4 0 1 0 6.7 6.7Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/></svg>`,
+  };
+
+  function resolveAppTheme(view) {
+    const pref = normalizeAppThemePref(view?.settings?.theme || state.themePref);
+    if (pref === "light" || pref === "dark") return pref;
+    if (view?.resolved_theme === "dark" || view?.resolved_theme === "light") {
+      return view.resolved_theme;
+    }
+    return getSystemResolvedTheme();
+  }
+
+  function syncShareThemeTooltips() {
+    const dict = t();
+    const override = loadShareThemeOverride();
+    const alabasterBtn = $("share-theme-alabaster");
+    const obsidianBtn = $("share-theme-obsidian");
+    if (alabasterBtn) {
+      const status =
+        state.shareTheme === "alabaster"
+          ? ` (${override === "alabaster" ? dict.shareThemeLocked : dict.shareThemeFollowing})`
+          : "";
+      const label = `${dict.shareThemeLight}${status}`;
+      alabasterBtn.title = label;
+      alabasterBtn.setAttribute("aria-label", label);
+    }
+    if (obsidianBtn) {
+      const status =
+        state.shareTheme === "obsidian"
+          ? ` (${override === "obsidian" ? dict.shareThemeLocked : dict.shareThemeFollowing})`
+          : "";
+      const label = `${dict.shareThemeDark}${status}`;
+      obsidianBtn.title = label;
+      obsidianBtn.setAttribute("aria-label", label);
+    }
+  }
+
+  function getThemeButtonTitle(pref) {
+    const dict = t();
+    if (pref === "light") return dict.themeBtnTitleLight;
+    if (pref === "dark") return dict.themeBtnTitleDark;
+    return dict.themeBtnTitleSystem;
+  }
+
+  function syncThemeControls() {
+    const dict = t();
+    const pref = normalizeAppThemePref(state.themePref);
+
+    const themeBtn = $("btn-theme");
+    if (themeBtn) {
+      const title = getThemeButtonTitle(pref);
+      themeBtn.innerHTML = THEME_ICONS[pref] || THEME_ICONS.system;
+      themeBtn.title = title;
+      themeBtn.setAttribute("aria-label", title);
+      themeBtn.dataset.themePref = pref;
+    }
+
+    document.querySelectorAll("#theme-seg .seg-item").forEach((btn) => {
+      const active = btn.dataset.themeOpt === pref;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+
+    syncShareThemeTooltips();
+  }
+
+  function applyAppTheme(pref, resolved, options = {}) {
+    const normPref = normalizeAppThemePref(pref);
+    const nextResolved =
+      resolved === "dark" || resolved === "light"
+        ? resolved
+        : normPref === "light" || normPref === "dark"
+          ? normPref
+          : getSystemResolvedTheme();
+    const resolvedChanged = state.resolvedTheme !== nextResolved;
+
+    state.themePref = normPref;
+    state.resolvedTheme = nextResolved;
+    document.documentElement.dataset.theme = nextResolved;
+    document.documentElement.dataset.themePref = normPref;
+    savePersistedAppThemePref(normPref);
+
+    syncThemeControls();
+
+    if (resolvedChanged) {
+      const nextShareTheme = resolveShareTheme(nextResolved);
+      if (nextShareTheme !== state.shareTheme) {
+        state.shareTheme = nextShareTheme;
+        if (!options.skipShareRerender && state.activeView === "share") {
+          renderShareView(false);
+        }
+      }
+      // Bust WKWebView's <pattern id="hatch-capsule"> raster cache on theme flip
+      if (!options.skipChartRerender && $("analytics-card")?.childElementCount) {
+        state.animateNextBars = false;
+        renderAnalyticsCard();
+      }
+    }
   }
 
   function getHiddenProviders(view = state.view) {
@@ -1542,16 +1809,7 @@
     if (r30) r30.textContent = dict.shareRange30d;
     const r90 = $("share-range-90d");
     if (r90) r90.textContent = dict.shareRange90d;
-    const thObs = $("share-theme-obsidian");
-    if (thObs) {
-      thObs.title = dict.shareThemeDark;
-      thObs.setAttribute("aria-label", dict.shareThemeDark);
-    }
-    const thAla = $("share-theme-alabaster");
-    if (thAla) {
-      thAla.title = dict.shareThemeLight;
-      thAla.setAttribute("aria-label", dict.shareThemeLight);
-    }
+    syncShareThemeTooltips();
     const copyBtn = $("btn-share-copy");
     const copyLbl = $("btn-share-copy-label");
     if (copyLbl && (!copyBtn || !copyBtn.classList.contains("copied"))) {
@@ -1591,61 +1849,97 @@
     refreshAllBtn.title = dict.refreshAllTitle;
     refreshAllBtn.setAttribute("aria-label", dict.refreshAllTitle);
 
-    $("lbl-language").textContent = dict.settingsLanguage;
-    $("btn-lang-auto").textContent = dict.langAuto;
-    $("lbl-refresh").textContent = dict.settingsRefresh;
-    $("btn-mode-random").textContent = dict.modeRandom;
-    $("btn-mode-fixed").textContent = dict.modeFixed;
-    $("btn-mode-manual").textContent = dict.modeManual;
-    $("lbl-tier-active").textContent = dict.tierActive;
-    $("lbl-tier-balanced").textContent = dict.tierBalanced;
-    $("lbl-tier-relaxed").textContent = dict.tierRelaxed;
+    const setText = (id, text) => {
+      const el = $(id);
+      if (el) el.textContent = text;
+    };
+
+    setText("lbl-settings-title", dict.settingsTitle);
+    setText("lbl-tab-general", dict.settingsTabGeneral);
+    setText("lbl-tab-menubar", dict.settingsTabMenubar);
+    setText("lbl-tab-clis", dict.settingsTabClis);
+    setText("lbl-group-appearance", dict.settingsGroupAppearance);
+    setText("lbl-group-alerts", dict.settingsGroupAlerts);
+    setText("lbl-group-tray-quota", dict.settingsGroupTrayQuota);
+    setText("lbl-group-tray-tokens", dict.settingsGroupTrayTokens);
+
+    setText("lbl-language", dict.settingsLanguage);
+    setText("btn-lang-auto", dict.langAuto);
+    setText("lbl-theme", dict.settingsTheme);
+    setText("btn-theme-system", dict.themeSystem);
+    setText("btn-theme-light", dict.themeLight);
+    setText("btn-theme-dark", dict.themeDark);
+    syncThemeControls();
+
+    setText("lbl-refresh", dict.settingsRefresh);
+    const grpRandom = $("optgrp-refresh-random");
+    if (grpRandom) grpRandom.label = dict.refreshGroupRandom;
+    const grpFixed = $("optgrp-refresh-fixed");
+    if (grpFixed) grpFixed.label = dict.refreshGroupFixed;
+    const grpManual = $("optgrp-refresh-manual");
+    if (grpManual) grpManual.label = dict.refreshGroupManual;
+    setText("opt-refresh-random-active", dict.refreshOptRandomActive);
+    setText("opt-refresh-random-balanced", dict.refreshOptRandomBalanced);
+    setText("opt-refresh-random-relaxed", dict.refreshOptRandomRelaxed);
+    setText("opt-refresh-fixed-15", dict.refreshOptFixed(15));
+    setText("opt-refresh-fixed-30", dict.refreshOptFixed(30));
+    setText("opt-refresh-fixed-60", dict.refreshOptFixed(60));
+    setText("opt-refresh-manual", dict.refreshOptManual);
     if (!state.view) {
       const defMeta = getRandomTierMeta("balanced");
-      $("badge-refresh").textContent = dict.badgeRefreshRandom;
-      $("help-refresh").innerHTML = dict.helpRefreshRandomHtml(
-        escapeHtml(dict[defMeta.labelKey]),
-        defMeta.base,
-        defMeta.idleMax
-      );
+      setText("help-refresh", dict.helpRefreshRandomShort(defMeta.base, defMeta.idleMax));
     }
-    $("lbl-tray-display").textContent = dict.settingsTrayDisplay;
-    $("btn-tray-off").textContent = dict.trayModeOff;
-    $("btn-tray-quota").textContent = dict.trayModeQuota;
-    $("btn-tray-tokens").textContent = dict.trayModeTokens;
-    $("btn-tray-both").textContent = dict.trayModeBoth;
-    $("lbl-updates").textContent = dict.settingsUpdates;
-    $("lbl-auto-updates-wrap").title = dict.autoUpdateTitle;
-    $("btn-proxy-system").textContent = dict.updateProxySystem;
-    $("btn-proxy-custom").textContent = dict.updateProxyCustom;
-    $("btn-proxy-direct").textContent = dict.updateProxyDirect;
-    $("btn-save-proxy").textContent = dict.saveBtn;
-    $("btn-open-release").textContent = dict.updateReleaseBtn;
-    $("lbl-visible-providers").textContent = dict.settingsVisibleProviders;
-    $("lbl-alert").textContent = dict.settingsAlert;
-    $("btn-test-alert").textContent = dict.alertTestBtn;
-    $("help-alert").textContent = dict.helpAlert;
-    $("trust-title").textContent = dict.trustTitle;
-    $("trust-desc").textContent = dict.trustDesc;
 
-    $("lbl-display-section").textContent = dict.settingsDisplay;
-    $("lbl-mask-account").textContent = dict.maskAccountLabel;
-    $("sub-mask-account").textContent = dict.maskAccountSub;
-    $("lbl-cli-paths").textContent = dict.cliPathsTitle;
-    $("opt-agy-path").placeholder = dict.cliPathPlaceholder("agy");
-    $("opt-codex-path").placeholder = dict.cliPathPlaceholder("codex");
-    $("opt-claude-path").placeholder = dict.cliPathPlaceholder("claude");
-    const grokPathEl = $("opt-grok-path");
-    if (grokPathEl) grokPathEl.placeholder = dict.cliPathPlaceholder("grok");
-    const kimiPathEl = $("opt-kimi-path");
-    if (kimiPathEl) kimiPathEl.placeholder = dict.cliPathPlaceholder("kimi");
-    const minimaxPathEl = $("opt-minimax-path");
-    if (minimaxPathEl) minimaxPathEl.placeholder = dict.cliPathPlaceholder("mmx");
-    const codebuddyPathEl = $("opt-codebuddy-path");
-    if (codebuddyPathEl) codebuddyPathEl.placeholder = dict.cliPathPlaceholder("codebuddy");
-    $("btn-save-paths").textContent = dict.saveBtn;
-    $("btn-back").textContent = dict.backBtn;
-    $("btn-quit").textContent = dict.quitBtn;
+    setText("lbl-alert", dict.settingsAlert);
+    setText("lbl-alert-threshold", dict.alertThresholdLabel);
+    setText("btn-test-alert", dict.alertTestBtn);
+    setText("help-alert", dict.helpAlert);
+    setText("lbl-launch-at-login", dict.launchAtLoginLabel);
+    setText("sub-launch-at-login", dict.launchAtLoginSub);
+    setText("lbl-mask-account", dict.maskAccountLabel);
+    setText("sub-mask-account", dict.maskAccountSub);
+
+    setText("lbl-tray-preview", dict.trayPreviewLabel);
+    setText("lbl-tray-display", dict.settingsTrayDisplay);
+    setText("btn-tray-mode-off", dict.trayModeOff);
+    setText("btn-tray-mode-follow", dict.trayModeFollow);
+    setText("btn-tray-mode-custom", dict.trayModeCustom);
+    setText("lbl-tray-metric", dict.trayMetricLabel);
+    setText("sub-tray-metric", dict.trayMetricSub);
+    setText("btn-tray-metric-weekly", dict.trayMetricWeekly);
+    setText("btn-tray-metric-session", dict.trayMetricSession);
+    setText("btn-tray-metric-lowest", dict.trayMetricLowest);
+    setText("lbl-tray-tokens", dict.trayTokensLabel);
+    setText("lbl-tray-tokens-sub", dict.trayTokensSub);
+
+    setText("lbl-visible-providers", dict.settingsVisibleProviders);
+    setText("lbl-cli-paths", dict.cliPathsTitle);
+    setText("lbl-updates", dict.settingsUpdates);
+    setText("lbl-auto-updates", dict.autoUpdatesLabel);
+    setText("sub-auto-updates", dict.autoUpdatesSub);
+    setText("lbl-update-proxy", dict.updateProxyLabel);
+    setText("btn-proxy-system", dict.updateProxySystem);
+    setText("btn-proxy-custom", dict.updateProxyCustom);
+    setText("btn-proxy-direct", dict.updateProxyDirect);
+    setText("btn-save-proxy", dict.saveBtn);
+    setText("btn-open-release", dict.updateReleaseBtn);
+    setText("trust-title", dict.trustTitle);
+    setText("trust-desc", dict.trustDesc);
+
+    const setPlaceholder = (id, text) => {
+      const el = $(id);
+      if (el) el.placeholder = text;
+    };
+    setPlaceholder("opt-agy-path", dict.cliPathPlaceholder("agy"));
+    setPlaceholder("opt-codex-path", dict.cliPathPlaceholder("codex"));
+    setPlaceholder("opt-claude-path", dict.cliPathPlaceholder("claude"));
+    setPlaceholder("opt-grok-path", dict.cliPathPlaceholder("grok"));
+    setPlaceholder("opt-kimi-path", dict.cliPathPlaceholder("kimi"));
+    setPlaceholder("opt-minimax-path", dict.cliPathPlaceholder("mmx"));
+    setPlaceholder("opt-codebuddy-path", dict.cliPathPlaceholder("codebuddy"));
+    setText("btn-save-paths", dict.saveBtn);
+    setText("btn-back", dict.backBtn);
+    setText("btn-quit", dict.quitBtn);
 
     const errRetryBtn = $("btn-error-retry");
     if (errRetryBtn) errRetryBtn.textContent = dict.retryBtn;
@@ -2284,13 +2578,12 @@
       const x2 = (cx + Math.cos(rad) * rOuter).toFixed(2);
       const y2 = (cy - Math.sin(rad) * rOuter).toFixed(2);
       if (scanning) {
-        ticksSvg += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#E4E6EC" stroke-width="5.3" stroke-linecap="round" />`;
-        ticksSvg += `<line class="gauge-tick-sweep" style="--i:${i}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#FF4522" stroke-width="5.3" stroke-linecap="round" />`;
+        ticksSvg += `<line class="gauge-tick-bg" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke-width="5.3" stroke-linecap="round" />`;
+        ticksSvg += `<line class="gauge-tick-sweep" style="--i:${i}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke-width="5.3" stroke-linecap="round" />`;
       } else {
         const active = i < filledTicks;
-        const stroke = active ? "#FF4522" : "#E4E6EC";
         const opacity = active ? (0.82 + (i / totalTicks) * 0.18).toFixed(2) : "1";
-        ticksSvg += `<line class="gauge-tick-live" data-tick-idx="${i}" style="--i:${i}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-opacity="${opacity}" stroke-width="5.3" stroke-linecap="round" />`;
+        ticksSvg += `<line class="gauge-tick-live${active ? " is-active" : ""}" data-tick-idx="${i}" style="--i:${i}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke-opacity="${opacity}" stroke-width="5.3" stroke-linecap="round" />`;
       }
     }
 
@@ -2476,7 +2769,9 @@
       `;
       const settingsBtn = $("btn-inline-settings");
       if (settingsBtn) {
-        settingsBtn.addEventListener("click", () => switchView("settings"));
+        settingsBtn.addEventListener("click", () =>
+          openSettingsTab("clis", { openCliPaths: true })
+        );
       }
       return;
     }
@@ -2617,7 +2912,7 @@
         card.querySelectorAll(".gauge-tick-live").forEach((line) => {
           const i = Number(line.dataset.tickIdx);
           const active = i < targetFilled;
-          line.setAttribute("stroke", active ? "#FF4522" : "#E4E6EC");
+          line.classList.toggle("is-active", active);
           line.setAttribute(
             "stroke-opacity",
             active ? (0.82 + (i / 26) * 0.18).toFixed(2) : "1"
@@ -2807,6 +3102,107 @@
     return niceNorm * mag * 3;
   }
 
+  function getLocalTodayYmd() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function formatShortModelAxisLabel(raw) {
+    let s = String(raw || "").trim();
+    if (!s) return "—";
+    if (s.includes("/")) s = s.split("/").pop() || s;
+    s = s.replace(/\[[^\]]+\]$/g, "").trim();
+    s = s.replace(/[-_](?:20\d{6}|\d{6})$/, "").trim();
+    const gemEffort = s.match(/^gemini\s+[\d.]+\s+([a-z0-9-]+)\s*\(([^)]+)\)$/i);
+    if (gemEffort) {
+      const fam = gemEffort[1];
+      const effRaw = gemEffort[2].trim().toLowerCase();
+      const eff =
+        effRaw === "xhigh"
+          ? "XH"
+          : effRaw === "high"
+            ? "H"
+            : effRaw === "medium"
+              ? "M"
+              : effRaw === "low"
+                ? "L"
+                : effRaw.slice(0, 2).toUpperCase();
+      return `${fam} ${eff}`;
+    }
+    const gemSimple = s.match(/^gemini[-\s]+([\d.]+)[-\s]+([a-z]+)/i);
+    if (gemSimple) return `Gem ${gemSimple[1]} ${gemSimple[2].slice(0, 3)}`;
+    const claudeM = s.match(/^claude[-_\s]+(opus|sonnet|haiku)[-_\s]+([\d]+)[-_]([\d]+)/i);
+    if (claudeM) {
+      const fam = claudeM[1][0].toUpperCase() + claudeM[1].slice(1).toLowerCase();
+      return `${fam} ${claudeM[2]}.${claudeM[3]}`;
+    }
+    const gptM = s.match(/^gpt[-_\s]+([\d.]+)[-_\s]+([a-z0-9]+)/i);
+    if (gptM) {
+      const suffix = gptM[2][0].toUpperCase() + gptM[2].slice(1, 5);
+      return `${gptM[1]} ${suffix}`;
+    }
+    const mmxM = s.match(/^minimax[-_\s]+(.+)$/i);
+    if (mmxM) return mmxM[1].slice(0, 9);
+    const dsM = s.match(/^deepseek[-_\s]+(.+)$/i);
+    if (dsM) {
+      const part = dsM[1].split("-")[0];
+      const cap = part ? part[0].toUpperCase() + part.slice(1, 6) : "";
+      return `DS ${cap}`;
+    }
+    const qwenM = s.match(/^qwen([\d.]*)[-_\s]+([a-z0-9]+)/i);
+    if (qwenM) return `Qwen${qwenM[1]} ${qwenM[2].slice(0, 4).toUpperCase()}`;
+    const stepM = s.match(/^step[-_\s]+([\d.]+)/i);
+    if (stepM) return `Step ${stepM[1]}`;
+    if (s.length <= 10) return s;
+    return `${s.slice(0, 9)}…`;
+  }
+
+  function getHitToneClass(rate) {
+    if (rate == null) return "";
+    if (rate >= 70) return "hit-high";
+    if (rate >= 35) return "hit-mid";
+    return "hit-low";
+  }
+
+  function buildModelUsageSeries(rangeData, sourceTotals) {
+    if (!rangeData) return [];
+    const effectiveSrc = getEffectiveTokenSource();
+    const rawModels = rangeData.models || [];
+    const filtered =
+      effectiveSrc === "all"
+        ? rawModels
+        : rawModels.filter((m) => String(m.source || "").toLowerCase() === effectiveSrc);
+    const sorted = [...filtered]
+      .filter((m) => (m?.totals?.total_tokens || 0) > 0)
+      .sort((a, b) => (b.totals?.total_tokens || 0) - (a.totals?.total_tokens || 0))
+      .slice(0, 7);
+    const grandTotal =
+      (sourceTotals?.total_tokens || 0) > 0
+        ? sourceTotals.total_tokens
+        : sorted.reduce((acc, m) => acc + (m.totals?.total_tokens || 0), 0);
+
+    return sorted.map((m) => {
+      const mt = m.totals || {};
+      const hitPct = computeCacheHitRate(mt);
+      const tokTotal = mt.total_tokens || 0;
+      return {
+        label: formatShortModelAxisLabel(m.model),
+        detail: m.model,
+        title: m.model,
+        value: tokTotal,
+        cacheHitPct: hitPct,
+        sharePct: grandTotal > 0 ? (tokTotal / grandTotal) * 100 : 0,
+        stats: mt,
+        breakdown: [],
+        isModelItem: true,
+        isToday: false,
+      };
+    });
+  }
+
   function buildChartSeries(rangeData, sourceTotals) {
     const dict = t();
     if (!rangeData || !sourceTotals) return [];
@@ -2827,10 +3223,12 @@
         cacheHitPct: it.showHit ? todayHitPct : null,
         stats: null,
         breakdown: [],
+        isToday: false,
       }));
     }
 
     const daily = rangeData.daily || [];
+    const todayYmd = getLocalTodayYmd();
     const src = getEffectiveTokenSource();
     const pickVal = (d) => {
       if (src === "antigravity") return d.antigravity_tokens || 0;
@@ -2911,15 +3309,17 @@
         const dt = parseMonthDayDate(d.date);
         const wd = dt ? dict.weekdays[dt.getDay()] : d.date;
         const mmdd = d.date.length === 10 ? d.date.slice(5) : d.date;
+        const isTodayBar = d.date === todayYmd;
         const stats = sumSliceTotals([d]);
         return {
-          label: wd,
-          detail: mmdd,
-          title: `${wd} · ${mmdd}`,
+          label: isTodayBar ? dict.chartTodayBarLabel : wd,
+          detail: isTodayBar ? `${dict.chartTodayBarLabel} · ${mmdd}` : mmdd,
+          title: isTodayBar ? `${dict.chartTodayBarLabel} · ${mmdd}` : `${wd} · ${mmdd}`,
           value: pickVal(d),
           stats,
           cacheHitPct: computeCacheHitRate(stats),
           breakdown: collectBreakdown([d]),
+          isToday: isTodayBar,
         };
       });
     } else {
@@ -2943,6 +3343,7 @@
           stats,
           cacheHitPct: computeCacheHitRate(stats),
           breakdown: collectBreakdown(slice),
+          isToday: lastRaw === todayYmd,
         });
       }
     }
@@ -2954,13 +3355,14 @@
     }));
   }
 
-  function renderHatchedCapsuleSvg(series, selectedIdx, animateBars = false) {
+  function renderHatchedCapsuleSvg(series, selectedIdx, animateBars = false, opts = {}) {
     const dict = t();
+    const isModelMode = opts.mode === "models";
     const W = 432;
-    const H = 172;
+    const H = 176;
     const padL = 42;
     const padR = 12;
-    const padT = 12;
+    const padT = 22;
     const padB = 24;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
@@ -2971,19 +3373,23 @@
     const avgVal = nonZero.length
       ? nonZero.reduce((a, b) => a + b.value, 0) / nonZero.length
       : 0;
+    let peakIdx = 0;
+    series.forEach((s, idx) => {
+      if (s.value > series[peakIdx].value) peakIdx = idx;
+    });
 
     const yTicks = [0, maxVal / 3, (maxVal * 2) / 3, maxVal];
-    let yAxisSvg = `<line x1="${padL}" y1="${(padT + plotH).toFixed(1)}" x2="${W - padR}" y2="${(padT + plotH).toFixed(1)}" stroke="#141518" stroke-opacity="0.06" stroke-width="1" />`;
+    let yAxisSvg = `<line class="chart-baseline" x1="${padL}" y1="${(padT + plotH).toFixed(1)}" x2="${W - padR}" y2="${(padT + plotH).toFixed(1)}" />`;
     yTicks.forEach((v, idx) => {
       const y = (padT + plotH - (v / maxVal) * plotH).toFixed(1);
-      yAxisSvg += `<text x="${padL - 8}" y="${Number(y) + 3.5}" text-anchor="end" font-size="9.5" font-family="SF Mono, ui-monospace, Consolas, Menlo, monospace" fill="#9CA3AF">${escapeHtml(
+      yAxisSvg += `<text class="chart-y-label" x="${padL - 8}" y="${Number(y) + 3.5}" text-anchor="end" font-size="9.5" font-family="SF Mono, ui-monospace, Consolas, Menlo, monospace">${escapeHtml(
         idx === 0 ? "0" : formatAxisTokens(v)
       )}</text>`;
     });
 
     const count = series.length;
     const slotW = plotW / Math.max(count, 1);
-    const barW = Math.min(28, Math.max(18, slotW * 0.56));
+    const barW = Math.min(28, Math.max(18, slotW * 0.52));
     const rx = (barW / 2).toFixed(1);
     const minBarH = Math.max(18, barW * 0.72);
 
@@ -2991,31 +3397,51 @@
     series.forEach((item, i) => {
       const cx = padL + slotW * (i + 0.5);
       const x = (cx - barW / 2).toFixed(1);
-      const rawH = item.value > 0 ? (item.value / maxVal) * plotH : 0;
-      const barH = item.value > 0 ? Math.max(minBarH, rawH) : 10;
+      const hasBar = item.value > 0;
+      const rawH = hasBar ? (item.value / maxVal) * plotH : 0;
+      const barH = hasBar ? Math.max(minBarH, rawH) : 10;
       const y = (padT + plotH - barH).toFixed(1);
       const isSelected = i === selectedIdx;
-      const fill =
-        item.value === 0
-          ? "#ECEEF2"
-          : isSelected
-            ? "#FF4522"
-            : "url(#hatch-capsule)";
-      const labelColor = isSelected ? "#141518" : "#8B919D";
-      const labelWeight = isSelected ? "700" : "500";
-      const fontSize = count > 8 ? "8.5" : "10";
+      const barStateClass = !hasBar
+        ? "chart-bar-zero"
+        : isSelected
+          ? "chart-bar-selected"
+          : "";
+      const fillAttr = !hasBar ? "" : ' fill="url(#hatch-capsule)"';
+      const fontSize = count > 8 ? "8.5" : count >= 6 ? "9" : "10";
+
+      // Direct token value label above each bar (30D keeps non-peak bars quiet until hovered/selected)
+      let valLabelText = "";
+      let valOnlyActive = false;
+      if (isModelMode) {
+        valLabelText = item.value > 0 ? formatTokens(item.value) : "0";
+      } else if (state.tokenRange === "today") {
+        valLabelText = item.value > 0 ? formatTokens(item.value) : "0";
+      } else if (state.tokenRange === "last_7d") {
+        valLabelText = item.value > 0 ? formatAxisTokens(item.value) : "";
+      } else if (item.value > 0) {
+        valLabelText = formatAxisTokens(item.value);
+        valOnlyActive = !isSelected && i !== peakIdx;
+      }
+
+      const valLabelY = Math.max(11, Number(y) - 6).toFixed(1);
+      const valLabelSvg = valLabelText
+        ? `<text class="bar-val chart-bar-val ${isSelected ? "is-selected" : ""} ${valOnlyActive ? "only-active" : ""}" x="${cx.toFixed(1)}" y="${valLabelY}" text-anchor="middle" font-size="${count > 6 ? "8.5" : "9.5"}">${escapeHtml(valLabelText)}</text>`
+        : "";
 
       barsSvg += `
         <g class="bar-hit ${isSelected ? "selected" : ""}" data-bar-idx="${i}">
-          <rect x="${(cx - slotW / 2).toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH + padB}" fill="transparent" />
-          <rect class="bar-shape ${animateBars ? "bar-rise" : ""}" style="--bar-idx:${i}" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="${rx}" ry="${rx}" fill="${fill}" />
-          <text class="bar-label" x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="${fontSize}" font-weight="${labelWeight}" fill="${labelColor}">${escapeHtml(item.label)}</text>
+          <rect x="${(cx - slotW / 2).toFixed(1)}" y="${padT - 12}" width="${slotW.toFixed(1)}" height="${plotH + padB + 12}" fill="transparent" />
+          <rect class="bar-shape ${barStateClass} ${animateBars ? "bar-rise" : ""}" style="--bar-idx:${i}" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="${rx}" ry="${rx}"${fillAttr} />
+          ${valLabelSvg}
+          <text class="bar-label chart-bar-label ${item.isToday ? "is-today" : ""} ${isSelected ? "is-selected" : ""}" x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="${fontSize}">${escapeHtml(item.label)}</text>
         </g>
       `;
     });
 
-    let avgOverlaySvg = "";
-    if (avgVal > 0 && state.tokenRange !== "today") {
+    let avgLineBgSvg = "";
+    let avgPillOverlaySvg = "";
+    if (!isModelMode && avgVal > 0 && state.tokenRange !== "today") {
       const avgY = Math.max(
         padT + 11,
         Math.min(padT + plotH - 12, padT + plotH - (avgVal / maxVal) * plotH)
@@ -3023,10 +3449,10 @@
       const tagText = dict.avgPrefix(formatAxisTokens(avgVal));
       const tagW = Math.max(52, measurePillTextWidth(tagText) + 16);
       const tagX = W - padR - tagW + 2;
-      avgOverlaySvg = `
-        <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${tagX - 5}" y2="${avgY.toFixed(1)}" stroke="#8B919D" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="2.5 3.5" />
-        <rect x="${tagX.toFixed(1)}" y="${(avgY - 9.5).toFixed(1)}" width="${tagW.toFixed(1)}" height="19" rx="9.5" fill="#141518" />
-        <text x="${(tagX + tagW / 2).toFixed(1)}" y="${(avgY + 3.4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" font-family="SF Mono, ui-monospace, Consolas, Menlo, monospace" fill="#FFFFFF">${escapeHtml(tagText)}</text>
+      avgLineBgSvg = `<line class="chart-avg-line" x1="${padL}" y1="${avgY.toFixed(1)}" x2="${tagX - 5}" y2="${avgY.toFixed(1)}" />`;
+      avgPillOverlaySvg = `
+        <rect class="chart-avg-pill" x="${tagX.toFixed(1)}" y="${(avgY - 9.5).toFixed(1)}" width="${tagW.toFixed(1)}" height="19" rx="9.5" />
+        <text class="chart-avg-pill-text" x="${(tagX + tagW / 2).toFixed(1)}" y="${(avgY + 3.4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="600" font-family="SF Mono, ui-monospace, Consolas, Menlo, monospace">${escapeHtml(tagText)}</text>
       `;
     }
 
@@ -3034,13 +3460,14 @@
       <svg class="capsule-chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
         <defs>
           <pattern id="hatch-capsule" width="6" height="6" patternTransform="rotate(-45)" patternUnits="userSpaceOnUse">
-            <rect width="6" height="6" fill="#E7E9EF" />
-            <line x1="0" y1="0" x2="0" y2="6" stroke="#C9CED8" stroke-width="2" />
+            <rect class="chart-hatch-bg" width="6" height="6" />
+            <line class="chart-hatch-stripe" x1="0" y1="0" x2="0" y2="6" stroke-width="2" />
           </pattern>
         </defs>
         ${yAxisSvg}
+        ${avgLineBgSvg}
         ${barsSvg}
-        ${avgOverlaySvg}
+        ${avgPillOverlaySvg}
       </svg>
     `;
   }
@@ -3227,11 +3654,78 @@
     `;
   }
 
+  function renderMiniPillsGridHtml(pillTotals, dict, opts = {}) {
+    const hitPct = computeCacheHitRate(pillTotals);
+    const hitStr = formatCacheHitPct(hitPct);
+    const hitTone = getHitToneClass(hitPct);
+    const hitTagHtml = hitStr
+      ? `<span class="mini-pill-hit-tag ${hitTone}">${escapeHtml(hitStr)}</span>`
+      : "";
+    const clickableCls = opts.clickableCache ? "is-clickable" : "";
+    const cacheTitle = opts.clickableCache ? ` title="${escapeHtml(dict.cachePillToggleTitle)}"` : "";
+    const cacheAttr = opts.clickableCache ? ' data-toggle-model-hit="1" role="button" tabindex="0"' : "";
+
+    return `
+      <div class="mini-pills-grid ${opts.fadeClass || ""}" id="analytics-mini-pills">
+        <div class="mini-pill-card">
+          <span class="mini-pill-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+              <path d="M8 12.5V3.5M4.5 7L8 3.5 11.5 7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <div class="mini-pill-copy">
+            <span class="mini-pill-lbl">${escapeHtml(dict.tokInput)}</span>
+            <span class="mini-pill-val" data-pill-val="input">${escapeHtml(formatTokens(pillTotals?.input_tokens || 0))}</span>
+          </div>
+        </div>
+
+        <div class="mini-pill-card">
+          <span class="mini-pill-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+              <path d="M8 3.5v9M4.5 9L8 12.5 11.5 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </span>
+          <div class="mini-pill-copy">
+            <span class="mini-pill-lbl">${escapeHtml(dict.tokOutput)}</span>
+            <span class="mini-pill-val" data-pill-val="output">${escapeHtml(formatTokens(pillTotals?.output_tokens || 0))}</span>
+          </div>
+        </div>
+
+        <div class="mini-pill-card">
+          <span class="mini-pill-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+              <circle cx="8" cy="7" r="3.6" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M6.4 12.6h3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <div class="mini-pill-copy">
+            <span class="mini-pill-lbl">${escapeHtml(dict.tokReason)}</span>
+            <span class="mini-pill-val" data-pill-val="reason">${escapeHtml(formatTokens(pillTotals?.reasoning_tokens || 0))}</span>
+          </div>
+        </div>
+
+        <div class="mini-pill-card featured ${clickableCls}"${cacheAttr}${cacheTitle}>
+          <span class="mini-pill-icon" aria-hidden="true">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+              <ellipse cx="8" cy="4.8" rx="4.5" ry="2" stroke="currentColor" stroke-width="1.5"/>
+              <path d="M3.5 4.8v6.4c0 1.1 2 2 4.5 2s4.5-.9 4.5-2V4.8" stroke="currentColor" stroke-width="1.5"/>
+            </svg>
+          </span>
+          <div class="mini-pill-copy">
+            <span class="mini-pill-lbl" data-pill-lbl="cache">${escapeHtml(dict.tokCache)}${hitTagHtml}</span>
+            <span class="mini-pill-val" data-pill-val="cache">${escapeHtml(formatTokens(pillTotals?.cached_input_tokens || 0))}</span>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderAnalyticsCard() {
     const dict = t();
     const card = $("analytics-card");
     const rangeData = getActiveRangeData();
     const totals = getSourceTotals(rangeData);
+    const isModelMode = state.tokenChartMode === "models";
     const metricLabel =
       state.tokenRange === "today"
         ? dict.chartMetricBreakdown
@@ -3252,6 +3746,10 @@
           </div>
         </div>
         <div class="analytics-head-controls">
+          <div class="chart-mode-pills" role="radiogroup">
+            <button type="button" class="chart-mode-btn ${!isModelMode ? "active" : ""}" data-chart-mode="usage" aria-checked="${!isModelMode}">${escapeHtml(state.tokenRange === "today" ? dict.chartModeBreakdown : dict.chartModeTrend)}</button>
+            <button type="button" class="chart-mode-btn ${isModelMode ? "active" : ""}" data-chart-mode="models" aria-checked="${isModelMode}">${escapeHtml(dict.chartModeModels)}</button>
+          </div>
           <div class="range-pills" role="radiogroup">
             <span class="seg-thumb light" aria-hidden="true"></span>
             <button type="button" class="range-btn ${state.tokenRange === "today" ? "active" : ""}" data-range="today">${escapeHtml(dict.rangeToday)}</button>
@@ -3275,10 +3773,28 @@
     }
 
     if (!totals || totals.total_tokens === 0) {
+      let jumpBtnHtml = "";
+      if (state.tokenRange === "today" && state.tokenReport) {
+        const altRange =
+          (getSourceTotals(state.tokenReport.last_7d)?.total_tokens || 0) > 0
+            ? "last_7d"
+            : (getSourceTotals(state.tokenReport.last_30d)?.total_tokens || 0) > 0
+              ? "last_30d"
+              : null;
+        if (altRange) {
+          const altTotals = getSourceTotals(state.tokenReport[altRange]);
+          const altHit = formatCacheHitPct(computeCacheHitRate(altTotals));
+          const altLbl = altRange === "last_7d" ? dict.range7d : dict.range30d;
+          jumpBtnHtml = `<button type="button" class="pill-btn-light pill-btn-sm chart-empty-jump-btn" data-jump-range="${altRange}">${escapeHtml(
+            dict.chartJumpRangeBtn(altLbl, formatTokens(altTotals.total_tokens), altHit)
+          )}</button>`;
+        }
+      }
       card.innerHTML = `
         ${headerHtml}
         <div class="inline-state-box">
-          <span>${escapeHtml(dict.tokensEmpty)}</span>
+          <span>${escapeHtml(state.tokenRange === "today" && jumpBtnHtml ? dict.chartEmptyTodayHint : dict.tokensEmpty)}</span>
+          ${jumpBtnHtml}
         </div>
       `;
       state.currentSeries = [];
@@ -3286,7 +3802,31 @@
       return;
     }
 
-    const series = buildChartSeries(rangeData, totals);
+    const overallHitPct = computeCacheHitRate(totals);
+    const overallHitStr = formatCacheHitPct(overallHitPct);
+    const overallHitTone = getHitToneClass(overallHitPct);
+    const todayTotalsForSource = getSourceTotals(state.tokenReport?.today);
+    const showTodayChip =
+      state.tokenRange !== "today" &&
+      todayTotalsForSource &&
+      (todayTotalsForSource.total_tokens || 0) > 0;
+
+    const series = isModelMode
+      ? buildModelUsageSeries(rangeData, totals)
+      : buildChartSeries(rangeData, totals);
+
+    if (isModelMode && !series.length) {
+      card.innerHTML = `
+        ${headerHtml}
+        <div class="inline-state-box">
+          <span>${escapeHtml(dict.chartModelsEmpty)}</span>
+        </div>
+      `;
+      state.currentSeries = [];
+      wireAnalyticsControls(card);
+      return;
+    }
+
     state.currentSeries = series;
     let peakIdx = 0;
     series.forEach((s, idx) => {
@@ -3300,14 +3840,39 @@
       total: series.reduce((acc, item) => acc + item.value, 0),
       avgVal,
       peakIdx,
-      isToday: state.tokenRange === "today",
+      isToday: !isModelMode && state.tokenRange === "today",
+      isModelMode,
+      overallHitPct,
     };
+
+    const defaultIdx = isModelMode ? 0 : peakIdx;
     const selectedIdx =
       state.selectedBarIdx != null && state.selectedBarIdx < series.length
         ? state.selectedBarIdx
-        : peakIdx;
+        : defaultIdx;
     const selectedItem = series[selectedIdx] || series[0];
     const fadeClass = state.justHydratedTokens ? "data-fade-in" : "";
+
+    const leftMetaChipHtml = isModelMode
+      ? `<span class="chart-metric-chip">${escapeHtml(dict.chartModelsCount(series.length))}</span>
+         <span class="chart-model-focus-note" id="chart-model-focus-note" title="${escapeHtml(selectedItem.detail)}">${escapeHtml(selectedItem.label)}</span>`
+      : showTodayChip
+        ? `<button type="button" class="chart-metric-chip chart-today-jump" data-jump-range="today" title="${escapeHtml(dict.rangeToday)}">${escapeHtml(dict.chartTodayChip(formatTokens(todayTotalsForSource.total_tokens)))}</button>
+           <span class="chart-metric-chip">${escapeHtml(dict.turnsCount(totals.turns))}</span>`
+        : `<span class="chart-metric-chip">${escapeHtml(dict.turnsCount(totals.turns))}</span>`;
+
+    const rightHeroHtml = overallHitStr
+      ? `<button type="button" class="chart-hit-hero ${overallHitTone}" data-toggle-model-hit="1" title="${escapeHtml(dict.cachePillToggleTitle)}">
+           <span class="chart-hit-dot" aria-hidden="true"></span>
+           <span>${escapeHtml(dict.chartCacheHitLabel)}</span>
+           <span class="chart-hit-val">${escapeHtml(overallHitStr)}</span>
+         </button>`
+      : `<span class="chart-selected-readout">${escapeHtml(
+          `${selectedItem.detail} · ${formatTokens(selectedItem.value)}`
+        )}</span>`;
+
+    const pillTotals =
+      isModelMode && selectedItem?.stats ? selectedItem.stats : totals;
 
     card.innerHTML = `
       ${headerHtml}
@@ -3315,71 +3880,26 @@
       <div class="chart-subbar ${fadeClass}">
         <div class="chart-legend-left">
           <span class="legend-sq"></span>
-          <span class="chart-metric-name">${escapeHtml(metricLabel)}</span>
-          <span class="chart-metric-chip">${escapeHtml(formatTokens(totals.total_tokens))}</span>
-          <span class="chart-metric-chip">${escapeHtml(dict.turnsCount(totals.turns))}</span>
+          <span class="chart-hero-total">${escapeHtml(formatTokens(totals.total_tokens))}</span>
+          ${leftMetaChipHtml}
         </div>
-        <span class="chart-selected-readout">${escapeHtml(
-          `${selectedItem.detail} · ${formatTokens(selectedItem.value)}`
-        )}</span>
+        ${rightHeroHtml}
       </div>
 
       <div class="chart-stage ${fadeClass}">
-        ${renderHatchedCapsuleSvg(series, selectedIdx, state.animateNextBars || state.justHydratedTokens)}
+        ${renderHatchedCapsuleSvg(
+          series,
+          selectedIdx,
+          state.animateNextBars || state.justHydratedTokens,
+          { mode: isModelMode ? "models" : "usage", overallHitPct }
+        )}
         <div class="chart-hover-card" id="chart-hover-card" role="tooltip" aria-hidden="true"></div>
       </div>
 
-      <div class="mini-pills-grid ${fadeClass}">
-        <div class="mini-pill-card">
-          <span class="mini-pill-icon" aria-hidden="true">
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-              <path d="M8 12.5V3.5M4.5 7L8 3.5 11.5 7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </span>
-          <div class="mini-pill-copy">
-            <span class="mini-pill-lbl">${escapeHtml(dict.tokInput)}</span>
-            <span class="mini-pill-val">${escapeHtml(formatTokens(totals.input_tokens))}</span>
-          </div>
-        </div>
-
-        <div class="mini-pill-card">
-          <span class="mini-pill-icon" aria-hidden="true">
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-              <path d="M8 3.5v9M4.5 9L8 12.5 11.5 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </span>
-          <div class="mini-pill-copy">
-            <span class="mini-pill-lbl">${escapeHtml(dict.tokOutput)}</span>
-            <span class="mini-pill-val">${escapeHtml(formatTokens(totals.output_tokens))}</span>
-          </div>
-        </div>
-
-        <div class="mini-pill-card">
-          <span class="mini-pill-icon" aria-hidden="true">
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-              <circle cx="8" cy="7" r="3.6" stroke="currentColor" stroke-width="1.5"/>
-              <path d="M6.4 12.6h3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-            </svg>
-          </span>
-          <div class="mini-pill-copy">
-            <span class="mini-pill-lbl">${escapeHtml(dict.tokReason)}</span>
-            <span class="mini-pill-val">${escapeHtml(formatTokens(totals.reasoning_tokens))}</span>
-          </div>
-        </div>
-
-        <div class="mini-pill-card featured">
-          <span class="mini-pill-icon" aria-hidden="true">
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-              <ellipse cx="8" cy="4.8" rx="4.5" ry="2" stroke="currentColor" stroke-width="1.5"/>
-              <path d="M3.5 4.8v6.4c0 1.1 2 2 4.5 2s4.5-.9 4.5-2V4.8" stroke="currentColor" stroke-width="1.5"/>
-            </svg>
-          </span>
-          <div class="mini-pill-copy">
-            <span class="mini-pill-lbl">${escapeHtml(dict.tokCache)}</span>
-            <span class="mini-pill-val">${escapeHtml(formatTokens(totals.cached_input_tokens))}</span>
-          </div>
-        </div>
-      </div>
+      ${renderMiniPillsGridHtml(pillTotals, dict, {
+        fadeClass,
+        clickableCache: !isModelMode && overallHitPct != null,
+      })}
     `;
 
     state.animateNextBars = false;
@@ -3388,7 +3908,63 @@
 
   function buildBarHoverCardHtml(item, idx) {
     const dict = t();
-    const meta = state.currentSeriesMeta || { avgVal: 0, peakIdx: -1, isToday: false };
+    const meta = state.currentSeriesMeta || {
+      avgVal: 0,
+      peakIdx: -1,
+      isToday: false,
+      isModelMode: false,
+      overallHitPct: null,
+    };
+
+    if (meta.isModelMode || item.isModelItem) {
+      const shareText = item.sharePct >= 0.1
+        ? `${item.sharePct >= 10 ? item.sharePct.toFixed(0) : item.sharePct.toFixed(1)}%`
+        : item.value > 0
+          ? "<0.1%"
+          : "0%";
+      const hitPct = item.cacheHitPct;
+      let cacheHitHtml = "";
+      if (hitPct != null) {
+        const hitTone = hitPct >= 70 ? "hit-high" : hitPct >= 35 ? "hit-mid" : "";
+        const hitBarW = Math.max(3, Math.min(100, hitPct)).toFixed(1);
+        cacheHitHtml = `
+          <div class="chc-cache-block">
+            <div class="chc-cache-row">
+              <span class="chc-cache-lbl">${escapeHtml(dict.hoverCacheHit)}</span>
+              <span class="chc-cache-val ${hitTone}">${escapeHtml(formatCacheHitPct(hitPct))}</span>
+            </div>
+            <div class="chc-bar-track"><div class="chc-bar-fill ${hitTone}" style="width:${hitBarW}%"></div></div>
+          </div>
+        `;
+      }
+      const st = item.stats || {};
+      const outTotal = (st.output_tokens || 0) + (st.reasoning_tokens || 0);
+      const turnsLine =
+        st.turns > 0
+          ? `<div class="chc-stat-row">
+               <span>${escapeHtml(dict.turnsCount(st.turns))}</span>
+               <span>${escapeHtml(dict.hoverPerTurn(formatTokens(Math.round((item.value || 0) / st.turns))))}</span>
+             </div>`
+          : "";
+      return `
+        <div class="chc-head">
+          <span class="chc-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span>
+          <span class="chc-pill">${escapeHtml(shareText)}</span>
+        </div>
+        <div class="chc-val-row">
+          <span class="chc-val">${escapeHtml(formatTokens(item.value || 0))}</span>
+        </div>
+        ${cacheHitHtml}
+        <div class="chc-stats">
+          <div class="chc-stat-row">
+            <span>${escapeHtml(dict.tokInput)} <strong>${escapeHtml(formatTokens(st.input_tokens || 0))}</strong></span>
+            <span>${escapeHtml(dict.tokOutput)} <strong>${escapeHtml(formatTokens(outTotal))}</strong></span>
+          </div>
+          ${turnsLine}
+        </div>
+      `;
+    }
+
     const isPeak = idx === meta.peakIdx && item.value > 0 && !meta.isToday;
     const shareText = item.sharePct >= 0.1
       ? `${item.sharePct >= 10 ? item.sharePct.toFixed(0) : item.sharePct.toFixed(1)}%`
@@ -3517,6 +4093,58 @@
         state.animateNextBars = true;
         state.animateNextModels = true;
         scanLocalTokens();
+      });
+    });
+
+    card.querySelectorAll(".chart-mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextMode = btn.dataset.chartMode === "models" ? "models" : "usage";
+        if (nextMode === state.tokenChartMode) return;
+        state.tokenChartMode = nextMode;
+        state.selectedBarIdx = null;
+        state.animateNextBars = true;
+        renderAnalyticsCard();
+      });
+    });
+
+    card.querySelectorAll("[data-toggle-model-hit]").forEach((el) => {
+      const toggle = () => {
+        state.tokenChartMode = state.tokenChartMode === "models" ? "usage" : "models";
+        state.selectedBarIdx = null;
+        state.animateNextBars = true;
+        renderAnalyticsCard();
+      };
+      el.addEventListener("click", toggle);
+      if (el.getAttribute("role") === "button") {
+        el.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            toggle();
+          }
+        });
+      }
+    });
+
+    card.querySelectorAll("[data-jump-range]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.jumpRange;
+        if (!target || target === state.tokenRange) return;
+        const curActive = rangePills?.querySelector(".range-btn.active");
+        if (curActive) {
+          state.prevRangeThumbRect = {
+            left: curActive.offsetLeft,
+            top: curActive.offsetTop,
+            width: curActive.offsetWidth,
+            height: curActive.offsetHeight,
+          };
+        }
+        state.tokenRange = target;
+        state.selectedBarIdx = null;
+        state.animateNextBars = true;
+        state.animateNextModels = true;
+        renderHeroRibbon(state.view);
+        renderAnalyticsCard();
+        renderModelsView(state.view);
       });
     });
 
@@ -3654,28 +4282,64 @@
       el.addEventListener("click", () => {
         const nextIdx = Number(el.dataset.barIdx);
         state.selectedBarIdx = nextIdx;
+        const isModelMode = state.tokenChartMode === "models";
         card.querySelectorAll(".bar-hit").forEach((node) => {
           const idx = Number(node.dataset.barIdx);
           const item = state.currentSeries[idx];
           const isSel = idx === nextIdx;
+          const hasBar = item ? item.value > 0 : false;
           node.classList.toggle("selected", isSel);
           const shape = node.querySelector(".bar-shape");
           if (shape && item) {
-            shape.setAttribute(
-              "fill",
-              item.value === 0 ? "#ECEEF2" : isSel ? "#FF4522" : "url(#hatch-capsule)"
-            );
+            shape.classList.toggle("chart-bar-zero", !hasBar);
+            shape.classList.toggle("chart-bar-selected", hasBar && isSel);
+            if (!hasBar) {
+              shape.removeAttribute("fill");
+            } else {
+              shape.setAttribute("fill", "url(#hatch-capsule)");
+            }
           }
           const lbl = node.querySelector(".bar-label");
           if (lbl) {
-            lbl.setAttribute("fill", isSel ? "#141518" : "#8B919D");
-            lbl.setAttribute("font-weight", isSel ? "700" : "500");
+            lbl.classList.toggle("is-selected", isSel);
+          }
+          const valLbl = node.querySelector(".bar-val");
+          if (valLbl) {
+            valLbl.classList.toggle("is-selected", isSel);
           }
         });
-        const readout = card.querySelector(".chart-selected-readout");
         const chosen = state.currentSeries[nextIdx];
+        const readout = card.querySelector(".chart-selected-readout");
         if (readout && chosen) {
           readout.textContent = `${chosen.detail} · ${formatTokens(chosen.value)}`;
+        }
+        if (isModelMode && chosen) {
+          const focusNote = card.querySelector("#chart-model-focus-note");
+          if (focusNote) {
+            focusNote.textContent = chosen.label;
+            focusNote.title = chosen.detail;
+          }
+          if (chosen.stats) {
+            const st = chosen.stats;
+            const dict = t();
+            const setVal = (key, txt) => {
+              const n = card.querySelector(`[data-pill-val="${key}"]`);
+              if (n) n.textContent = txt;
+            };
+            setVal("input", formatTokens(st.input_tokens || 0));
+            setVal("output", formatTokens(st.output_tokens || 0));
+            setVal("reason", formatTokens(st.reasoning_tokens || 0));
+            setVal("cache", formatTokens(st.cached_input_tokens || 0));
+            const cacheLbl = card.querySelector('[data-pill-lbl="cache"]');
+            if (cacheLbl) {
+              const hitPct = computeCacheHitRate(st);
+              const hitStr = formatCacheHitPct(hitPct);
+              const hitTone = getHitToneClass(hitPct);
+              cacheLbl.innerHTML = hitStr
+                ? `${escapeHtml(dict.tokCache)}<span class="mini-pill-hit-tag ${hitTone}">${escapeHtml(hitStr)}</span>`
+                : escapeHtml(dict.tokCache);
+            }
+          }
         }
         showHoverCardFor(el);
       });
@@ -3910,7 +4574,11 @@
           </div>
         `;
         const btn = $("btn-models-settings");
-        if (btn) btn.addEventListener("click", () => switchView("settings"));
+        if (btn) {
+          btn.addEventListener("click", () =>
+            openSettingsTab("clis", { openCliPaths: true })
+          );
+        }
       } else if (!groups.length && pState?.refreshing) {
         poolsCard.innerHTML = `
           <div class="card-scan-bar" aria-hidden="true"></div>
@@ -4117,107 +4785,354 @@
     }
   }
 
+  function syncSettingsTabsThumb(immediate = false) {
+    const view = $("view-settings");
+    if (!view || view.classList.contains("hidden")) return;
+    const nav = $("settings-tabs");
+    const thumb = $("settings-tabs-thumb");
+    if (!nav || !thumb) return;
+    const activeBtn = nav.querySelector(".settings-tab.active");
+    syncHorizontalThumb(
+      nav,
+      activeBtn,
+      thumb,
+      null,
+      immediate || !state.settingsTabThumbInitialized
+    );
+    if (activeBtn && activeBtn.offsetWidth) {
+      state.settingsTabThumbInitialized = true;
+    }
+  }
+
+  function syncSettingsTabsDom(tab = state.settingsTab) {
+    const activeTab = SETTINGS_TABS.includes(tab) ? tab : "general";
+    state.settingsTab = activeTab;
+    document.querySelectorAll("#settings-tabs .settings-tab").forEach((btn) => {
+      const isActive = btn.dataset.settingsTab === activeTab;
+      btn.classList.toggle("active", isActive);
+      btn.setAttribute("aria-selected", String(isActive));
+      btn.tabIndex = isActive ? 0 : -1;
+    });
+    SETTINGS_TABS.forEach((key) => {
+      const panel = $(`settings-panel-${key}`);
+      if (panel) panel.classList.toggle("hidden", key !== activeTab);
+    });
+  }
+
+  function setSettingsTab(tab, options = {}) {
+    const next = SETTINGS_TABS.includes(tab) ? tab : "general";
+    const changed = next !== state.settingsTab;
+    syncSettingsTabsDom(next);
+    const body = $("settings-body");
+    if (body && changed && !options.preserveScroll) {
+      body.scrollTop = 0;
+    }
+    if (state.activeView === "settings") {
+      syncSettingsTabsThumb(!!options.immediate);
+      if (next === "menubar" && state.view) {
+        renderTrayPreview(state.view);
+      }
+    }
+  }
+
+  function openSettingsTab(tab, opts = {}) {
+    if (tab && SETTINGS_TABS.includes(tab)) {
+      setSettingsTab(tab, { immediate: true });
+    }
+    if (opts.openCliPaths) {
+      const disc = $("cli-paths-disclosure");
+      if (disc) disc.open = true;
+    }
+    switchView("settings");
+    if (opts.openCliPaths) {
+      requestAnimationFrame(() => {
+        const disc = $("cli-paths-disclosure");
+        if (disc && typeof disc.scrollIntoView === "function") {
+          disc.scrollIntoView({ block: "nearest", behavior: "auto" });
+        }
+      });
+    }
+  }
+
+  function selectTrayPreviewQuota(pid, view, trayMetric) {
+    const pState = getProviderState(view, pid);
+    const snap = pState?.snapshot || null;
+    const weeklyLabel = (w) =>
+      /month|30d/i.test(String(w?.status_text || "")) ? "Monthly" : "Weekly";
+    const placeholderLabel =
+      trayMetric === "session"
+        ? "Session"
+        : trayMetric === "lowest"
+          ? "Quota"
+          : "Weekly";
+
+    let group = snap ? getPrimaryGroup(snap, pid) : null;
+    if (group && !group.weekly && !group.five_hour) {
+      group = (snap.groups || []).find((g) => g.weekly || g.five_hour) || null;
+    }
+    const w7 = group?.weekly || null;
+    const w5 = group?.five_hour || null;
+
+    let chosen = null;
+    if (trayMetric === "session") {
+      if (w5) chosen = { label: "Session", pct: w5.remaining_percent };
+      else if (w7) chosen = { label: weeklyLabel(w7), pct: w7.remaining_percent };
+    } else if (trayMetric === "lowest") {
+      if (w5 && w7) {
+        chosen =
+          Number(w5.remaining_percent) < Number(w7.remaining_percent)
+            ? { label: "Session", pct: w5.remaining_percent }
+            : { label: weeklyLabel(w7), pct: w7.remaining_percent };
+      } else if (w5) {
+        chosen = { label: "Session", pct: w5.remaining_percent };
+      } else if (w7) {
+        chosen = { label: weeklyLabel(w7), pct: w7.remaining_percent };
+      }
+    } else {
+      if (w7) chosen = { label: weeklyLabel(w7), pct: w7.remaining_percent };
+      else if (w5) chosen = { label: "Session", pct: w5.remaining_percent };
+    }
+
+    if (pState?.refreshing) {
+      return {
+        label: chosen ? chosen.label : placeholderLabel,
+        value: "…",
+        placeholder: true,
+      };
+    }
+    if (chosen) {
+      return {
+        label: chosen.label,
+        value: `${Math.round(clampPct(chosen.pct))}%`,
+        placeholder: false,
+      };
+    }
+    return {
+      label: placeholderLabel,
+      value: "—",
+      placeholder: true,
+    };
+  }
+
+  function renderTrayPreview(view = state.view) {
+    const strip = $("tray-preview-strip");
+    if (!strip || !view) return;
+    const s = view.settings || {};
+    const hiddenProvs = getHiddenProviders(view);
+    const showQuota = s.show_tray_title !== false;
+    const showTokens = !!s.show_tray_tokens;
+    const pinnedTrayProvs = (Array.isArray(s.tray_quota_providers) ? s.tray_quota_providers : [])
+      .filter((pid) => QUOTA_TRAY_PROVIDERS.includes(pid) && !hiddenProvs.includes(pid));
+    const trayMetric =
+      s.tray_quota_metric === "session" || s.tray_quota_metric === "lowest"
+        ? s.tray_quota_metric
+        : "weekly";
+
+    let previewProvs = [];
+    if (showQuota) {
+      if (pinnedTrayProvs.length > 0) {
+        previewProvs = QUOTA_TRAY_PROVIDERS.filter((pid) => pinnedTrayProvs.includes(pid));
+      } else {
+        const active = getActiveProvider(view);
+        if (QUOTA_TRAY_PROVIDERS.includes(active) && !hiddenProvs.includes(active)) {
+          previewProvs = [active];
+        }
+      }
+    }
+
+    const allTokenReport = state.tokenCache.get("all");
+    const rawTodayTokens = allTokenReport?.today?.totals?.total_tokens;
+    const hasLiveTokens = typeof rawTodayTokens === "number";
+    const tokenText = hasLiveTokens
+      ? formatTokens(rawTodayTokens)
+      : state.lang === "zh"
+        ? "120万"
+        : "1.2M";
+
+    const parts = [];
+    if (previewProvs.length === 0 && !showTokens) {
+      parts.push(
+        `<span class="tray-preview-item"><span class="tray-preview-icon">${TRAY_PREVIEW_ICONS.vibebar}</span></span>`
+      );
+    } else if (previewProvs.length === 0 && showTokens) {
+      parts.push(
+        `<span class="tray-preview-item"><span class="tray-preview-icon">${TRAY_PREVIEW_ICONS.vibebar}</span><span class="tray-preview-stack"><span class="tray-preview-k">Tokens</span><span class="tray-preview-v${hasLiveTokens ? "" : " is-placeholder"}">${escapeHtml(tokenText)}</span></span></span>`
+      );
+    } else {
+      previewProvs.forEach((pid) => {
+        const q = selectTrayPreviewQuota(pid, view, trayMetric);
+        const iconSvg = TRAY_PREVIEW_ICONS[pid] || TRAY_PREVIEW_ICONS.vibebar;
+        parts.push(
+          `<span class="tray-preview-item" data-preview-provider="${escapeHtml(pid)}"><span class="tray-preview-icon">${iconSvg}</span><span class="tray-preview-stack"><span class="tray-preview-k">${escapeHtml(q.label)}</span><span class="tray-preview-v${q.placeholder ? " is-placeholder" : ""}">${escapeHtml(q.value)}</span></span></span>`
+        );
+      });
+      if (showTokens) {
+        parts.push(`<span class="tray-preview-divider" aria-hidden="true"></span>`);
+        parts.push(
+          `<span class="tray-preview-item" data-preview-tokens="true"><span class="tray-preview-stack"><span class="tray-preview-k">Tokens</span><span class="tray-preview-v${hasLiveTokens ? "" : " is-placeholder"}">${escapeHtml(tokenText)}</span></span></span>`
+        );
+      }
+    }
+
+    strip.innerHTML = parts.join("");
+  }
+
   function renderSettings(view) {
     if (!view) return;
     const dict = t();
     const s = view.settings || {};
 
+    // Tab 1: General
     const langPref = s.language || "auto";
-    $("badge-language").textContent =
-      langPref === "auto" ? dict.settingsLanguageAuto : dict.settingsLanguageManual;
-
     document.querySelectorAll("#language-segmented .seg-item").forEach((btn) => {
       const active = btn.dataset.lang === langPref;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-checked", String(active));
     });
 
+    syncThemeControls();
+
     const mode = s.refresh_mode || "random";
     const tier = s.random_refresh_tier || "balanced";
     const fixedMins = Number(s.refresh_interval_minutes || 30);
     const tierMeta = getRandomTierMeta(tier);
+    const selectVal =
+      mode === "manual"
+        ? "manual"
+        : mode === "fixed"
+          ? `fixed:${[15, 30, 60].includes(fixedMins) ? fixedMins : 30}`
+          : `random:${["active", "balanced", "relaxed"].includes(tier) ? tier : "balanced"}`;
 
-    document.querySelectorAll("#refresh-mode-segmented .seg-item").forEach((btn) => {
-      const active = btn.dataset.mode === mode;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-checked", String(active));
-    });
-
-    $("random-tier-segmented").classList.toggle("hidden", mode !== "random");
-    $("interval-segmented").classList.toggle("hidden", mode !== "fixed");
-
-    document.querySelectorAll("#random-tier-segmented .seg-item").forEach((btn) => {
-      const active = btn.dataset.tier === tier;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-checked", String(active));
-    });
-
-    document.querySelectorAll("#interval-segmented .seg-item").forEach((btn) => {
-      const val = Number(btn.dataset.interval);
-      const active = val === fixedMins;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-checked", String(active));
-    });
-
-    if (mode === "manual") {
-      $("badge-refresh").textContent = dict.badgeRefreshManual;
-      $("help-refresh").innerHTML = dict.helpRefreshManualHtml;
-    } else if (mode === "fixed") {
-      $("badge-refresh").textContent = dict.badgeRefreshFixed;
-      $("help-refresh").innerHTML = dict.helpRefreshFixedHtml(fixedMins);
-    } else {
-      $("badge-refresh").textContent = dict.badgeRefreshRandom;
-      $("help-refresh").innerHTML = dict.helpRefreshRandomHtml(
-        escapeHtml(dict[tierMeta.labelKey]),
-        tierMeta.base,
-        tierMeta.idleMax
-      );
+    const policySelect = $("opt-refresh-policy");
+    if (policySelect && policySelect.value !== selectVal) {
+      policySelect.value = selectVal;
     }
+
+    const helpRefresh = $("help-refresh");
+    if (helpRefresh) {
+      if (mode === "manual") {
+        helpRefresh.textContent = dict.helpRefreshManualShort;
+      } else if (mode === "fixed") {
+        helpRefresh.textContent = dict.helpRefreshFixedShort(fixedMins);
+      } else {
+        helpRefresh.textContent = dict.helpRefreshRandomShort(
+          tierMeta.base,
+          tierMeta.idleMax
+        );
+      }
+    }
+
+    const alertEnabled = s.low_quota_alert_enabled !== false;
+    const activeThresholds =
+      Array.isArray(s.alert_thresholds) && s.alert_thresholds.length
+        ? s.alert_thresholds.map(Number)
+        : [10, 5];
+    const alertSwitch = $("opt-alert-enabled");
+    if (alertSwitch) alertSwitch.checked = alertEnabled;
+    const alertRow = $("alert-controls-row");
+    if (alertRow) alertRow.classList.toggle("hidden", !alertEnabled);
+    document.querySelectorAll("#alert-thresholds .threshold-chip").forEach((btn) => {
+      const th = Number(btn.dataset.threshold);
+      const active = activeThresholds.includes(th);
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+      btn.disabled = !alertEnabled;
+    });
+
+    const launchSwitch = $("opt-launch-at-login");
+    if (launchSwitch && !state.launchAtLoginPending) {
+      launchSwitch.checked = !!view.launch_at_login;
+    }
+
+    const maskSwitch = $("opt-mask-account");
+    if (maskSwitch) maskSwitch.checked = !!s.mask_account;
+
+    // Tab 2: Menu Bar
+    const hiddenProvs = getHiddenProviders(view);
+    const visibleProvs = getVisibleProviders(view);
+    const availableQuotaProvs = QUOTA_TRAY_PROVIDERS.filter(
+      (pid) => !hiddenProvs.includes(pid)
+    );
 
     const showQuota = s.show_tray_title !== false;
     const showTokens = !!s.show_tray_tokens;
-    const trayMode =
-      showQuota && showTokens
-        ? "both"
-        : showQuota
-          ? "quota"
-          : showTokens
-            ? "tokens"
-            : "off";
-    const traySrcLabel = dict.trayProviderFollows;
+    const pinnedTrayProvs = (Array.isArray(s.tray_quota_providers) ? s.tray_quota_providers : [])
+      .filter((pid) => QUOTA_TRAY_PROVIDERS.includes(pid) && !hiddenProvs.includes(pid));
+    if (pinnedTrayProvs.length > 0) {
+      state.lastCustomTrayProviders = [...pinnedTrayProvs];
+    }
+    const trayMode = !showQuota
+      ? "off"
+      : pinnedTrayProvs.length > 0
+        ? "custom"
+        : "follow";
+    const trayMetric =
+      s.tray_quota_metric === "session" || s.tray_quota_metric === "lowest"
+        ? s.tray_quota_metric
+        : "weekly";
 
-    const trayBadge = $("badge-tray-display");
-    if (trayMode === "both") {
-      trayBadge.textContent = dict.trayBadgeBoth(traySrcLabel);
-      trayBadge.className = "chip-accent";
-    } else if (trayMode === "tokens") {
-      trayBadge.textContent = dict.trayBadgeTokens;
-      trayBadge.className = "chip-accent";
-    } else if (trayMode === "quota") {
-      trayBadge.textContent = dict.trayBadgeQuota(traySrcLabel);
-      trayBadge.className = "chip-muted";
-    } else {
-      trayBadge.textContent = dict.trayBadgeOff;
-      trayBadge.className = "chip-muted";
+    document.querySelectorAll("#tray-mode-segmented .seg-item").forEach((btn) => {
+      const m = btn.dataset.trayMode;
+      const active = m === trayMode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+      if (m === "custom") {
+        btn.disabled = availableQuotaProvs.length === 0;
+      }
+    });
+
+    const customProvsRow = $("tray-custom-providers-row");
+    if (customProvsRow) {
+      customProvsRow.classList.toggle("hidden", trayMode !== "custom");
     }
 
-    document.querySelectorAll("#tray-display-segmented .seg-item").forEach((btn) => {
-      const active = btn.dataset.trayMode === trayMode;
+    document.querySelectorAll("#tray-provider-chips .prov-vis-chip").forEach((btn) => {
+      const tp = btn.dataset.trayProvider;
+      const isHiddenProv = hiddenProvs.includes(tp);
+      btn.classList.toggle("hidden", isHiddenProv);
+      const active = trayMode === "custom" && pinnedTrayProvs.includes(tp);
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+      btn.disabled = active && pinnedTrayProvs.length <= 1;
+    });
+
+    const metricRow = $("tray-metric-row");
+    if (metricRow) {
+      metricRow.classList.toggle("hidden", trayMode === "off");
+    }
+    document.querySelectorAll("#tray-metric-segmented .seg-item").forEach((btn) => {
+      const active = btn.dataset.trayMetric === trayMetric;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-checked", String(active));
     });
 
-    const hiddenProvs = getHiddenProviders(view);
-    const visibleProvs = getVisibleProviders(view);
+    const trayTokensSwitch = $("opt-tray-tokens");
+    if (trayTokensSwitch) trayTokensSwitch.checked = showTokens;
 
-    $("help-tray-display").textContent =
-      trayMode === "off"
-        ? dict.trayHelpOff
-        : showTokens
-          ? dict.trayHelpTokens
-          : dict.trayHelpQuota;
+    const helpTray = $("help-tray-display");
+    if (helpTray) {
+      if (trayMode === "off") {
+        helpTray.textContent = showTokens
+          ? dict.trayHelpOffWithTokens
+          : dict.trayHelpOffOnly;
+      } else if (trayMode === "custom") {
+        helpTray.textContent =
+          pinnedTrayProvs.length > 4
+            ? dict.trayHelpWide(pinnedTrayProvs.length)
+            : dict.trayHelpCustom(pinnedTrayProvs.length);
+      } else {
+        helpTray.textContent = dict.trayHelpFollow;
+      }
+    }
 
-    // Visible CLI providers chips + quick hide uninstalled button
+    renderTrayPreview(view);
+
+    // Tab 3: CLIs & Updates
+    const visCountEl = $("badge-visible-count");
+    if (visCountEl) {
+      visCountEl.textContent = `${visibleProvs.length}/${PROVIDERS.length}`;
+    }
+
     document.querySelectorAll("#provider-vis-chips .prov-vis-chip").forEach((btn) => {
       const pid = btn.dataset.visProvider;
       const isVisible = !hiddenProvs.includes(pid);
@@ -4246,44 +5161,24 @@
       }
     }
 
-    renderUpdateSection(view);
-
-    $("opt-mask-account").checked = !!s.mask_account;
-
-    const alertEnabled = s.low_quota_alert_enabled !== false;
-    const activeThresholds =
-      Array.isArray(s.alert_thresholds) && s.alert_thresholds.length
-        ? s.alert_thresholds.map(Number)
-        : [10, 5];
-    $("opt-alert-enabled").checked = alertEnabled;
-    $("alert-controls-row").classList.toggle("disabled", !alertEnabled);
-    const badgeEl = $("badge-alert");
-    badgeEl.textContent = alertEnabled
-      ? dict.alertBadgeOn(activeThresholds)
-      : dict.alertBadgeOff;
-    badgeEl.className = alertEnabled ? "chip-accent" : "chip-muted";
-
-    document.querySelectorAll("#alert-thresholds .threshold-chip").forEach((btn) => {
-      const th = Number(btn.dataset.threshold);
-      const active = activeThresholds.includes(th);
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-pressed", String(active));
-      btn.disabled = !alertEnabled;
-    });
-
+    let detectedCount = 0;
+    let customCount = 0;
     PROVIDERS.forEach((pid) => {
       const meta = getProviderMeta(pid);
       const pState = getProviderState(view, pid);
       const input = $(meta.inputId);
       const dot = $(meta.dotId);
       const statusEl = $(meta.statusId);
+      const customPath = String(s[meta.customPathKey] || "").trim();
+      if (customPath) customCount += 1;
+      if (pState?.detected_path) detectedCount += 1;
 
       if (
         input &&
         document.activeElement !== input &&
         !state.dirtyPathInputs.has(meta.inputId)
       ) {
-        input.value = s[meta.customPathKey] || "";
+        input.value = customPath;
       }
       if (dot) {
         dot.className = "prov-dot";
@@ -4301,6 +5196,16 @@
         }
       }
     });
+
+    const cliPathsSummary = $("cli-paths-summary");
+    if (cliPathsSummary) {
+      cliPathsSummary.textContent =
+        customCount > 0
+          ? dict.cliPathsSummaryCustom(customCount, detectedCount, PROVIDERS.length)
+          : dict.cliPathsSummaryAuto(detectedCount, PROVIDERS.length);
+    }
+
+    renderUpdateSection(view);
   }
 
   const TOAST_DURATION_MS = 6500;
@@ -4761,8 +5666,14 @@
     const activePid = getActiveProvider(view);
     const providerSwitched = !!(prevActive && prevActive !== activePid);
     const prevLang = state.lang;
+    const prevResolvedTheme = state.resolvedTheme;
     state.lang = resolveLanguage(view);
     state.pinned = !!view?.settings?.pinned;
+    applyAppTheme(
+      normalizeAppThemePref(view?.settings?.theme || state.themePref),
+      resolveAppTheme(view),
+      { skipChartRerender: true, skipShareRerender: true }
+    );
     applyStaticStrings();
 
     // Hydrate cached scoped token report BEFORE rendering so returning providers show instantly
@@ -4805,8 +5716,12 @@
     if (
       prevLang !== state.lang ||
       providerSwitched ||
+      prevResolvedTheme !== state.resolvedTheme ||
       !$("analytics-card").childElementCount
     ) {
+      if (prevResolvedTheme !== state.resolvedTheme && !providerSwitched) {
+        state.animateNextBars = false;
+      }
       renderAnalyticsCard();
     }
     if (prevLang !== state.lang && state.activeView === "overview") {
@@ -4841,6 +5756,10 @@
       loadModelSpeedBadges(false);
     }
     renderSettings(view);
+    if (prevLang !== state.lang && state.activeView === "settings") {
+      syncSettingsTabsThumb(true);
+      requestAnimationFrame(() => syncSettingsTabsThumb(true));
+    }
     renderStatusbar(view);
 
     if (shouldRescanTokens) {
@@ -4856,7 +5775,7 @@
     const s = view?.settings || {};
     const u = state.updateStatus;
 
-    const curVer = u?.current_version || "0.1.9";
+    const curVer = u?.current_version || "0.1.12";
     const versionBadge = $("badge-update-version");
     const hasAvailableVersion = !!u?.available_version;
     const hasUpdate =
@@ -4866,6 +5785,11 @@
       u?.status === "checking" ||
       u?.status === "downloading" ||
       u?.status === "installing";
+
+    const footerMeta = $("settings-footer-meta");
+    if (footerMeta) {
+      footerMeta.textContent = `v${curVer} · Zero-OAuth`;
+    }
 
     if (versionBadge) {
       if (
@@ -4883,9 +5807,14 @@
       }
     }
 
+    const showUpdateDot = Boolean(hasUpdate && !u?.skipped);
     const sidebarDot = $("settings-update-dot");
     if (sidebarDot) {
-      sidebarDot.classList.toggle("hidden", !(hasUpdate && !u?.skipped));
+      sidebarDot.classList.toggle("hidden", !showUpdateDot);
+    }
+    const tabUpdateDot = $("settings-tab-update-dot");
+    if (tabUpdateDot) {
+      tabUpdateDot.classList.toggle("hidden", !showUpdateDot);
     }
 
     const autoSwitch = $("opt-auto-updates");
@@ -4973,6 +5902,15 @@
     }
 
     const proxyMode = s.update_proxy_mode || "system";
+    const proxySummary = $("update-proxy-summary");
+    if (proxySummary) {
+      proxySummary.textContent =
+        proxyMode === "custom"
+          ? dict.updateProxyCustom
+          : proxyMode === "direct"
+            ? dict.updateProxyDirect
+            : dict.updateProxySystem;
+    }
     document.querySelectorAll("#update-proxy-segmented .seg-item").forEach((btn) => {
       const active = btn.dataset.proxyMode === proxyMode;
       btn.classList.toggle("active", active);
@@ -5248,6 +6186,7 @@
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-checked", String(active));
     });
+    syncShareThemeTooltips();
 
     syncShareThumbs(immediateThumbs);
     syncShareOverlays();
@@ -5970,15 +6909,15 @@
         const fill =
           metric === "tps"
             ? isExact
-              ? "#ff4522"
-              : "#141518"
+              ? "var(--accent)"
+              : "var(--bar-fill)"
             : isExact
-              ? "#141518"
-              : "#6b7280";
+              ? "var(--bar-fill)"
+              : "var(--ink-3)";
         barsSvg += `<rect class="req-chart-bar${stateCls}" pointer-events="none" x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${fill}" fill-opacity="0.86" />`;
         points.push(`${cx.toFixed(1)},${y.toFixed(1)}`);
       } else {
-        barsSvg += `<rect class="req-chart-bar${stateCls}" pointer-events="none" x="${(cx - barW / 2).toFixed(1)}" y="${(svgH - padBot - 2).toFixed(1)}" width="${barW.toFixed(1)}" height="2" rx="1" fill="#e5e7eb" />`;
+        barsSvg += `<rect class="req-chart-bar${stateCls}" pointer-events="none" x="${(cx - barW / 2).toFixed(1)}" y="${(svgH - padBot - 2).toFixed(1)}" width="${barW.toFixed(1)}" height="2" rx="1" fill="var(--chart-bar-zero)" />`;
       }
       const clickable = b.requests > 0 ? "cursor:pointer" : "cursor:default";
       hitsSvg += `<rect class="req-chart-hit" data-bidx="${i}" x="${(i * step).toFixed(1)}" y="0" width="${step.toFixed(1)}" height="${svgH}" fill="transparent" style="${clickable}" />`;
@@ -5987,7 +6926,7 @@
     const midY = (padTop + plotH / 2).toFixed(1);
     const polylineSvg =
       points.length >= 2
-        ? `<polyline points="${points.join(" ")}" fill="none" stroke="${metric === "tps" ? "rgba(255,69,34,0.35)" : "rgba(20,21,24,0.28)"}" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" pointer-events="none" />`
+        ? `<polyline points="${points.join(" ")}" fill="none" stroke="${metric === "tps" ? "var(--accent-glow)" : "var(--chart-avg-line)"}" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" pointer-events="none" />`
         : "";
 
     const firstLbl = buckets[0]?.label || "";
@@ -5999,7 +6938,7 @@
       <div class="req-chart-wrap" id="req-chart-wrap">
         <div class="req-chart-tooltip hidden" id="req-chart-tooltip"></div>
         <svg class="req-chart-svg" viewBox="0 0 ${svgW} ${svgH}" preserveAspectRatio="none">
-          <line x1="0" y1="${midY}" x2="${svgW}" y2="${midY}" stroke="rgba(20,21,24,0.06)" stroke-dasharray="3 3" />
+          <line x1="0" y1="${midY}" x2="${svgW}" y2="${midY}" stroke="var(--chart-baseline)" stroke-dasharray="3 3" />
           ${polylineSvg}
           ${barsSvg}
           ${hitsSvg}
@@ -6515,7 +7454,28 @@
       if (needsRefresh) {
         loadRequestMetrics(false);
       }
+    } else if (nextView === "settings") {
+      syncSettingsTabsDom(state.settingsTab);
+      if (state.view) {
+        renderTrayPreview(state.view);
+      }
+      syncSettingsTabsThumb(true);
+      requestAnimationFrame(() => syncSettingsTabsThumb(true));
+      syncLaunchAtLoginState();
     }
+  }
+
+  async function syncLaunchAtLoginState() {
+    if (state.launchAtLoginPending) return;
+    try {
+      const enabled = await invoke("get_launch_at_login");
+      if (state.launchAtLoginPending) return;
+      if (state.view) {
+        state.view = { ...state.view, launch_at_login: !!enabled };
+      }
+      const el = $("opt-launch-at-login");
+      if (el) el.checked = !!enabled;
+    } catch (_) {}
   }
 
   function saveSettingsPatch(patch) {
@@ -6528,6 +7488,13 @@
       state.pendingSettingsPatch.set(key, { value, seq: patchSeq });
     }
     state.view = overlayPendingSettings(state.view);
+    if (
+      state.activeView === "settings" &&
+      !("language" in patch) &&
+      !("theme" in patch)
+    ) {
+      renderSettings(state.view);
+    }
 
     state.saveQueue = state.saveQueue
       .catch(() => {})
@@ -6838,7 +7805,42 @@
 
     const manageProvsBtn = $("btn-manage-providers");
     if (manageProvsBtn) {
-      manageProvsBtn.addEventListener("click", () => switchView("settings"));
+      manageProvsBtn.addEventListener("click", () => openSettingsTab("clis"));
+    }
+
+    const settingsTabList = $("settings-tabs");
+    if (settingsTabList) {
+      settingsTabList.querySelectorAll(".settings-tab").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          setSettingsTab(btn.dataset.settingsTab);
+        });
+      });
+      settingsTabList.addEventListener("keydown", (e) => {
+        if (
+          e.key !== "ArrowLeft" &&
+          e.key !== "ArrowRight" &&
+          e.key !== "Home" &&
+          e.key !== "End"
+        ) {
+          return;
+        }
+        e.preventDefault();
+        const idx = SETTINGS_TABS.indexOf(state.settingsTab);
+        let nextIdx = idx >= 0 ? idx : 0;
+        if (e.key === "ArrowRight") {
+          nextIdx = (nextIdx + 1) % SETTINGS_TABS.length;
+        } else if (e.key === "ArrowLeft") {
+          nextIdx = (nextIdx - 1 + SETTINGS_TABS.length) % SETTINGS_TABS.length;
+        } else if (e.key === "Home") {
+          nextIdx = 0;
+        } else if (e.key === "End") {
+          nextIdx = SETTINGS_TABS.length - 1;
+        }
+        const nextTab = SETTINGS_TABS[nextIdx];
+        setSettingsTab(nextTab);
+        const nextBtn = $(`tab-settings-${nextTab}`);
+        if (nextBtn) nextBtn.focus();
+      });
     }
 
     document.querySelectorAll("#provider-pills .prov-hide-btn").forEach((hideEl) => {
@@ -6901,9 +7903,18 @@
     document.querySelectorAll("#share-theme-toggle .share-theme-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const nextTheme = btn.dataset.shareTheme;
-        if (!nextTheme || nextTheme === state.shareTheme) return;
+        if (nextTheme !== "alabaster" && nextTheme !== "obsidian") return;
+        const appCardTheme = getAppCardTheme();
+        if (nextTheme === appCardTheme) {
+          saveShareThemeOverride(null);
+        } else {
+          saveShareThemeOverride(nextTheme);
+        }
+        if (nextTheme === state.shareTheme) {
+          syncShareThemeTooltips();
+          return;
+        }
         state.shareTheme = nextTheme;
-        savePersistedShareTheme(nextTheme);
         renderShareView(false);
       });
     });
@@ -7018,6 +8029,36 @@
       await invoke("hide_window");
     });
 
+    const handleSelectTheme = async (nextPref) => {
+      if (!state.view) return;
+      const norm = normalizeAppThemePref(nextPref);
+      if (norm === "light" || norm === "dark") {
+        applyAppTheme(norm, norm);
+      } else {
+        // Switching back to "system": do not read window.matchMedia synchronously because
+        // the native WebView still carries the prior manual override until Rust calls
+        // app.set_theme(None) and returns the authoritative OS resolved_theme.
+        state.themePref = "system";
+        document.documentElement.dataset.themePref = "system";
+        savePersistedAppThemePref("system");
+        syncThemeControls();
+      }
+      await saveSettingsPatch({ theme: norm });
+    };
+
+    const themeBtn = $("btn-theme");
+    if (themeBtn) {
+      themeBtn.addEventListener("click", async () => {
+        const nextPref =
+          state.themePref === "system"
+            ? "light"
+            : state.themePref === "light"
+              ? "dark"
+              : "system";
+        await handleSelectTheme(nextPref);
+      });
+    }
+
     $("btn-pin").addEventListener("click", async () => {
       if (!state.view) return;
       await saveSettingsPatch({ pinned: !state.view.settings.pinned });
@@ -7072,42 +8113,127 @@
       });
     });
 
-    document.querySelectorAll("#refresh-mode-segmented .seg-item").forEach((btn) => {
+    document.querySelectorAll("#theme-seg .seg-item").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        await saveSettingsPatch({ refresh_mode: btn.dataset.mode });
+        await handleSelectTheme(btn.dataset.themeOpt);
       });
     });
 
-    document.querySelectorAll("#random-tier-segmented .seg-item").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        await saveSettingsPatch({
-          refresh_mode: "random",
-          random_refresh_tier: btn.dataset.tier,
-        });
+    const refreshSelect = $("opt-refresh-policy");
+    if (refreshSelect) {
+      refreshSelect.addEventListener("change", async (e) => {
+        const val = String(e.target.value || "random:balanced");
+        if (val === "manual") {
+          await saveSettingsPatch({ refresh_mode: "manual" });
+        } else if (val.startsWith("fixed:")) {
+          const mins = Number(val.slice(6));
+          await saveSettingsPatch({
+            refresh_mode: "fixed",
+            refresh_interval_minutes: [15, 30, 60].includes(mins) ? mins : 30,
+          });
+        } else if (val.startsWith("random:")) {
+          const tier = val.slice(7);
+          await saveSettingsPatch({
+            refresh_mode: "random",
+            random_refresh_tier: ["active", "balanced", "relaxed"].includes(tier)
+              ? tier
+              : "balanced",
+          });
+        }
       });
-    });
+    }
 
-    document.querySelectorAll("#interval-segmented .seg-item").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        await saveSettingsPatch({
-          refresh_mode: "fixed",
-          refresh_interval_minutes: Number(btn.dataset.interval),
-        });
-      });
-    });
+    const pickDefaultCustomTrayProviders = () => {
+      if (!state.view) return [];
+      const hiddenProvs = getHiddenProviders(state.view);
+      const available = QUOTA_TRAY_PROVIDERS.filter(
+        (pid) => !hiddenProvs.includes(pid)
+      );
+      if (!available.length) return [];
+      const remembered = (state.lastCustomTrayProviders || []).filter((pid) =>
+        available.includes(pid)
+      );
+      if (remembered.length) return remembered;
+      const active = getActiveProvider(state.view);
+      if (available.includes(active)) return [active];
+      const installed = available.find(
+        (pid) => !!getProviderState(state.view, pid)?.detected_path
+      );
+      if (installed) return [installed];
+      return [available[0]];
+    };
 
     document
-      .querySelectorAll("#tray-display-segmented .seg-item")
+      .querySelectorAll("#tray-mode-segmented .seg-item")
       .forEach((btn) => {
         btn.addEventListener("click", async () => {
-          const mode = btn.dataset.trayMode;
-          const patch = {
-            show_tray_title: mode === "quota" || mode === "both",
-            show_tray_tokens: mode === "tokens" || mode === "both",
-          };
-          await saveSettingsPatch(patch);
+          if (!state.view) return;
+          const nextMode = btn.dataset.trayMode;
+          if (nextMode === "off") {
+            await saveSettingsPatch({
+              show_tray_title: false,
+              tray_quota_providers: [],
+            });
+          } else if (nextMode === "follow") {
+            await saveSettingsPatch({
+              show_tray_title: true,
+              tray_quota_providers: [],
+            });
+          } else if (nextMode === "custom") {
+            const picked = pickDefaultCustomTrayProviders();
+            if (!picked.length) return;
+            await saveSettingsPatch({
+              show_tray_title: true,
+              tray_quota_providers: picked,
+            });
+          }
         });
       });
+
+    document
+      .querySelectorAll("#tray-provider-chips .prov-vis-chip")
+      .forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!state.view) return;
+          const tp = btn.dataset.trayProvider;
+          if (!tp || !QUOTA_TRAY_PROVIDERS.includes(tp)) return;
+          const s = state.view.settings || {};
+          const hiddenProvs = getHiddenProviders(state.view);
+          if (hiddenProvs.includes(tp)) return;
+          const currentPinned = (
+            Array.isArray(s.tray_quota_providers) ? s.tray_quota_providers : []
+          ).filter((pid) => QUOTA_TRAY_PROVIDERS.includes(pid) && !hiddenProvs.includes(pid));
+
+          let nextPinned;
+          if (currentPinned.includes(tp)) {
+            if (currentPinned.length <= 1) return;
+            nextPinned = currentPinned.filter((id) => id !== tp);
+          } else {
+            nextPinned = QUOTA_TRAY_PROVIDERS.filter(
+              (id) => id === tp || currentPinned.includes(id)
+            );
+          }
+          state.lastCustomTrayProviders = [...nextPinned];
+          await saveSettingsPatch({
+            show_tray_title: true,
+            tray_quota_providers: nextPinned,
+          });
+        });
+      });
+
+    document
+      .querySelectorAll("#tray-metric-segmented .seg-item")
+      .forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const metric = btn.dataset.trayMetric;
+          if (!metric) return;
+          await saveSettingsPatch({ tray_quota_metric: metric });
+        });
+      });
+
+    $("opt-tray-tokens").addEventListener("change", async (e) => {
+      await saveSettingsPatch({ show_tray_tokens: !!e.target.checked });
+    });
 
     document
       .querySelectorAll("#provider-vis-chips .prov-vis-chip")
@@ -7246,6 +8372,33 @@
       });
     }
 
+    const launchAtLoginEl = $("opt-launch-at-login");
+    if (launchAtLoginEl) {
+      launchAtLoginEl.addEventListener("change", async (e) => {
+        const targetEnabled = e.target.checked;
+        state.uiError = null;
+        state.launchAtLoginPending = true;
+        launchAtLoginEl.disabled = true;
+        try {
+          const updatedView = await invoke("set_launch_at_login", { enabled: targetEnabled });
+          if (updatedView) {
+            state.view = overlayPendingSettings(updatedView);
+            renderAll(state.view);
+          }
+        } catch (err) {
+          state.uiError = t().launchAtLoginFailed(err);
+          launchAtLoginEl.checked = !!state.view?.launch_at_login;
+          if (state.view) syncChromeStatus(state.view);
+        } finally {
+          state.launchAtLoginPending = false;
+          launchAtLoginEl.disabled = false;
+          if (state.view) {
+            launchAtLoginEl.checked = !!state.view.launch_at_login;
+          }
+        }
+      });
+    }
+
     $("opt-mask-account").addEventListener("change", async (e) => {
       await saveSettingsPatch({ mask_account: e.target.checked });
     });
@@ -7332,6 +8485,9 @@
         return;
       }
       if (e.key === "Escape") {
+        if (document.activeElement?.tagName === "SELECT") {
+          return;
+        }
         if (state.activeView === "settings") {
           switchView(state.lastContentView || "overview");
         } else if (state.activeView !== "overview") {
@@ -7354,6 +8510,10 @@
 
   async function init() {
     state.lang = resolveLanguage(null);
+    applyAppTheme(state.themePref, state.resolvedTheme, {
+      skipChartRerender: true,
+      skipShareRerender: true,
+    });
     if (window.VibeBarShareCard) {
       window.VibeBarShareCard.preloadIcons(() => {
         if (state.activeView === "share") {
@@ -7363,6 +8523,32 @@
     }
     applyStaticStrings();
     wireEvents();
+
+    const handleSystemThemeChange = () => {
+      if (state.themePref !== "system") return;
+      const resolved = getSystemResolvedTheme();
+      if (state.view) state.view.resolved_theme = resolved;
+      applyAppTheme("system", resolved);
+    };
+    if (window.matchMedia) {
+      const darkMql = window.matchMedia("(prefers-color-scheme: dark)");
+      if (typeof darkMql.addEventListener === "function") {
+        darkMql.addEventListener("change", handleSystemThemeChange);
+      } else if (typeof darkMql.addListener === "function") {
+        darkMql.addListener(handleSystemThemeChange);
+      }
+    }
+
+    await listen("tauri://theme-changed", (event) => {
+      if (state.themePref !== "system") return;
+      const payload = typeof event?.payload === "string" ? event.payload.trim().toLowerCase() : "";
+      const resolved =
+        payload === "dark" || payload === "light"
+          ? payload
+          : getSystemResolvedTheme();
+      if (state.view) state.view.resolved_theme = resolved;
+      applyAppTheme("system", resolved);
+    });
 
     await listen("quota-state-updated", (event) => {
       if (event && event.payload) {
@@ -7475,6 +8661,8 @@
           syncShareThumbs(true);
         } else if (state.activeView === "requests") {
           syncRequestsThumbs(true);
+        } else if (state.activeView === "settings") {
+          syncSettingsTabsThumb(true);
         }
       });
     };
@@ -7495,6 +8683,14 @@
         .then((cached) => {
           if (cached && !state.tokenCache.has(pid)) {
             state.tokenCache.set(pid, cached);
+            if (
+              pid === "all" &&
+              state.activeView === "settings" &&
+              state.settingsTab === "menubar" &&
+              state.view
+            ) {
+              renderTrayPreview(state.view);
+            }
           }
         })
         .catch(() => {});

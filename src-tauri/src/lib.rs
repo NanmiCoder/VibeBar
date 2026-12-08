@@ -1,9 +1,11 @@
 mod alerts;
+mod autostart;
 mod claude_quota;
 mod cli_proxy;
 mod codebuddy_quota;
 mod codex_quota;
 mod grok_quota;
+mod hover_preview;
 mod kimi_quota;
 mod macos_window;
 mod minimax_quota;
@@ -13,10 +15,17 @@ mod request_metrics;
 mod storage;
 mod token_index;
 mod token_usage;
+mod tray_render;
 mod updater;
 
 use alerts::{AlertTracker, QuotaAlertPayload};
 use chrono::{DateTime, Utc};
+use hover_preview::{
+    classify_empty_groups_mode, compute_cache_hit_percent, compute_hover_card_height,
+    format_cache_hit_percent, HoverAction, HoverOtherProvider, HoverWindowMetric,
+    TrayHoverController, TrayHoverPreviewPayload, HOVER_CARD_WIDTH, TRAY_HOVER_HIDE_GRACE_MS,
+    TRAY_HOVER_SHOW_DELAY_MS,
+};
 use pty_quota::QuotaSnapshot;
 use refresh_policy::{
     MAX_GRADIENT_LEVEL, OVERDUE_WAKE_THRESHOLD_SECS, REFRESH_MODE_FIXED, REFRESH_MODE_MANUAL,
@@ -41,11 +50,12 @@ use tauri::{
 };
 use request_metrics::{RequestMetricsManager, RequestMetricsQuery, RequestMetricsReport};
 use token_index::TokenIndexManager;
-use token_usage::{HeatmapUsageReport, LocalTokenUsageReport};
+use token_usage::{HeatmapUsageReport, LocalTokenUsageReport, TokenTotals};
 use updater::{UpdateManager, UpdateStatusSnapshot, GITHUB_RELEASES_LATEST_URL};
 
 const TRAY_ID: &str = "main-tray";
 const TOAST_WINDOW_LABEL: &str = "alert-toast";
+const HOVER_PREVIEW_WINDOW_LABEL: &str = "tray-hover-preview";
 const TOAST_WIDTH: f64 = 368.0;
 const TOAST_HEIGHT: f64 = 96.0;
 const GITHUB_REPO_URL: &str = "https://github.com/NanmiCoder/VibeBar";
@@ -75,12 +85,14 @@ pub struct AppStateSnapshot {
     pub snapshot: Option<QuotaSnapshot>,
     pub settings: AppSettings,
     pub resolved_language: String,
+    pub resolved_theme: String,
     pub refreshing: bool,
     pub last_error: Option<String>,
     pub cooldown_remaining_secs: Option<u64>,
     pub agy_detected_path: Option<String>,
     pub next_refresh_at: Option<String>,
     pub refresh_gradient_level: u8,
+    pub launch_at_login: bool,
 }
 
 #[derive(Default)]
@@ -199,10 +211,30 @@ struct SharedState {
     alert_tracker: AlertTracker,
     toast_seq: u64,
     pending_toast_alert: Option<QuotaAlertPayload>,
-    /// Today's total local tokens across all CLIs: `(YYYY-MM-DD local date, total_tokens)`.
-    today_tokens: Option<(String, u64)>,
+    /// Today's aggregated local token totals across all CLIs: `(YYYY-MM-DD local date, TokenTotals)`.
+    today_totals: Option<(String, TokenTotals)>,
+    /// Monotonic timestamp of the most recent live `scan_today_totals` / token scan.
+    last_today_totals_scan_at: Option<Instant>,
     /// Incremented to wake the lightweight tray token watcher immediately.
     tray_token_epoch: u64,
+    /// Genuine OS theme observed from the native main window ("light" or "dark").
+    observed_system_theme: String,
+    /// Monotonic counter bumped whenever `settings.theme` changes so stale main-thread
+    /// theme-application closures abort cleanly during rapid toggles.
+    theme_epoch: u64,
+    /// Last rendered macOS menu bar plan so unchanged state emits avoid redundant bitmap redraws.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    last_tray_render_plan: Option<tray_render::TrayRenderPlan>,
+    /// Cached OS launch-at-login state (OS LaunchAgent / Registry / XDG autostart is source of truth).
+    launch_at_login: bool,
+    tray_hover: TrayHoverController,
+    pending_hover_preview: Option<TrayHoverPreviewPayload>,
+}
+
+impl SharedState {
+    fn effective_theme(&self) -> String {
+        resolve_effective_theme(&self.settings.theme, &self.observed_system_theme)
+    }
 }
 
 fn detect_system_language() -> &'static str {
@@ -225,6 +257,173 @@ fn resolve_language(pref: &str, system_lang: &str) -> &'static str {
                 "en"
             }
         }
+    }
+}
+
+fn parse_tauri_theme(pref: &str) -> Option<tauri::Theme> {
+    match pref.trim().to_ascii_lowercase().as_str() {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    }
+}
+
+fn tauri_theme_to_str(theme: tauri::Theme) -> &'static str {
+    match theme {
+        tauri::Theme::Dark => "dark",
+        tauri::Theme::Light => "light",
+        _ => "light",
+    }
+}
+
+fn resolve_effective_theme(pref: &str, observed_system: &str) -> String {
+    match pref.trim().to_ascii_lowercase().as_str() {
+        "light" => "light".to_string(),
+        "dark" => "dark".to_string(),
+        _ => match observed_system.trim().to_ascii_lowercase().as_str() {
+            "dark" => "dark".to_string(),
+            _ => "light".to_string(),
+        },
+    }
+}
+
+fn main_window_bg_color(resolved: &str) -> Color {
+    if resolved.trim().eq_ignore_ascii_case("dark") {
+        Color(13, 14, 17, 255)
+    } else {
+        Color(243, 244, 246, 255)
+    }
+}
+
+fn toast_window_bg_color(resolved: &str) -> Color {
+    if resolved.trim().eq_ignore_ascii_case("dark") {
+        Color(19, 20, 22, 255)
+    } else {
+        Color(255, 255, 255, 255)
+    }
+}
+
+fn apply_window_theme_backgrounds(app: &AppHandle, resolved: &str) {
+    let main_bg = main_window_bg_color(resolved);
+    let toast_bg = toast_window_bg_color(resolved);
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(main_win) = app.get_webview_window("main") {
+            macos_window::apply_main_window_theme_chrome(&main_win, (main_bg.0, main_bg.1, main_bg.2));
+        }
+        if let Some(toast_win) = app.get_webview_window(TOAST_WINDOW_LABEL) {
+            macos_window::apply_toast_window_theme_chrome(
+                &toast_win,
+                (toast_bg.0, toast_bg.1, toast_bg.2),
+            );
+        }
+        if let Some(hover_win) = app.get_webview_window(HOVER_PREVIEW_WINDOW_LABEL) {
+            macos_window::apply_toast_window_theme_chrome(
+                &hover_win,
+                (main_bg.0, main_bg.1, main_bg.2),
+            );
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.set_background_color(Some(main_bg));
+        }
+        if let Some(toast_win) = app.get_webview_window(TOAST_WINDOW_LABEL) {
+            let _ = toast_win.set_background_color(Some(toast_bg));
+        }
+        if let Some(hover_win) = app.get_webview_window(HOVER_PREVIEW_WINDOW_LABEL) {
+            let _ = hover_win.set_background_color(Some(main_bg));
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WindowThemeChangedAction {
+    Noop,
+    ApplySystem(String),
+    ReassertLocked {
+        locked_pref: String,
+        observed_system: String,
+    },
+}
+
+fn decide_window_theme_changed_action(
+    settings_theme: &str,
+    observed_system: &str,
+    incoming_theme: &str,
+    is_linux: bool,
+) -> WindowThemeChangedAction {
+    let pref = storage::normalize_theme(settings_theme);
+    let next_observed = if incoming_theme.trim().eq_ignore_ascii_case("dark") {
+        "dark"
+    } else {
+        "light"
+    };
+    if pref == "system" {
+        if !observed_system.trim().eq_ignore_ascii_case(next_observed) {
+            return WindowThemeChangedAction::ApplySystem(next_observed.to_string());
+        }
+        return WindowThemeChangedAction::Noop;
+    }
+
+    // On Linux, tao's XDG Desktop Portal listener mutates GTK's global dark preference
+    // and emits ThemeChanged even when the app explicitly locked Light or Dark. Re-assert
+    // the locked preference whenever the incoming theme diverges (never when it already
+    // matches, preventing feedback loops) while recording the real OS theme for later.
+    if is_linux && !pref.eq_ignore_ascii_case(next_observed) {
+        return WindowThemeChangedAction::ReassertLocked {
+            locked_pref: pref,
+            observed_system: next_observed.to_string(),
+        };
+    }
+
+    WindowThemeChangedAction::Noop
+}
+
+async fn apply_app_theme_on_main_thread(app: &AppHandle, state: &AppStateHandle, epoch: u64) {
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let app_main = app.clone();
+    let state_main = state.clone();
+    let scheduled = app.run_on_main_thread(move || {
+        let pref = {
+            let guard = state_main.inner.0.lock().unwrap();
+            if guard.theme_epoch != epoch {
+                let _ = tx.send(());
+                return;
+            }
+            guard.settings.theme.clone()
+        };
+
+        app_main.set_theme(parse_tauri_theme(&pref));
+
+        let observed_from_os = if pref == "system" {
+            app_main
+                .get_webview_window("main")
+                .and_then(|w| w.theme().ok())
+                .map(|t| tauri_theme_to_str(t).to_string())
+        } else {
+            None
+        };
+
+        let resolved = {
+            let mut guard = state_main.inner.0.lock().unwrap();
+            if guard.theme_epoch != epoch {
+                let _ = tx.send(());
+                return;
+            }
+            if let Some(os_theme) = observed_from_os {
+                guard.observed_system_theme = os_theme;
+            }
+            resolve_effective_theme(&pref, &guard.observed_system_theme)
+        };
+
+        apply_window_theme_backgrounds(&app_main, &resolved);
+        let _ = tx.send(());
+    });
+
+    if scheduled.is_ok() {
+        let _ = tokio::time::timeout(Duration::from_millis(500), rx).await;
     }
 }
 
@@ -335,10 +534,21 @@ impl AppStateHandle {
         resolve_language(&pref, detect_system_language())
     }
 
+    fn effective_theme(&self) -> String {
+        self.inner.0.lock().unwrap().effective_theme()
+    }
+
     fn view(&self) -> AppStateSnapshot {
         // Clone state and drop mutex BEFORE scanning PATH on disk.
         let now = Instant::now();
-        let (settings, raw_providers, next_refresh_at, refresh_gradient_level) = {
+        let (
+            settings,
+            resolved_theme,
+            raw_providers,
+            next_refresh_at,
+            refresh_gradient_level,
+            launch_at_login,
+        ) = {
             let guard = self.inner.0.lock().unwrap();
             let mut cloned = BTreeMap::new();
             for &id in ALL_PROVIDERS {
@@ -362,9 +572,11 @@ impl AppStateHandle {
             }
             (
                 guard.settings.clone(),
+                guard.effective_theme(),
                 cloned,
                 guard.next_refresh_utc.map(|dt| dt.to_rfc3339()),
                 guard.refresh_gradient_level,
+                guard.launch_at_login,
             )
         };
 
@@ -413,12 +625,14 @@ impl AppStateHandle {
             snapshot: active.snapshot,
             settings,
             resolved_language,
+            resolved_theme,
             refreshing: active.refreshing,
             last_error: active.last_error,
             cooldown_remaining_secs: active.cooldown_remaining_secs,
             agy_detected_path,
             next_refresh_at,
             refresh_gradient_level,
+            launch_at_login,
         }
     }
 }
@@ -789,7 +1003,14 @@ fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
     let lang = state.effective_lang();
     let is_zh = lang == "zh";
     let today_ymd = local_today_ymd();
-    let (show_quota, show_tokens, tray_provider, primary_refreshing, snapshots, today_tokens) = {
+    let (
+        settings,
+        tray_provider,
+        primary_refreshing,
+        snapshots,
+        refreshing_map,
+        today_tokens,
+    ) = {
         let guard = state.inner.0.lock().unwrap();
         let tray_prov = resolve_tray_provider(&guard.settings);
         let refreshing = guard
@@ -798,38 +1019,38 @@ fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
             .map(|p| p.refreshing)
             .unwrap_or(false);
         let mut snaps = BTreeMap::new();
+        let mut ref_map = BTreeMap::new();
         for &id in ALL_PROVIDERS {
             if is_provider_hidden(&guard.settings, id) {
                 continue;
             }
-            snaps.insert(
-                id.to_string(),
-                guard.providers.get(id).and_then(|p| p.snapshot.clone()),
-            );
+            let st = guard.providers.get(id);
+            snaps.insert(id.to_string(), st.and_then(|p| p.snapshot.clone()));
+            ref_map.insert(id.to_string(), st.map(|p| p.refreshing).unwrap_or(false));
         }
         let tokens = if guard.settings.show_tray_tokens {
             guard
-                .today_tokens
+                .today_totals
                 .as_ref()
                 .filter(|(d, _)| d == &today_ymd)
-                .map(|(_, n)| *n)
+                .map(|(_, t)| t.total_tokens)
         } else {
             None
         };
         (
-            guard.settings.show_tray_title,
-            guard.settings.show_tray_tokens,
+            guard.settings.clone(),
             tray_prov,
             refreshing,
             snaps,
+            ref_map,
             tokens,
         )
     };
 
     let (quota_title, quota_tooltip) = format_multi_provider_tray(tray_provider, &snapshots);
     let rendered_title = compose_tray_title(
-        show_quota,
-        show_tokens,
+        settings.show_tray_title,
+        settings.show_tray_tokens,
         primary_refreshing,
         quota_title.as_deref(),
         today_tokens,
@@ -854,13 +1075,72 @@ fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
         "VibeBar · Click to check quota & local token usage".to_string()
     };
 
-    let _ = tray.set_tooltip(Some(&tooltip));
+    // On macOS and Windows, our custom hover preview card replaces the native text tooltip
+    // so the OS never pops a clashing tooltip on top of the preview card. On Linux (where
+    // AppIndicator does not emit tray hover events), keep the rich native tooltip.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let _ = tooltip;
+        let _ = tray.set_tooltip(None::<&str>);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = tray.set_tooltip(Some(&tooltip));
+    }
     #[cfg(target_os = "macos")]
     {
-        let _ = tray.set_title(Some(&rendered_title));
+        let formatted_tokens = today_tokens.map(|n| format_compact_tokens(n, is_zh));
+        let plan = tray_render::build_tray_render_plan(
+            &settings,
+            &snapshots,
+            &refreshing_map,
+            formatted_tokens,
+        );
+        let needs_redraw = {
+            let guard = state.inner.0.lock().unwrap();
+            guard.last_tray_render_plan.as_ref() != Some(&plan)
+        };
+        if needs_redraw {
+            let applied = if plan.is_icon_only() {
+                if let Ok(default_img) = Image::from_bytes(include_bytes!("../icons/tray-icon.png"))
+                {
+                    let _ = tray.set_icon_templated(Some(default_img));
+                }
+                let _ = tray.set_title(Some(""));
+                true
+            } else {
+                let plan_for_render = plan.clone();
+                let rendered = tray
+                    .with_inner_tray_icon(move |_| {
+                        tray_render::render_macos_tray_rgba(&plan_for_render)
+                    })
+                    .ok()
+                    .flatten();
+                if let Some((rgba, width, height)) = rendered {
+                    let img = Image::new_owned(rgba, width, height);
+                    let _ = tray.set_icon_templated(Some(img));
+                    let _ = tray.set_title(Some(""));
+                    true
+                } else {
+                    if let Ok(default_img) =
+                        Image::from_bytes(include_bytes!("../icons/tray-icon.png"))
+                    {
+                        let _ = tray.set_icon_templated(Some(default_img));
+                    }
+                    let _ = tray.set_title(Some(&rendered_title));
+                    false
+                }
+            };
+            if applied {
+                let mut guard = state.inner.0.lock().unwrap();
+                guard.last_tray_render_plan = Some(plan);
+            }
+        }
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = rendered_title;
+    {
+        let _ = (&settings, &refreshing_map, &rendered_title);
+    }
 }
 
 fn wake_tray_token_watcher(state: &AppStateHandle) {
@@ -878,22 +1158,58 @@ fn wake_tray_token_watcher(state: &AppStateHandle) {
     }
 }
 
-fn sync_today_tokens_from_scan(
+fn sync_today_totals_from_scan(
     app: &AppHandle,
     state: &AppStateHandle,
     today_ymd: String,
-    total_tokens: u64,
+    totals: TokenTotals,
 ) {
-    let should_refresh_tray = {
+    let (should_refresh_tray, changed) = {
         let mut guard = state.inner.0.lock().unwrap();
-        let next = Some((today_ymd, total_tokens));
-        let changed = guard.today_tokens != next;
-        guard.today_tokens = next;
-        changed && guard.settings.show_tray_tokens
+        let next = Some((today_ymd, totals));
+        let changed = guard.today_totals != next;
+        guard.today_totals = next;
+        guard.last_today_totals_scan_at = Some(Instant::now());
+        (changed && guard.settings.show_tray_tokens, changed)
     };
     if should_refresh_tray {
         update_tray_appearance(app, state);
     }
+    if changed {
+        refresh_visible_hover_preview_if_needed(app, state);
+    }
+}
+
+fn maybe_refresh_today_totals_for_hover(app: &AppHandle, state: &AppStateHandle) {
+    let today_ymd = local_today_ymd();
+    let should_scan = {
+        let mut guard = state.inner.0.lock().unwrap();
+        let has_today = guard
+            .today_totals
+            .as_ref()
+            .is_some_and(|(d, _)| d == &today_ymd);
+        let recently_scanned = guard
+            .last_today_totals_scan_at
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(30));
+        if !has_today || !recently_scanned {
+            // Stamp before spawning so burst hover updates don't launch duplicate scans.
+            guard.last_today_totals_scan_at = Some(Instant::now());
+            true
+        } else {
+            false
+        }
+    };
+    if !should_scan {
+        return;
+    }
+
+    let app_clone = app.clone();
+    let state_clone = state.clone();
+    let index_mgr = app.state::<TokenIndexManager>().inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (scanned_date, totals, _) = index_mgr.scan_today_totals(false);
+        sync_today_totals_from_scan(&app_clone, &state_clone, scanned_date, totals);
+    });
 }
 
 /// Lightweight condvar-driven background watcher for today's total local token count.
@@ -924,7 +1240,7 @@ fn start_tray_token_watcher(
             let epoch = guard.tray_token_epoch;
             let today_ymd = local_today_ymd();
             let cache_matches_today = guard
-                .today_tokens
+                .today_totals
                 .as_ref()
                 .is_some_and(|(d, _)| d == &today_ymd);
 
@@ -944,12 +1260,13 @@ fn start_tray_token_watcher(
 
             if due {
                 drop(guard);
-                let (scanned_date, total_tokens, any_parsed) =
-                    token_index.scan_today_total_tokens(explicit_wake);
+                let (scanned_date, totals, any_parsed) =
+                    token_index.scan_today_totals(explicit_wake);
                 guard = lock.lock().unwrap();
-                let next = Some((scanned_date, total_tokens));
-                let changed = guard.today_tokens != next;
-                guard.today_tokens = next;
+                let next = Some((scanned_date, totals));
+                let changed = guard.today_totals != next;
+                guard.today_totals = next;
+                guard.last_today_totals_scan_at = Some(Instant::now());
                 if explicit_wake || any_parsed || changed || !cache_matches_today {
                     idle_ticks = 0;
                 } else {
@@ -958,9 +1275,12 @@ fn start_tray_token_watcher(
                 let still_enabled = guard.settings.show_tray_tokens;
                 last_scan = Some(Instant::now());
                 last_epoch = epoch;
-                if changed && still_enabled {
+                if changed {
                     drop(guard);
-                    update_tray_appearance(&app, &state);
+                    if still_enabled {
+                        update_tray_appearance(&app, &state);
+                    }
+                    refresh_visible_hover_preview_if_needed(&app, &state);
                     guard = lock.lock().unwrap();
                 }
                 continue;
@@ -981,7 +1301,427 @@ fn emit_state(app: &AppHandle, state: &AppStateHandle) -> AppStateSnapshot {
     let payload = state.view();
     let _ = app.emit("quota-state-updated", &payload);
     update_tray_appearance(app, state);
+    refresh_visible_hover_preview_if_needed(app, state);
     payload
+}
+
+fn build_hover_preview_payload(state: &AppStateHandle, seq: u64) -> TrayHoverPreviewPayload {
+    let today_ymd = local_today_ymd();
+    let guard = state.inner.0.lock().unwrap();
+    let lang = resolve_language(&guard.settings.language, detect_system_language());
+    let is_zh = lang == "zh";
+    let theme = guard.settings.theme.clone();
+    let resolved_theme = guard.effective_theme();
+    let active_id = resolve_tray_provider(&guard.settings);
+    let active_entry = guard.providers.get(active_id);
+
+    let snapshot = active_entry.and_then(|p| p.snapshot.as_ref());
+    let refreshing = active_entry.map(|p| p.refreshing).unwrap_or(false);
+    let last_error = active_entry.and_then(|p| p.last_error.clone());
+
+    let primary_group = snapshot.and_then(|s| select_primary_group(active_id, &s.groups));
+    let weekly = primary_group.and_then(|g| g.weekly.as_ref()).map(|w| HoverWindowMetric {
+        kind: "weekly".to_string(),
+        remaining_percent: w.remaining_percent,
+        resets_in: w.resets_in.clone(),
+    });
+    let five_hour = primary_group
+        .and_then(|g| g.five_hour.as_ref())
+        .map(|w| HoverWindowMetric {
+            kind: "five_hour".to_string(),
+            remaining_percent: w.remaining_percent,
+            resets_in: w.resets_in.clone(),
+        });
+    let primary_remaining_percent = weekly
+        .as_ref()
+        .or(five_hour.as_ref())
+        .map(|m| m.remaining_percent);
+
+    let mode_kind = if primary_remaining_percent.is_some() {
+        "quota"
+    } else if let Some(snap) = snapshot {
+        if let Some(empty_mode) = classify_empty_groups_mode(snap) {
+            empty_mode
+        } else if refreshing {
+            "refreshing"
+        } else if last_error.is_some() {
+            "error"
+        } else {
+            "unchecked"
+        }
+    } else if refreshing {
+        "refreshing"
+    } else if last_error.is_some() {
+        "error"
+    } else {
+        "unchecked"
+    };
+
+    let mut other_providers = Vec::new();
+    for &pid in ALL_PROVIDERS {
+        if pid == active_id || is_provider_hidden(&guard.settings, pid) {
+            continue;
+        }
+        let Some(snap) = guard.providers.get(pid).and_then(|p| p.snapshot.as_ref()) else {
+            continue;
+        };
+        let rem = select_primary_group(pid, &snap.groups)
+            .and_then(|g| g.weekly.as_ref().or(g.five_hour.as_ref()))
+            .or_else(|| {
+                snap.groups
+                    .iter()
+                    .find_map(|g| g.weekly.as_ref().or(g.five_hour.as_ref()))
+            })
+            .map(|w| w.remaining_percent);
+        let status_tag = if rem.is_none() {
+            classify_empty_groups_mode(snap).map(|m| match m {
+                "local_only" => {
+                    if is_zh {
+                        "本地".to_string()
+                    } else {
+                        "Local".to_string()
+                    }
+                }
+                "team" => "Team".to_string(),
+                _ => "API".to_string(),
+            })
+        } else {
+            None
+        };
+        if rem.is_some() || status_tag.is_some() {
+            other_providers.push(HoverOtherProvider {
+                provider: pid.to_string(),
+                name: provider_display_name(pid).to_string(),
+                remaining_percent: rem,
+                status_tag,
+            });
+            if other_providers.len() >= 3 {
+                break;
+            }
+        }
+    }
+
+    let today_totals = guard
+        .today_totals
+        .as_ref()
+        .filter(|(d, _)| d == &today_ymd)
+        .map(|(_, t)| t);
+    let today_tokens = today_totals.map(|t| t.total_tokens);
+    let today_tokens_formatted = today_tokens.map(|n| format_compact_tokens(n, is_zh));
+    let today_turns = today_totals.map(|t| t.turns);
+    let today_cache_hit_percent =
+        today_totals.and_then(|t| compute_cache_hit_percent(t.input_tokens, t.cached_input_tokens));
+    let today_cache_hit_formatted = today_cache_hit_percent.map(format_cache_hit_percent);
+
+    TrayHoverPreviewPayload {
+        seq,
+        language: lang.to_string(),
+        theme,
+        resolved_theme,
+        provider: active_id.to_string(),
+        provider_name: provider_display_name(active_id).to_string(),
+        plan: snapshot.and_then(|s| s.plan.clone()),
+        group_name: primary_group.map(|g| compact_group_tag(active_id, &g.name)),
+        primary_remaining_percent,
+        weekly,
+        five_hour,
+        mode_kind: mode_kind.to_string(),
+        refreshing,
+        error_hint: last_error,
+        fetched_at: snapshot.map(|s| s.fetched_at.clone()),
+        today_tokens,
+        today_tokens_formatted,
+        today_turns,
+        today_cache_hit_percent,
+        today_cache_hit_formatted,
+        other_providers,
+    }
+}
+
+fn position_hover_preview_window(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    tray_rect: Option<tauri::Rect>,
+    other_count: usize,
+) {
+    let target_h = compute_hover_card_height(other_count);
+    let _ = window.set_size(tauri::LogicalSize::new(HOVER_CARD_WIDTH, target_h));
+
+    let rect = tray_rect.or_else(|| {
+        #[cfg(target_os = "macos")]
+        {
+            if let (Some(cursor_mon), Some(primary_mon)) = (
+                find_monitor_for_cursor(window),
+                window.primary_monitor().ok().flatten(),
+            ) {
+                if cursor_mon.position() != primary_mon.position()
+                    || cursor_mon.size() != primary_mon.size()
+                {
+                    return None;
+                }
+            }
+        }
+        app.tray_by_id(TRAY_ID)
+            .and_then(|tray| tray.rect().ok().flatten())
+    });
+
+    if rect
+        .as_ref()
+        .and_then(|r| position_popover_near_tray(window, r))
+        .is_none()
+    {
+        let _ = position_popover_fallback(window);
+    }
+}
+
+fn hide_tray_hover_preview_window(app: &AppHandle, state: &AppStateHandle) {
+    let app_clone = app.clone();
+    let state_clone = state.clone();
+    run_toast_op_on_main_thread(app, move || {
+        let still_hidden = !state_clone.inner.0.lock().unwrap().tray_hover.visible;
+        if !still_hidden {
+            return;
+        }
+        if let Some(win) = app_clone.get_webview_window(HOVER_PREVIEW_WINDOW_LABEL) {
+            let _ = win.hide();
+        }
+    });
+}
+
+fn dismiss_tray_hover_preview(
+    app: &AppHandle,
+    state: &AppStateHandle,
+    record_click_cooldown: bool,
+) {
+    let action = {
+        let mut guard = state.inner.0.lock().unwrap();
+        guard.pending_hover_preview = None;
+        guard.tray_hover.dismiss(Instant::now(), record_click_cooldown)
+    };
+    if action == HoverAction::HideNow {
+        hide_tray_hover_preview_window(app, state);
+    }
+}
+
+fn dispatch_hover_preview_show(app: &AppHandle, state: &AppStateHandle, seq: u64) {
+    let payload = build_hover_preview_payload(state, seq);
+    let other_count = payload.other_providers.len();
+    let hover_bg = main_window_bg_color(&payload.resolved_theme);
+    let tray_rect = {
+        let mut guard = state.inner.0.lock().unwrap();
+        if guard.tray_hover.active_seq != Some(seq) || !guard.tray_hover.visible {
+            return;
+        }
+        guard.pending_hover_preview = Some(payload.clone());
+        guard.tray_hover.tray_rect
+    };
+    maybe_refresh_today_totals_for_hover(app, state);
+
+    let app_clone = app.clone();
+    let state_clone = state.clone();
+    run_toast_op_on_main_thread(app, move || {
+        let main_visible = app_clone
+            .get_webview_window("main")
+            .map(|w| is_main_window_effectively_visible_here(&w))
+            .unwrap_or(false);
+        let allowed = state_clone
+            .inner
+            .0
+            .lock()
+            .unwrap()
+            .tray_hover
+            .should_reveal_window(Some(seq), main_visible);
+        if !allowed {
+            if main_visible {
+                dismiss_tray_hover_preview(&app_clone, &state_clone, false);
+            }
+            return;
+        }
+
+        if let Some(existing) = app_clone.get_webview_window(HOVER_PREVIEW_WINDOW_LABEL) {
+            macos_window::configure_toast_window(&existing);
+            #[cfg(target_os = "macos")]
+            macos_window::apply_toast_window_theme_chrome(
+                &existing,
+                (hover_bg.0, hover_bg.1, hover_bg.2),
+            );
+            #[cfg(not(target_os = "macos"))]
+            let _ = existing.set_background_color(Some(hover_bg));
+            position_hover_preview_window(&app_clone, &existing, tray_rect, other_count);
+            let _ = app_clone.emit_to(
+                HOVER_PREVIEW_WINDOW_LABEL,
+                "tray-hover-preview-update",
+                &payload,
+            );
+            return;
+        }
+
+        let init_height = compute_hover_card_height(other_count);
+        let builder = WebviewWindowBuilder::new(
+            &app_clone,
+            HOVER_PREVIEW_WINDOW_LABEL,
+            WebviewUrl::App("hover.html".into()),
+        )
+        .title("VibeBar Preview")
+        .inner_size(HOVER_CARD_WIDTH, init_height)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .focusable(false)
+        .visible(false)
+        .shadow(true)
+        .background_color(hover_bg);
+
+        if let Ok(win) = builder.build() {
+            macos_window::configure_toast_window(&win);
+            #[cfg(target_os = "macos")]
+            macos_window::apply_toast_window_theme_chrome(
+                &win,
+                (hover_bg.0, hover_bg.1, hover_bg.2),
+            );
+            position_hover_preview_window(&app_clone, &win, tray_rect, other_count);
+            let win_clone = win.clone();
+            let state_for_close = state_clone.clone();
+            win.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    {
+                        let mut guard = state_for_close.inner.0.lock().unwrap();
+                        guard.pending_hover_preview = None;
+                        guard.tray_hover.dismiss(Instant::now(), false);
+                    }
+                    let _ = win_clone.hide();
+                }
+            });
+        }
+    });
+}
+
+fn refresh_visible_hover_preview_if_needed(app: &AppHandle, state: &AppStateHandle) {
+    let next_seq = {
+        let mut guard = state.inner.0.lock().unwrap();
+        guard.tray_hover.bump_live_update_seq()
+    };
+    if let Some(seq) = next_seq {
+        dispatch_hover_preview_show(app, state, seq);
+    }
+}
+
+fn schedule_hover_action(app: &AppHandle, state: &AppStateHandle, action: HoverAction) {
+    match action {
+        HoverAction::None => {}
+        HoverAction::HideNow => {
+            hide_tray_hover_preview_window(app, state);
+        }
+        HoverAction::ScheduleShow { epoch } => {
+            let app_clone = app.clone();
+            let state_clone = state.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(TRAY_HOVER_SHOW_DELAY_MS));
+                let app_main = app_clone.clone();
+                let state_main = state_clone.clone();
+                run_toast_op_on_main_thread(&app_clone, move || {
+                    let main_visible = app_main
+                        .get_webview_window("main")
+                        .map(|w| is_main_window_effectively_visible_here(&w))
+                        .unwrap_or(false);
+                    let seq = {
+                        let mut guard = state_main.inner.0.lock().unwrap();
+                        guard
+                            .tray_hover
+                            .begin_show_for_dwell(epoch, Instant::now(), main_visible)
+                    };
+                    if let Some(seq) = seq {
+                        dispatch_hover_preview_show(&app_main, &state_main, seq);
+                    }
+                });
+            });
+        }
+        HoverAction::ScheduleHide { epoch } => {
+            let app_clone = app.clone();
+            let state_clone = state.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(TRAY_HOVER_HIDE_GRACE_MS));
+                let should_hide = {
+                    let mut guard = state_clone.inner.0.lock().unwrap();
+                    let hide = guard.tray_hover.should_hide_on_grace(epoch);
+                    if hide {
+                        guard.pending_hover_preview = None;
+                    }
+                    hide
+                };
+                if should_hide {
+                    hide_tray_hover_preview_window(&app_clone, &state_clone);
+                }
+            });
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn start_macos_hover_watchdog(app: AppHandle, state: AppStateHandle, seq: u64) {
+    thread::spawn(move || {
+        let mut outside_ticks: u8 = 0;
+        loop {
+            thread::sleep(Duration::from_millis(hover_preview::TRAY_HOVER_WATCHDOG_MS));
+            let (still_active, tray_rect) = {
+                let guard = state.inner.0.lock().unwrap();
+                (
+                    guard.tray_hover.visible && guard.tray_hover.active_seq == Some(seq),
+                    guard.tray_hover.tray_rect,
+                )
+            };
+            if !still_active {
+                break;
+            }
+            let Some(win) = app.get_webview_window(HOVER_PREVIEW_WINDOW_LABEL) else {
+                break;
+            };
+            if !win.is_visible().unwrap_or(false) {
+                continue;
+            }
+            let Some(cursor) = macos_window::mouse_location_logical(&win) else {
+                continue;
+            };
+            let win_scale = win.scale_factor().unwrap_or(1.0);
+            let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) else {
+                continue;
+            };
+            let lpos = pos.to_logical::<f64>(win_scale);
+            let lsize = size.to_logical::<f64>(win_scale);
+            let card_rect = macos_window::LogicalRect {
+                x: lpos.x,
+                y: lpos.y,
+                width: lsize.width,
+                height: lsize.height,
+            };
+            let tray_logical = tray_rect.map(|r| {
+                let scale = find_monitor_for_tray(&win, &r)
+                    .map(|m| m.scale_factor())
+                    .unwrap_or(win_scale);
+                let tp = r.position.to_logical::<f64>(scale);
+                let ts = r.size.to_logical::<f64>(scale);
+                macos_window::LogicalRect {
+                    x: tp.x,
+                    y: tp.y,
+                    width: ts.width,
+                    height: ts.height,
+                }
+            });
+
+            if hover_preview::is_cursor_in_hover_zone(cursor, tray_logical, card_rect) {
+                outside_ticks = 0;
+            } else {
+                outside_ticks = outside_ticks.saturating_add(1);
+                if outside_ticks >= 2 {
+                    dismiss_tray_hover_preview(&app, &state, false);
+                    break;
+                }
+            }
+        }
+    });
 }
 
 fn position_alert_toast(window: &WebviewWindow) {
@@ -1110,14 +1850,24 @@ fn show_desktop_toast_window(
     let app_clone = app.clone();
     let state_clone = state.clone();
     run_toast_op_on_main_thread(app, move || {
-        let still_current = state_clone
-            .inner
-            .0
-            .lock()
-            .unwrap()
-            .pending_toast_alert
-            .as_ref()
-            .is_some_and(|p| p.seq == target_seq);
+        let (still_current, resolved_theme) = {
+            let mut guard = state_clone.inner.0.lock().unwrap();
+            let current = guard
+                .pending_toast_alert
+                .as_ref()
+                .is_some_and(|p| p.seq == target_seq);
+            let resolved = guard.effective_theme();
+            if current {
+                let live_theme = guard.settings.theme.clone();
+                if let Some(ref mut pending) = guard.pending_toast_alert {
+                    pending.theme = live_theme.clone();
+                    pending.resolved_theme = resolved.clone();
+                }
+                payload.theme = live_theme;
+                payload.resolved_theme = resolved.clone();
+            }
+            (current, resolved)
+        };
         if !still_current {
             return;
         }
@@ -1143,7 +1893,15 @@ fn show_desktop_toast_window(
         }
 
         if let Some(existing) = app_clone.get_webview_window(TOAST_WINDOW_LABEL) {
+            let toast_bg = toast_window_bg_color(&resolved_theme);
+            #[cfg(not(target_os = "macos"))]
+            let _ = existing.set_background_color(Some(toast_bg));
             macos_window::configure_toast_window(&existing);
+            #[cfg(target_os = "macos")]
+            macos_window::apply_toast_window_theme_chrome(
+                &existing,
+                (toast_bg.0, toast_bg.1, toast_bg.2),
+            );
             position_alert_toast(&existing);
             // Wait for `toast.js` to render & invoke `show_alert_toast_window(seq)` to avoid stale-frame flash.
             let _ = app_clone.emit_to(TOAST_WINDOW_LABEL, "quota-alert-toast", &payload);
@@ -1151,6 +1909,7 @@ fn show_desktop_toast_window(
         }
 
         // Lazily create a frameless, non-focusable floating toast window (revealed after first paint).
+        // Intentionally omit `.theme(...)` so the window inherits the app-level theme on Windows (`tao`).
         let builder = WebviewWindowBuilder::new(
             &app_clone,
             TOAST_WINDOW_LABEL,
@@ -1166,10 +1925,18 @@ fn show_desktop_toast_window(
         .focusable(false)
         .visible(false)
         .shadow(true)
-        .background_color(Color(19, 20, 22, 255));
+        .background_color(toast_window_bg_color(&resolved_theme));
 
         if let Ok(win) = builder.build() {
             macos_window::configure_toast_window(&win);
+            #[cfg(target_os = "macos")]
+            {
+                let toast_bg = toast_window_bg_color(&resolved_theme);
+                macos_window::apply_toast_window_theme_chrome(
+                    &win,
+                    (toast_bg.0, toast_bg.1, toast_bg.2),
+                );
+            }
             position_alert_toast(&win);
             let win_clone = win.clone();
             let app_for_close = app_clone.clone();
@@ -1443,6 +2210,8 @@ fn trigger_refresh_provider(
             let enabled = guard.settings.low_quota_alert_enabled;
             let thresholds = guard.settings.alert_thresholds.clone();
             let lang = resolve_language(&guard.settings.language, detect_system_language());
+            let theme = guard.settings.theme.clone();
+            let resolved_theme = guard.effective_theme();
             let networked = is_networked_provider(provider_id);
             let in_auto_sweep = sweep_id.is_some()
                 && guard.auto_sweep.active
@@ -1511,6 +2280,8 @@ fn trigger_refresh_provider(
                             seq: 0,
                             items,
                             language: lang.to_string(),
+                            theme,
+                            resolved_theme,
                             is_test: false,
                             triggered_at: Utc::now().to_rfc3339(),
                         })
@@ -2155,10 +2926,17 @@ fn reveal_window(
         guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
         guard.last_show_at = Some(Instant::now());
         guard.last_blur_hide = None;
-        guard.pending_toast_alert.take()
+        let theme = guard.settings.theme.clone();
+        let resolved_theme = guard.effective_theme();
+        guard.pending_toast_alert.take().map(|mut p| {
+            p.theme = theme;
+            p.resolved_theme = resolved_theme;
+            p
+        })
     };
     let seq = pending_alert.as_ref().map(|p| p.seq);
     let app = window.app_handle();
+    dismiss_tray_hover_preview(app, state, false);
     if app.get_webview_window(TOAST_WINDOW_LABEL).is_some() {
         let _ = app.emit_to(
             TOAST_WINDOW_LABEL,
@@ -2457,7 +3235,42 @@ fn start_low_freq_scheduler(app: AppHandle, state: AppStateHandle) {
 
 #[tauri::command]
 fn get_state(state: State<'_, AppStateHandle>) -> AppStateSnapshot {
+    if let Ok(actual) = autostart::is_enabled() {
+        state.inner.0.lock().unwrap().launch_at_login = actual;
+    }
     state.view()
+}
+
+#[tauri::command]
+fn get_launch_at_login(state: State<'_, AppStateHandle>) -> bool {
+    match autostart::is_enabled() {
+        Ok(actual) => {
+            state.inner.0.lock().unwrap().launch_at_login = actual;
+            actual
+        }
+        Err(_) => state.inner.0.lock().unwrap().launch_at_login,
+    }
+}
+
+#[tauri::command]
+fn set_launch_at_login(
+    app: AppHandle,
+    state: State<'_, AppStateHandle>,
+    enabled: bool,
+) -> Result<AppStateSnapshot, String> {
+    let _io_guard = state.settings_io_lock.lock().unwrap();
+    match autostart::set_enabled(enabled) {
+        Ok(actual) => {
+            state.inner.0.lock().unwrap().launch_at_login = actual;
+            Ok(emit_state(&app, state.inner()))
+        }
+        Err(err) => {
+            let actual = autostart::is_enabled_or_false();
+            state.inner.0.lock().unwrap().launch_at_login = actual;
+            emit_state(&app, state.inner());
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -2525,11 +3338,12 @@ fn set_active_provider(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-fn update_settings(
+async fn update_settings(
     app: AppHandle,
     state: State<'_, AppStateHandle>,
     settings: Option<AppSettings>,
     language: Option<String>,
+    theme: Option<String>,
     refresh_mode: Option<String>,
     random_refresh_tier: Option<String>,
     refresh_interval_minutes: Option<u32>,
@@ -2545,6 +3359,8 @@ fn update_settings(
     pinned: Option<bool>,
     mask_account: Option<bool>,
     tray_provider: Option<String>,
+    tray_quota_providers: Option<Vec<String>>,
+    tray_quota_metric: Option<String>,
     active_provider: Option<String>,
     low_quota_alert_enabled: Option<bool>,
     alert_thresholds: Option<Vec<u32>>,
@@ -2554,153 +3370,176 @@ fn update_settings(
     update_custom_proxy: Option<String>,
     skipped_update_version: Option<String>,
 ) -> Result<AppStateSnapshot, String> {
-    // Serialize file persistence and in-memory mutation so rapid toggles cannot race.
-    let _io_guard = state.settings_io_lock.lock().unwrap();
+    // Serialize file persistence and in-memory mutation inside a scoped block so the
+    // std::sync::MutexGuard is dropped before any `.await`.
+    let (pinned_val, notify_workers, lang_changed, pinned_changed, notify_updater, theme_epoch) = {
+        let _io_guard = state.settings_io_lock.lock().unwrap();
 
-    let clean = if let Some(full) = settings {
-        full.sanitize()
-    } else {
-        let current = state.inner.0.lock().unwrap().settings.clone();
-        let is_full_flat_payload = language.is_some()
-            && refresh_interval_minutes.is_some()
-            && show_tray_title.is_some()
-            && mask_account.is_some();
+        let clean = if let Some(full) = settings {
+            full.sanitize()
+        } else {
+            let current = state.inner.0.lock().unwrap().settings.clone();
+            let is_full_flat_payload = language.is_some()
+                && refresh_interval_minutes.is_some()
+                && show_tray_title.is_some()
+                && mask_account.is_some();
 
-        let merged = AppSettings {
-            language: language.unwrap_or(current.language),
-            refresh_mode: refresh_mode.unwrap_or(current.refresh_mode),
-            random_refresh_tier: random_refresh_tier.unwrap_or(current.random_refresh_tier),
-            refresh_interval_minutes: refresh_interval_minutes
-                .unwrap_or(current.refresh_interval_minutes),
-            active_provider: active_provider.unwrap_or(current.active_provider),
-            custom_agy_path: if is_full_flat_payload {
-                custom_agy_path
-            } else {
-                custom_agy_path.or(current.custom_agy_path)
-            },
-            custom_codex_path: if is_full_flat_payload {
-                custom_codex_path
-            } else {
-                custom_codex_path.or(current.custom_codex_path)
-            },
-            custom_claude_path: if is_full_flat_payload {
-                custom_claude_path
-            } else {
-                custom_claude_path.or(current.custom_claude_path)
-            },
-            custom_grok_path: if is_full_flat_payload {
-                custom_grok_path
-            } else {
-                custom_grok_path.or(current.custom_grok_path)
-            },
-            custom_kimi_path: if is_full_flat_payload {
-                custom_kimi_path
-            } else {
-                custom_kimi_path.or(current.custom_kimi_path)
-            },
-            custom_minimax_path: if is_full_flat_payload {
-                custom_minimax_path
-            } else {
-                custom_minimax_path.or(current.custom_minimax_path)
-            },
-            custom_codebuddy_path: if is_full_flat_payload {
-                custom_codebuddy_path
-            } else {
-                custom_codebuddy_path.or(current.custom_codebuddy_path)
-            },
-            show_tray_title: show_tray_title.unwrap_or(current.show_tray_title),
-            show_tray_tokens: show_tray_tokens.unwrap_or(current.show_tray_tokens),
-            tray_provider: tray_provider.unwrap_or(current.tray_provider),
-            pinned: pinned.unwrap_or(current.pinned),
-            mask_account: mask_account.unwrap_or(current.mask_account),
-            low_quota_alert_enabled: low_quota_alert_enabled
-                .unwrap_or(current.low_quota_alert_enabled),
-            alert_thresholds: alert_thresholds.unwrap_or(current.alert_thresholds),
-            hidden_providers: hidden_providers.unwrap_or(current.hidden_providers),
-            auto_check_updates: auto_check_updates.unwrap_or(current.auto_check_updates),
-            update_proxy_mode: update_proxy_mode.unwrap_or(current.update_proxy_mode),
-            update_custom_proxy: if is_full_flat_payload {
-                update_custom_proxy
-            } else {
-                update_custom_proxy.or(current.update_custom_proxy)
-            },
-            skipped_update_version: if is_full_flat_payload {
-                skipped_update_version
-            } else {
-                skipped_update_version.or(current.skipped_update_version)
-            },
+            let merged = AppSettings {
+                language: language.unwrap_or(current.language),
+                theme: theme.unwrap_or(current.theme),
+                refresh_mode: refresh_mode.unwrap_or(current.refresh_mode),
+                random_refresh_tier: random_refresh_tier.unwrap_or(current.random_refresh_tier),
+                refresh_interval_minutes: refresh_interval_minutes
+                    .unwrap_or(current.refresh_interval_minutes),
+                active_provider: active_provider.unwrap_or(current.active_provider),
+                custom_agy_path: if is_full_flat_payload {
+                    custom_agy_path
+                } else {
+                    custom_agy_path.or(current.custom_agy_path)
+                },
+                custom_codex_path: if is_full_flat_payload {
+                    custom_codex_path
+                } else {
+                    custom_codex_path.or(current.custom_codex_path)
+                },
+                custom_claude_path: if is_full_flat_payload {
+                    custom_claude_path
+                } else {
+                    custom_claude_path.or(current.custom_claude_path)
+                },
+                custom_grok_path: if is_full_flat_payload {
+                    custom_grok_path
+                } else {
+                    custom_grok_path.or(current.custom_grok_path)
+                },
+                custom_kimi_path: if is_full_flat_payload {
+                    custom_kimi_path
+                } else {
+                    custom_kimi_path.or(current.custom_kimi_path)
+                },
+                custom_minimax_path: if is_full_flat_payload {
+                    custom_minimax_path
+                } else {
+                    custom_minimax_path.or(current.custom_minimax_path)
+                },
+                custom_codebuddy_path: if is_full_flat_payload {
+                    custom_codebuddy_path
+                } else {
+                    custom_codebuddy_path.or(current.custom_codebuddy_path)
+                },
+                show_tray_title: show_tray_title.unwrap_or(current.show_tray_title),
+                show_tray_tokens: show_tray_tokens.unwrap_or(current.show_tray_tokens),
+                tray_provider: tray_provider.unwrap_or(current.tray_provider),
+                tray_quota_providers: tray_quota_providers
+                    .unwrap_or(current.tray_quota_providers),
+                tray_quota_metric: tray_quota_metric.unwrap_or(current.tray_quota_metric),
+                pinned: pinned.unwrap_or(current.pinned),
+                mask_account: mask_account.unwrap_or(current.mask_account),
+                low_quota_alert_enabled: low_quota_alert_enabled
+                    .unwrap_or(current.low_quota_alert_enabled),
+                alert_thresholds: alert_thresholds.unwrap_or(current.alert_thresholds),
+                hidden_providers: hidden_providers.unwrap_or(current.hidden_providers),
+                auto_check_updates: auto_check_updates.unwrap_or(current.auto_check_updates),
+                update_proxy_mode: update_proxy_mode.unwrap_or(current.update_proxy_mode),
+                update_custom_proxy: if is_full_flat_payload {
+                    update_custom_proxy
+                } else {
+                    update_custom_proxy.or(current.update_custom_proxy)
+                },
+                skipped_update_version: if is_full_flat_payload {
+                    skipped_update_version
+                } else {
+                    skipped_update_version.or(current.skipped_update_version)
+                },
+            };
+            merged.sanitize()
         };
-        merged.sanitize()
-    };
 
-    storage::save_settings(&clean)?;
+        storage::save_settings(&clean)?;
 
-    let pinned_val = clean.pinned;
-    let (notify_workers, lang_changed, pinned_changed, notify_updater) = {
-        let mut guard = state.inner.0.lock().unwrap();
-        let schedule_changed = guard.settings.refresh_mode != clean.refresh_mode
-            || guard.settings.random_refresh_tier != clean.random_refresh_tier
-            || guard.settings.refresh_interval_minutes != clean.refresh_interval_minutes
-            || guard.settings.hidden_providers != clean.hidden_providers;
-        let tray_tokens_changed = guard.settings.show_tray_tokens != clean.show_tray_tokens;
-        let tray_tokens_enabled = clean.show_tray_tokens;
-        let agy_path_changed = guard.settings.custom_agy_path != clean.custom_agy_path;
-        let codex_path_changed = guard.settings.custom_codex_path != clean.custom_codex_path;
-        let claude_path_changed = guard.settings.custom_claude_path != clean.custom_claude_path;
-        let grok_path_changed = guard.settings.custom_grok_path != clean.custom_grok_path;
-        let kimi_path_changed = guard.settings.custom_kimi_path != clean.custom_kimi_path;
-        let minimax_path_changed =
-            guard.settings.custom_minimax_path != clean.custom_minimax_path;
-        let codebuddy_path_changed =
-            guard.settings.custom_codebuddy_path != clean.custom_codebuddy_path;
-        let lang_changed = guard.settings.language != clean.language;
-        let pinned_changed = guard.settings.pinned != clean.pinned;
-        let alert_changed = guard.settings.low_quota_alert_enabled
-            != clean.low_quota_alert_enabled
-            || guard.settings.alert_thresholds != clean.alert_thresholds;
-        let notify_updater = (!guard.settings.auto_check_updates && clean.auto_check_updates)
-            || (clean.auto_check_updates
-                && (guard.settings.update_proxy_mode != clean.update_proxy_mode
-                    || guard.settings.update_custom_proxy != clean.update_custom_proxy));
+        let pinned_val = clean.pinned;
+        let (notify_workers, lang_changed, pinned_changed, notify_updater, theme_epoch) = {
+            let mut guard = state.inner.0.lock().unwrap();
+            let schedule_changed = guard.settings.refresh_mode != clean.refresh_mode
+                || guard.settings.random_refresh_tier != clean.random_refresh_tier
+                || guard.settings.refresh_interval_minutes != clean.refresh_interval_minutes
+                || guard.settings.hidden_providers != clean.hidden_providers;
+            let tray_tokens_changed = guard.settings.show_tray_tokens != clean.show_tray_tokens;
+            let tray_tokens_enabled = clean.show_tray_tokens;
+            let agy_path_changed = guard.settings.custom_agy_path != clean.custom_agy_path;
+            let codex_path_changed = guard.settings.custom_codex_path != clean.custom_codex_path;
+            let claude_path_changed = guard.settings.custom_claude_path != clean.custom_claude_path;
+            let grok_path_changed = guard.settings.custom_grok_path != clean.custom_grok_path;
+            let kimi_path_changed = guard.settings.custom_kimi_path != clean.custom_kimi_path;
+            let minimax_path_changed =
+                guard.settings.custom_minimax_path != clean.custom_minimax_path;
+            let codebuddy_path_changed =
+                guard.settings.custom_codebuddy_path != clean.custom_codebuddy_path;
+            let lang_changed = guard.settings.language != clean.language;
+            let theme_changed = guard.settings.theme != clean.theme;
+            let pinned_changed = guard.settings.pinned != clean.pinned;
+            let alert_changed = guard.settings.low_quota_alert_enabled
+                != clean.low_quota_alert_enabled
+                || guard.settings.alert_thresholds != clean.alert_thresholds;
+            let notify_updater = (!guard.settings.auto_check_updates && clean.auto_check_updates)
+                || (clean.auto_check_updates
+                    && (guard.settings.update_proxy_mode != clean.update_proxy_mode
+                        || guard.settings.update_custom_proxy != clean.update_custom_proxy));
 
-        guard.settings = clean;
-        for (provider_id, changed) in [
-            (PROVIDER_ANTIGRAVITY, agy_path_changed),
-            (PROVIDER_CODEX, codex_path_changed),
-            (PROVIDER_CLAUDE, claude_path_changed),
-            (PROVIDER_GROK, grok_path_changed),
-            (PROVIDER_KIMI, kimi_path_changed),
-            (PROVIDER_MINIMAX, minimax_path_changed),
-            (PROVIDER_CODEBUDDY, codebuddy_path_changed),
-        ] {
-            if let Some(entry) = guard.providers.get_mut(provider_id) {
-                entry.cooldown_until = None;
-                if changed {
-                    // Allow immediate manual refresh and clear stale path errors after changing a custom binary path.
-                    entry.last_live_fetch = None;
-                    entry.last_error = None;
+            guard.settings = clean;
+            for (provider_id, changed) in [
+                (PROVIDER_ANTIGRAVITY, agy_path_changed),
+                (PROVIDER_CODEX, codex_path_changed),
+                (PROVIDER_CLAUDE, claude_path_changed),
+                (PROVIDER_GROK, grok_path_changed),
+                (PROVIDER_KIMI, kimi_path_changed),
+                (PROVIDER_MINIMAX, minimax_path_changed),
+                (PROVIDER_CODEBUDDY, codebuddy_path_changed),
+            ] {
+                if let Some(entry) = guard.providers.get_mut(provider_id) {
+                    entry.cooldown_until = None;
+                    if changed {
+                        // Allow immediate manual refresh and clear stale path errors after changing a custom binary path.
+                        entry.last_live_fetch = None;
+                        entry.last_error = None;
+                    }
                 }
             }
-        }
-        if schedule_changed {
-            guard.idle_streak = 0;
-            guard.failure_streak = 0;
-            guard.fast_recovery_pending = false;
-            guard.refresh_gradient_level = 0;
-            guard.next_refresh_utc = None;
-            guard.schedule_epoch = guard.schedule_epoch.wrapping_add(1);
-        }
-        if tray_tokens_changed && tray_tokens_enabled {
-            guard.tray_token_epoch = guard.tray_token_epoch.wrapping_add(1);
-        }
-        if alert_changed {
-            guard.alert_tracker.reset();
-        }
+            if schedule_changed {
+                guard.idle_streak = 0;
+                guard.failure_streak = 0;
+                guard.fast_recovery_pending = false;
+                guard.refresh_gradient_level = 0;
+                guard.next_refresh_utc = None;
+                guard.schedule_epoch = guard.schedule_epoch.wrapping_add(1);
+            }
+            if tray_tokens_changed && tray_tokens_enabled {
+                guard.tray_token_epoch = guard.tray_token_epoch.wrapping_add(1);
+            }
+            if alert_changed {
+                guard.alert_tracker.reset();
+            }
+            let theme_epoch = if theme_changed {
+                guard.theme_epoch = guard.theme_epoch.wrapping_add(1);
+                Some(guard.theme_epoch)
+            } else {
+                None
+            };
+            (
+                schedule_changed || (tray_tokens_changed && tray_tokens_enabled),
+                lang_changed,
+                pinned_changed,
+                notify_updater,
+                theme_epoch,
+            )
+        };
         (
-            schedule_changed || (tray_tokens_changed && tray_tokens_enabled),
+            pinned_val,
+            notify_workers,
             lang_changed,
             pinned_changed,
             notify_updater,
+            theme_epoch,
         )
     };
 
@@ -2730,7 +3569,15 @@ fn update_settings(
         }
     }
 
-    Ok(emit_state(&app, state.inner()))
+    // Apply native theme & refresh OS observed_system_theme on the main thread BEFORE
+    // broadcasting or returning AppStateSnapshot so callers never observe a stale
+    // resolved_theme snapshot.
+    if let Some(epoch) = theme_epoch {
+        apply_app_theme_on_main_thread(&app, state.inner(), epoch).await;
+    }
+
+    let emitted = emit_state(&app, state.inner());
+    Ok(emitted)
 }
 
 #[tauri::command]
@@ -2762,11 +3609,11 @@ async fn get_local_token_usage(
                 .last()
                 .map(|d| d.date.clone())
                 .unwrap_or_else(local_today_ymd);
-            sync_today_tokens_from_scan(
+            sync_today_totals_from_scan(
                 &app,
                 &state_handle,
                 today_ymd,
-                report.today.totals.total_tokens,
+                report.today.totals.clone(),
             );
         }
         report
@@ -2834,11 +3681,11 @@ async fn get_heatmap_token_usage(
             storage::save_cached_heatmap_usage(&report);
         }
         if let Some(today_pt) = report.daily.last() {
-            sync_today_tokens_from_scan(
+            sync_today_totals_from_scan(
                 &app,
                 &state_handle,
                 report.today.clone(),
-                today_pt.totals.total_tokens,
+                today_pt.totals.clone(),
             );
         }
         report
@@ -3160,11 +4007,17 @@ async fn test_quota_alert(
     let payload = {
         let mut guard = state.inner.0.lock().unwrap();
         let lang = resolve_language(&guard.settings.language, detect_system_language());
+        let theme = guard.settings.theme.clone();
+        let resolved_theme = guard.effective_theme();
         let thresholds = guard.settings.alert_thresholds.clone();
         let active_provider = guard.settings.active_provider.clone();
-        guard
-            .alert_tracker
-            .build_test_payload_for(&active_provider, &thresholds, lang)
+        guard.alert_tracker.build_test_payload_for(
+            &active_provider,
+            &thresholds,
+            lang,
+            &theme,
+            &resolved_theme,
+        )
     };
     let state_handle = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -3177,7 +4030,107 @@ async fn test_quota_alert(
 
 #[tauri::command]
 fn get_pending_alert(state: State<'_, AppStateHandle>) -> Option<QuotaAlertPayload> {
-    state.inner.0.lock().unwrap().pending_toast_alert.clone()
+    let guard = state.inner.0.lock().unwrap();
+    guard.pending_toast_alert.clone().map(|mut payload| {
+        payload.theme = guard.settings.theme.clone();
+        payload.resolved_theme = guard.effective_theme();
+        payload
+    })
+}
+
+#[tauri::command]
+fn get_tray_hover_preview(state: State<'_, AppStateHandle>) -> Option<TrayHoverPreviewPayload> {
+    let guard = state.inner.0.lock().unwrap();
+    let theme = guard.settings.theme.clone();
+    let resolved_theme = guard.effective_theme();
+    guard.pending_hover_preview.clone().map(|mut p| {
+        p.theme = theme;
+        p.resolved_theme = resolved_theme;
+        p
+    })
+}
+
+#[tauri::command]
+fn show_tray_hover_window(app: AppHandle, state: State<'_, AppStateHandle>, seq: Option<u64>) {
+    let app_clone = app.clone();
+    let state_clone = state.inner().clone();
+    run_toast_op_on_main_thread(&app, move || {
+        let main_visible = app_clone
+            .get_webview_window("main")
+            .map(|w| is_main_window_effectively_visible_here(&w))
+            .unwrap_or(false);
+        let (allowed, tray_rect, other_count, active_seq, resolved_theme) = {
+            let guard = state_clone.inner.0.lock().unwrap();
+            let ok = guard.tray_hover.should_reveal_window(seq, main_visible);
+            let others = guard
+                .pending_hover_preview
+                .as_ref()
+                .map(|p| p.other_providers.len())
+                .unwrap_or(0);
+            (
+                ok,
+                guard.tray_hover.tray_rect,
+                others,
+                guard.tray_hover.active_seq,
+                guard.effective_theme(),
+            )
+        };
+        if !allowed {
+            return;
+        }
+        if let Some(win) = app_clone.get_webview_window(HOVER_PREVIEW_WINDOW_LABEL) {
+            macos_window::configure_toast_window(&win);
+            let hover_bg = main_window_bg_color(&resolved_theme);
+            #[cfg(target_os = "macos")]
+            macos_window::apply_toast_window_theme_chrome(
+                &win,
+                (hover_bg.0, hover_bg.1, hover_bg.2),
+            );
+            #[cfg(not(target_os = "macos"))]
+            let _ = win.set_background_color(Some(hover_bg));
+            position_hover_preview_window(&app_clone, &win, tray_rect, other_count);
+            macos_window::reveal_toast_window(&win);
+            #[cfg(target_os = "macos")]
+            if let Some(active_seq) = active_seq {
+                start_macos_hover_watchdog(app_clone.clone(), state_clone.clone(), active_seq);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = active_seq;
+        }
+    });
+}
+
+#[tauri::command]
+fn set_tray_hover_card_hovered(app: AppHandle, state: State<'_, AppStateHandle>, hovered: bool) {
+    let action = {
+        let mut guard = state.inner.0.lock().unwrap();
+        if hovered {
+            guard.tray_hover.on_card_enter()
+        } else {
+            guard.tray_hover.on_card_leave()
+        }
+    };
+    schedule_hover_action(&app, state.inner(), action);
+}
+
+#[tauri::command]
+fn open_main_from_hover_preview(app: AppHandle, state: State<'_, AppStateHandle>) {
+    let tray_rect = state.inner.0.lock().unwrap().tray_hover.tray_rect;
+    dismiss_tray_hover_preview(&app, state.inner(), true);
+    if let Some(main_win) = app.get_webview_window("main") {
+        macos_window::prepare_popover_for_active_space(&main_win);
+        anchor_popover_to_tray(&app, &main_win, state.inner(), tray_rect);
+        reveal_window(&main_win, state.inner(), true);
+        let active_provider = state
+            .inner
+            .0
+            .lock()
+            .unwrap()
+            .settings
+            .active_provider
+            .clone();
+        maybe_self_heal_errored_provider(&app, state.inner(), &active_provider);
+    }
 }
 
 #[tauri::command]
@@ -3366,21 +4319,25 @@ pub fn run() {
     }
 
     let initial_pinned = initial_settings.pinned;
+    let initial_theme = initial_settings.theme.clone();
     let initial_has_any_cache = initial_providers
         .iter()
         .filter(|(id, _)| !is_provider_hidden(&initial_settings, id))
         .any(|(_, p)| p.snapshot.is_some());
     let initial_auto_bootstrap =
         !initial_has_any_cache && initial_settings.refresh_mode != REFRESH_MODE_MANUAL;
-    let initial_today_tokens = storage::load_cached_token_usage_for(None).map(|report| {
+    let initial_today_totals = storage::load_cached_token_usage_for(None).map(|report| {
         let today_ymd = report
             .today
             .daily
             .last()
             .map(|d| d.date.clone())
             .unwrap_or_else(local_today_ymd);
-        (today_ymd, report.today.totals.total_tokens)
+        (today_ymd, report.today.totals)
     });
+
+    autostart::reconcile_stale_entry_if_needed();
+    let initial_launch_at_login = autostart::is_enabled_or_false();
 
     let (shared, mut update_check_rx) = AppStateHandle::new(SharedState {
         providers: initial_providers,
@@ -3402,8 +4359,15 @@ pub fn run() {
         alert_tracker: AlertTracker::default(),
         toast_seq: 0,
         pending_toast_alert: None,
-        today_tokens: initial_today_tokens,
+        today_totals: initial_today_totals,
+        last_today_totals_scan_at: None,
         tray_token_epoch: 0,
+        observed_system_theme: "light".to_string(),
+        theme_epoch: 0,
+        last_tray_render_plan: None,
+        launch_at_login: initial_launch_at_login,
+        tray_hover: TrayHoverController::default(),
+        pending_hover_preview: None,
     });
 
     let token_index = TokenIndexManager::new_default();
@@ -3425,11 +4389,66 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             if let Some(window) = app.get_webview_window("main") {
+                // 1. Read the genuine OS theme BEFORE calling `set_theme(...)`.
+                if let Ok(os_theme) = window.theme() {
+                    shared.inner.0.lock().unwrap().observed_system_theme =
+                        tauri_theme_to_str(os_theme).to_string();
+                }
+                // 2. Apply initial app-level theme via AppHandle::set_theme.
+                app.handle().set_theme(parse_tauri_theme(&initial_theme));
+                // 3. Sync main window background / rounded layer chrome immediately before first reveal.
+                let resolved_initial_theme = shared.effective_theme();
+                let main_bg = main_window_bg_color(&resolved_initial_theme);
+                #[cfg(not(target_os = "macos"))]
+                let _ = window.set_background_color(Some(main_bg));
+
                 let _ = window.set_always_on_top(initial_pinned);
                 macos_window::configure_main_popover_window(&window);
+                #[cfg(target_os = "macos")]
+                macos_window::apply_main_window_theme_chrome(
+                    &window,
+                    (main_bg.0, main_bg.1, main_bg.2),
+                );
                 let state_for_blur = shared.clone();
                 let win_clone = window.clone();
                 window.on_window_event(move |event| match event {
+                    WindowEvent::ThemeChanged(new_theme) => {
+                        let next_observed = tauri_theme_to_str(*new_theme);
+                        let action = {
+                            let mut guard = state_for_blur.inner.0.lock().unwrap();
+                            let action = decide_window_theme_changed_action(
+                                &guard.settings.theme,
+                                &guard.observed_system_theme,
+                                next_observed,
+                                cfg!(target_os = "linux"),
+                            );
+                            match &action {
+                                WindowThemeChangedAction::ApplySystem(resolved) => {
+                                    guard.observed_system_theme = resolved.clone();
+                                }
+                                WindowThemeChangedAction::ReassertLocked {
+                                    observed_system, ..
+                                } => {
+                                    guard.observed_system_theme = observed_system.clone();
+                                }
+                                WindowThemeChangedAction::Noop => {}
+                            }
+                            action
+                        };
+                        match action {
+                            WindowThemeChangedAction::ApplySystem(resolved) => {
+                                let app_handle = win_clone.app_handle();
+                                apply_window_theme_backgrounds(app_handle, &resolved);
+                                emit_state(app_handle, &state_for_blur);
+                            }
+                            WindowThemeChangedAction::ReassertLocked { locked_pref, .. } => {
+                                let app_handle = win_clone.app_handle();
+                                app_handle.set_theme(parse_tauri_theme(&locked_pref));
+                                apply_window_theme_backgrounds(app_handle, &locked_pref);
+                            }
+                            WindowThemeChangedAction::Noop => {}
+                        }
+                    }
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
                         {
@@ -3525,6 +4544,8 @@ pub fn run() {
                     }
                     _ => {}
                 });
+            } else {
+                app.handle().set_theme(parse_tauri_theme(&initial_theme));
             }
 
             // Build native system tray icon + localized context menu
@@ -3543,37 +4564,39 @@ pub fn run() {
             let state_for_menu = shared.clone();
             let state_for_click = shared.clone();
             let builder = TrayIconBuilder::with_id(TRAY_ID)
-                .tooltip("VibeBar · Official CLI")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
-                .on_menu_event(move |app, event| match event.id.as_ref() {
-                    "toggle" => {
-                        state_for_menu.inner.0.lock().unwrap().last_blur_hide = None;
-                        toggle_popover(app, &state_for_menu, None);
+                .on_menu_event(move |app, event| {
+                    dismiss_tray_hover_preview(app, &state_for_menu, true);
+                    match event.id.as_ref() {
+                        "toggle" => {
+                            state_for_menu.inner.0.lock().unwrap().last_blur_hide = None;
+                            toggle_popover(app, &state_for_menu, None);
+                        }
+                        "refresh" => {
+                            let active = state_for_menu
+                                .inner
+                                .0
+                                .lock()
+                                .unwrap()
+                                .settings
+                                .active_provider
+                                .clone();
+                            wake_tray_token_watcher(&state_for_menu);
+                            trigger_refresh_provider(
+                                app.clone(),
+                                state_for_menu.clone(),
+                                &active,
+                                RefreshOrigin::Manual,
+                            );
+                        }
+                        "refresh_all" => {
+                            wake_tray_token_watcher(&state_for_menu);
+                            trigger_refresh_all_detected(app.clone(), state_for_menu.clone(), true);
+                        }
+                        "quit" => app.exit(0),
+                        _ => {}
                     }
-                    "refresh" => {
-                        let active = state_for_menu
-                            .inner
-                            .0
-                            .lock()
-                            .unwrap()
-                            .settings
-                            .active_provider
-                            .clone();
-                        wake_tray_token_watcher(&state_for_menu);
-                        trigger_refresh_provider(
-                            app.clone(),
-                            state_for_menu.clone(),
-                            &active,
-                            RefreshOrigin::Manual,
-                        );
-                    }
-                    "refresh_all" => {
-                        wake_tray_token_watcher(&state_for_menu);
-                        trigger_refresh_all_detected(app.clone(), state_for_menu.clone(), true);
-                    }
-                    "quit" => app.exit(0),
-                    _ => {}
                 })
                 .on_tray_icon_event(move |tray, event| {
                     #[cfg(target_os = "windows")]
@@ -3581,18 +4604,63 @@ pub fn run() {
                     #[cfg(not(target_os = "windows"))]
                     let expected_state = MouseButtonState::Up;
 
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state,
-                        rect,
-                        ..
-                    } = event
-                    {
-                        if button_state == expected_state {
-                            toggle_popover(tray.app_handle(), &state_for_click, Some(rect));
+                    let app = tray.app_handle();
+                    match event {
+                        TrayIconEvent::Click {
+                            button,
+                            button_state,
+                            rect,
+                            ..
+                        } => {
+                            dismiss_tray_hover_preview(app, &state_for_click, true);
+                            if button == MouseButton::Left && button_state == expected_state {
+                                toggle_popover(app, &state_for_click, Some(rect));
+                            }
                         }
+                        TrayIconEvent::Enter { rect, .. } => {
+                            let main_visible = app
+                                .get_webview_window("main")
+                                .map(|w| is_main_window_effectively_visible_here(&w))
+                                .unwrap_or(false);
+                            let action = state_for_click
+                                .inner
+                                .0
+                                .lock()
+                                .unwrap()
+                                .tray_hover
+                                .on_tray_enter(Instant::now(), main_visible, rect);
+                            schedule_hover_action(app, &state_for_click, action);
+                        }
+                        TrayIconEvent::Move { rect, .. } => {
+                            let main_visible = app
+                                .get_webview_window("main")
+                                .map(|w| is_main_window_effectively_visible_here(&w))
+                                .unwrap_or(false);
+                            let action = state_for_click
+                                .inner
+                                .0
+                                .lock()
+                                .unwrap()
+                                .tray_hover
+                                .on_tray_move(Instant::now(), main_visible, rect);
+                            schedule_hover_action(app, &state_for_click, action);
+                        }
+                        TrayIconEvent::Leave { .. } => {
+                            let action = state_for_click
+                                .inner
+                                .0
+                                .lock()
+                                .unwrap()
+                                .tray_hover
+                                .on_tray_leave();
+                            schedule_hover_action(app, &state_for_click, action);
+                        }
+                        _ => {}
                     }
                 });
+
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            let builder = builder.tooltip("VibeBar · Official CLI");
 
             #[cfg(target_os = "macos")]
             let builder = builder.icon_templated(tray_image);
@@ -3672,8 +4740,14 @@ pub fn run() {
             copy_png_to_clipboard,
             save_share_png,
             update_settings,
+            get_launch_at_login,
+            set_launch_at_login,
             test_quota_alert,
             get_pending_alert,
+            get_tray_hover_preview,
+            show_tray_hover_window,
+            set_tray_hover_card_hovered,
+            open_main_from_hover_preview,
             show_alert_toast_window,
             dismiss_alert_toast,
             open_main_from_toast,
@@ -4145,5 +5219,142 @@ mod tests {
             "VibeBar · Today 1.23M | Gemini 7d:93% 5h:100%"
         );
         assert_eq!(append_today_tokens_to_tooltip(base.clone(), None, true), base);
+    }
+
+    #[test]
+    fn theme_helpers_parse_resolve_and_map_window_backgrounds() {
+        // parse_tauri_theme
+        assert_eq!(parse_tauri_theme("light"), Some(tauri::Theme::Light));
+        assert_eq!(parse_tauri_theme(" LIGHT "), Some(tauri::Theme::Light));
+        assert_eq!(parse_tauri_theme("dark"), Some(tauri::Theme::Dark));
+        assert_eq!(parse_tauri_theme("DaRk"), Some(tauri::Theme::Dark));
+        assert_eq!(parse_tauri_theme("system"), None);
+        assert_eq!(parse_tauri_theme("unknown"), None);
+
+        // tauri_theme_to_str
+        assert_eq!(tauri_theme_to_str(tauri::Theme::Dark), "dark");
+        assert_eq!(tauri_theme_to_str(tauri::Theme::Light), "light");
+
+        // resolve_effective_theme
+        assert_eq!(resolve_effective_theme("light", "dark"), "light");
+        assert_eq!(resolve_effective_theme("dark", "light"), "dark");
+        assert_eq!(resolve_effective_theme("system", "dark"), "dark");
+        assert_eq!(resolve_effective_theme("system", "DARK"), "dark");
+        assert_eq!(resolve_effective_theme("system", "light"), "light");
+        assert_eq!(resolve_effective_theme("system", "unknown"), "light");
+        assert_eq!(resolve_effective_theme("invalid", "dark"), "dark");
+
+        // main_window_bg_color & toast_window_bg_color
+        assert_eq!(main_window_bg_color("dark"), Color(13, 14, 17, 255));
+        assert_eq!(main_window_bg_color("DARK"), Color(13, 14, 17, 255));
+        assert_eq!(main_window_bg_color("light"), Color(243, 244, 246, 255));
+        assert_eq!(main_window_bg_color("other"), Color(243, 244, 246, 255));
+
+        assert_eq!(toast_window_bg_color("dark"), Color(19, 20, 22, 255));
+        assert_eq!(toast_window_bg_color("light"), Color(255, 255, 255, 255));
+        assert_eq!(toast_window_bg_color("other"), Color(255, 255, 255, 255));
+    }
+
+    #[test]
+    fn shared_state_view_and_alert_payload_reflect_resolved_theme() {
+        let (handle, _rx) = AppStateHandle::new(SharedState {
+            providers: BTreeMap::new(),
+            settings: AppSettings {
+                theme: "system".to_string(),
+                ..AppSettings::default()
+            },
+            last_auto_sweep_utc: None,
+            last_blur_hide: None,
+            last_show_at: None,
+            window_focus_epoch: 0,
+            last_anchored_pos: None,
+            schedule_epoch: 0,
+            idle_streak: 0,
+            failure_streak: 0,
+            auto_sweep: AutoSweepTracker::default(),
+            sweep_seq: 0,
+            fast_recovery_pending: false,
+            next_refresh_utc: None,
+            refresh_gradient_level: 0,
+            alert_tracker: AlertTracker::default(),
+            toast_seq: 0,
+            pending_toast_alert: None,
+            today_totals: None,
+            last_today_totals_scan_at: None,
+            tray_token_epoch: 0,
+            observed_system_theme: "dark".to_string(),
+            theme_epoch: 0,
+            last_tray_render_plan: None,
+            launch_at_login: false,
+            tray_hover: TrayHoverController::default(),
+            pending_hover_preview: None,
+        });
+
+        let snap = handle.view();
+        assert_eq!(snap.settings.theme, "system");
+        assert_eq!(snap.resolved_theme, "dark");
+
+        // Switching preference to explicit light overrides observed OS dark theme
+        {
+            let mut guard = handle.inner.0.lock().unwrap();
+            guard.settings.theme = "light".to_string();
+        }
+        assert_eq!(handle.effective_theme(), "light");
+        let snap_light = handle.view();
+        assert_eq!(snap_light.resolved_theme, "light");
+
+        // Serialized AppStateSnapshot includes `resolved_theme`
+        let snap_json = serde_json::to_value(&snap_light).expect("serialize AppStateSnapshot");
+        assert_eq!(snap_json["resolved_theme"], "light");
+        assert_eq!(snap_json["settings"]["theme"], "light");
+
+        // QuotaAlertPayload preserves theme & resolved_theme
+        let alert = QuotaAlertPayload {
+            seq: 1,
+            items: Vec::new(),
+            language: "en".to_string(),
+            theme: snap_light.settings.theme.clone(),
+            resolved_theme: snap_light.resolved_theme.clone(),
+            is_test: true,
+            triggered_at: Utc::now().to_rfc3339(),
+        };
+        let alert_json = serde_json::to_value(&alert).expect("serialize QuotaAlertPayload");
+        assert_eq!(alert_json["theme"], "light");
+        assert_eq!(alert_json["resolved_theme"], "light");
+    }
+
+    #[test]
+    fn window_theme_changed_decision_handles_system_and_linux_lock_reassertion() {
+        // System mode applies only when observed OS theme actually changes.
+        assert_eq!(
+            decide_window_theme_changed_action("system", "light", "dark", false),
+            WindowThemeChangedAction::ApplySystem("dark".to_string())
+        );
+        assert_eq!(
+            decide_window_theme_changed_action("system", "dark", "dark", false),
+            WindowThemeChangedAction::Noop
+        );
+
+        // Non-Linux ignores ThemeChanged when manually locked.
+        assert_eq!(
+            decide_window_theme_changed_action("light", "light", "dark", false),
+            WindowThemeChangedAction::Noop
+        );
+
+        // Linux re-asserts locked preference when OS portal flips away from locked theme,
+        // and records observed_system for when the user returns to "system".
+        assert_eq!(
+            decide_window_theme_changed_action("light", "light", "dark", true),
+            WindowThemeChangedAction::ReassertLocked {
+                locked_pref: "light".to_string(),
+                observed_system: "dark".to_string(),
+            }
+        );
+
+        // Linux does NOT loop when ThemeChanged arrives with the already-locked theme.
+        assert_eq!(
+            decide_window_theme_changed_action("light", "dark", "light", true),
+            WindowThemeChangedAction::Noop
+        );
     }
 }

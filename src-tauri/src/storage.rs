@@ -30,6 +30,20 @@ pub const ALL_PROVIDERS: &[&str] = &[
     PROVIDER_CODEBUDDY,
 ];
 
+/// Providers that expose percentage-based quota windows and can appear in the menu bar quota strip.
+pub const QUOTA_TRAY_PROVIDERS: &[&str] = &[
+    PROVIDER_ANTIGRAVITY,
+    PROVIDER_CODEX,
+    PROVIDER_CLAUDE,
+    PROVIDER_GROK,
+    PROVIDER_KIMI,
+    PROVIDER_MINIMAX,
+];
+
+pub const TRAY_METRIC_WEEKLY: &str = "weekly";
+pub const TRAY_METRIC_SESSION: &str = "session";
+pub const TRAY_METRIC_LOWEST: &str = "lowest";
+
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub fn normalize_provider(raw: &str) -> &'static str {
@@ -45,9 +59,53 @@ pub fn normalize_provider(raw: &str) -> &'static str {
 }
 
 pub fn normalize_tray_provider(_raw: &str) -> &'static str {
-    // Menu bar quota always follows the currently selected active CLI provider;
-    // normalize any legacy pinned provider value (e.g. "minimax", "claude") to "active".
+    // Legacy single-provider tray field kept for backward-compatible settings parsing;
+    // multi-provider selection now lives in `tray_quota_providers`.
     "active"
+}
+
+pub fn normalize_tray_quota_metric(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "session" | "5h" | "five_hour" => TRAY_METRIC_SESSION,
+        "lowest" | "min" | "priority" => TRAY_METRIC_LOWEST,
+        _ => TRAY_METRIC_WEEKLY,
+    }
+}
+
+pub fn sanitize_tray_quota_providers(raw: &[String], hidden_providers: &[String]) -> Vec<String> {
+    let mut selected: Vec<String> = Vec::new();
+    for item in raw {
+        let trimmed = item.trim().to_ascii_lowercase();
+        let canonical = match trimmed.as_str() {
+            "antigravity" | "agy" => Some(PROVIDER_ANTIGRAVITY),
+            "codex" | "openai" => Some(PROVIDER_CODEX),
+            "claude" | "anthropic" => Some(PROVIDER_CLAUDE),
+            "grok" => Some(PROVIDER_GROK),
+            "kimi" => Some(PROVIDER_KIMI),
+            "minimax" | "mmx" => Some(PROVIDER_MINIMAX),
+            _ => None,
+        };
+        if let Some(p) = canonical {
+            if !hidden_providers.iter().any(|h| h == p) && !selected.iter().any(|s| s == p) {
+                selected.push(p.to_string());
+            }
+        }
+    }
+    selected.sort_by_key(|id| {
+        QUOTA_TRAY_PROVIDERS
+            .iter()
+            .position(|&p| p == id)
+            .unwrap_or(QUOTA_TRAY_PROVIDERS.len())
+    });
+    selected
+}
+
+pub fn normalize_theme(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "light" => "light".to_string(),
+        "dark" => "dark".to_string(),
+        _ => "system".to_string(),
+    }
 }
 
 pub fn normalize_update_proxy_mode(raw: &str) -> &'static str {
@@ -99,6 +157,8 @@ fn sanitize_optional_path(path: Option<String>) -> Option<String> {
 pub struct AppSettings {
     /// UI & tray language: "auto" (follow OS locale), "en", or "zh".
     pub language: String,
+    /// UI & native window theme: "system" (follow OS appearance), "light", or "dark".
+    pub theme: String,
     /// Refresh strategy: "random" (default), "fixed", or "manual".
     pub refresh_mode: String,
     /// Random refresh cadence tier when `refresh_mode == "random"`:
@@ -128,6 +188,11 @@ pub struct AppSettings {
     pub show_tray_tokens: bool,
     /// Legacy tray quota source field kept for settings compatibility; always normalized to "active".
     pub tray_provider: String,
+    /// Pinned CLI providers shown simultaneously in the macOS menu bar.
+    /// Empty means "follow active CLI provider" when `show_tray_title == true`.
+    pub tray_quota_providers: Vec<String>,
+    /// Quota tier preference for menu bar items: "weekly" (default), "session" (5h), or "lowest".
+    pub tray_quota_metric: String,
     /// Keep popover window pinned above other windows.
     pub pinned: bool,
     /// Hide account email in the UI (privacy mode for screenshots/streaming).
@@ -152,6 +217,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             language: "auto".to_string(),
+            theme: "system".to_string(),
             refresh_mode: REFRESH_MODE_RANDOM.to_string(),
             random_refresh_tier: RANDOM_TIER_BALANCED.to_string(),
             refresh_interval_minutes: DEFAULT_FIXED_INTERVAL_MINUTES,
@@ -166,6 +232,8 @@ impl Default for AppSettings {
             show_tray_title: true,
             show_tray_tokens: false,
             tray_provider: "active".to_string(),
+            tray_quota_providers: Vec::new(),
+            tray_quota_metric: TRAY_METRIC_WEEKLY.to_string(),
             pinned: false,
             mask_account: false,
             low_quota_alert_enabled: true,
@@ -186,6 +254,7 @@ impl AppSettings {
             "zh" | "zh-cn" | "zh-hans" | "zh-tw" | "zh-hant" => "zh".to_string(),
             _ => "auto".to_string(),
         };
+        self.theme = normalize_theme(&self.theme);
         self.refresh_mode = normalize_refresh_mode(&self.refresh_mode).to_string();
         self.random_refresh_tier = normalize_random_tier(&self.random_refresh_tier).to_string();
         if !ALLOWED_FIXED_INTERVALS.contains(&self.refresh_interval_minutes) {
@@ -203,6 +272,9 @@ impl AppSettings {
             }
         }
         self.tray_provider = normalize_tray_provider(&self.tray_provider).to_string();
+        self.tray_quota_providers =
+            sanitize_tray_quota_providers(&self.tray_quota_providers, &self.hidden_providers);
+        self.tray_quota_metric = normalize_tray_quota_metric(&self.tray_quota_metric).to_string();
         self.custom_agy_path = sanitize_optional_path(self.custom_agy_path);
         self.custom_codex_path = sanitize_optional_path(self.custom_codex_path);
         self.custom_claude_path = sanitize_optional_path(self.custom_claude_path);
@@ -861,5 +933,118 @@ mod tests {
         .expect("legacy pinned tray_provider json should parse");
         assert_eq!(parsed.active_provider, PROVIDER_ANTIGRAVITY);
         assert_eq!(parsed.tray_provider, "active");
+    }
+
+    #[test]
+    fn theme_defaults_normalizes_and_deserializes_backward_compatibly() {
+        // Default is "system"
+        assert_eq!(AppSettings::default().theme, "system");
+
+        // normalize_theme valid, case-insensitive, whitespace-trimmed, and fallback cases
+        assert_eq!(normalize_theme("system"), "system");
+        assert_eq!(normalize_theme("light"), "light");
+        assert_eq!(normalize_theme("dark"), "dark");
+        assert_eq!(normalize_theme("  LIGHT  "), "light");
+        assert_eq!(normalize_theme("DaRk"), "dark");
+        assert_eq!(normalize_theme("SYSTEM"), "system");
+        assert_eq!(normalize_theme(""), "system");
+        assert_eq!(normalize_theme("auto"), "system");
+        assert_eq!(normalize_theme("obsidian"), "system");
+
+        // sanitize() normalizes theme
+        let sanitized = AppSettings {
+            theme: "  DARK ".to_string(),
+            ..AppSettings::default()
+        }
+        .sanitize();
+        assert_eq!(sanitized.theme, "dark");
+
+        let sanitized_invalid = AppSettings {
+            theme: "sepia".to_string(),
+            ..AppSettings::default()
+        }
+        .sanitize();
+        assert_eq!(sanitized_invalid.theme, "system");
+
+        // Backward-compatible deserialization: missing "theme"
+        let missing = parse_settings_json(r#"{"language":"en","pinned":true}"#).unwrap();
+        assert_eq!(missing.theme, "system");
+
+        // Backward-compatible deserialization: null "theme"
+        let null_theme =
+            parse_settings_json(r#"{"language":"zh","theme":null,"pinned":true}"#).unwrap();
+        assert_eq!(null_theme.theme, "system");
+        assert_eq!(null_theme.language, "zh");
+        assert!(null_theme.pinned);
+
+        // Explicit valid and invalid JSON values
+        let explicit_dark = parse_settings_json(r#"{"theme":" DARK "}"#).unwrap();
+        assert_eq!(explicit_dark.theme, "dark");
+        let explicit_bad = parse_settings_json(r#"{"theme":"bogus"}"#).unwrap();
+        assert_eq!(explicit_bad.theme, "system");
+    }
+
+    #[test]
+    fn tray_quota_providers_and_metric_sanitize_and_migrate_cleanly() {
+        assert_eq!(normalize_tray_quota_metric("weekly"), TRAY_METRIC_WEEKLY);
+        assert_eq!(normalize_tray_quota_metric("  5H "), TRAY_METRIC_SESSION);
+        assert_eq!(normalize_tray_quota_metric("session"), TRAY_METRIC_SESSION);
+        assert_eq!(normalize_tray_quota_metric("lowest"), TRAY_METRIC_LOWEST);
+        assert_eq!(normalize_tray_quota_metric("MIN"), TRAY_METRIC_LOWEST);
+        assert_eq!(normalize_tray_quota_metric("unknown"), TRAY_METRIC_WEEKLY);
+
+        let sanitized = AppSettings {
+            tray_quota_providers: vec![
+                "mmx".to_string(),
+                "openai".to_string(),
+                "anthropic".to_string(),
+                "codebuddy".to_string(),
+                "codex".to_string(),
+                "bogus".to_string(),
+            ],
+            hidden_providers: vec!["claude".to_string()],
+            tray_quota_metric: "5h".to_string(),
+            ..AppSettings::default()
+        }
+        .sanitize();
+        assert_eq!(
+            sanitized.tray_quota_providers,
+            vec![PROVIDER_CODEX.to_string(), PROVIDER_MINIMAX.to_string()]
+        );
+        assert_eq!(sanitized.tray_quota_metric, TRAY_METRIC_SESSION);
+
+        // Legacy settings JSON without new fields migrates to Follow Active + Weekly
+        let legacy = parse_settings_json(
+            r#"{"active_provider":"antigravity","tray_provider":"minimax","show_tray_title":true,"show_tray_tokens":false}"#,
+        )
+        .expect("legacy settings json should parse");
+        assert!(legacy.tray_quota_providers.is_empty());
+        assert_eq!(legacy.tray_quota_metric, TRAY_METRIC_WEEKLY);
+        assert_eq!(legacy.tray_provider, "active");
+
+        // Null resilience for new fields
+        let with_nulls = parse_settings_json(
+            r#"{"tray_quota_providers":null,"tray_quota_metric":null,"show_tray_tokens":true}"#,
+        )
+        .expect("null fields should fall back to defaults");
+        assert!(with_nulls.tray_quota_providers.is_empty());
+        assert_eq!(with_nulls.tray_quota_metric, TRAY_METRIC_WEEKLY);
+        assert!(with_nulls.show_tray_tokens);
+
+        // Full round-trip with multi-select and lowest metric
+        let multi = parse_settings_json(
+            r#"{"tray_quota_providers":["minimax","codex","claude"],"tray_quota_metric":"lowest","show_tray_tokens":true}"#,
+        )
+        .expect("multi-provider settings should parse");
+        assert_eq!(
+            multi.tray_quota_providers,
+            vec![
+                PROVIDER_CODEX.to_string(),
+                PROVIDER_CLAUDE.to_string(),
+                PROVIDER_MINIMAX.to_string()
+            ]
+        );
+        assert_eq!(multi.tray_quota_metric, TRAY_METRIC_LOWEST);
+        assert!(multi.show_tray_tokens);
     }
 }

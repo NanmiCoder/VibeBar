@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>VibeBar</title>
+    <script src="./theme-init.js"></script>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -14,8 +15,8 @@
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
               <circle cx="9.5" cy="9.5" r="3.4" fill="#FF4522" />
-              <circle cx="15.8" cy="14.5" r="2.7" fill="#141518" />
-              <circle cx="15.2" cy="7.8" r="1.7" fill="#141518" opacity="0.32" />
+              <circle cx="15.8" cy="14.5" r="2.7" fill="currentColor" />
+              <circle cx="15.2" cy="7.8" r="1.7" fill="currentColor" opacity="0.32" />
             </svg>
           </span>
           <span class="brand-name" data-tauri-drag-region>VibeBar</span>
@@ -225,6 +226,12 @@
           </nav>
 
           <div class="top-actions">
+            <button class="circle-btn" id="btn-theme" type="button" aria-label="Theme">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+                <circle cx="8" cy="8" r="5.3" stroke="currentColor" stroke-width="1.45" />
+                <path d="M8 2.7a5.3 5.3 0 0 1 0 10.6V2.7Z" fill="currentColor" />
+              </svg>
+            </button>
             <button class="circle-btn" id="btn-pin" type="button" aria-label="Pin window" aria-pressed="false">
               <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
                 <path d="M5.5 2.5h5l-.8 4.2 1.8 1.8v1H4.5v-1l1.8-1.8-.8-4.2ZM8 9.5v4" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
@@ -457,294 +464,456 @@
         <article class="bento-card req-table-card" id="req-table-card" data-spotlight="light"></article>
       </section>
 
-      <!-- VIEW 3: SETTINGS BENTO -->
+      <!-- VIEW 3: SETTINGS (Calm Single-Column 3-Tab Shell) -->
       <section class="view-pane hidden" id="view-settings" aria-label="Settings">
-        <div class="settings-grid">
-          <article class="bento-card settings-card">
-            <div class="card-head">
-              <h2 class="card-title" id="lbl-language"></h2>
-              <span class="chip-muted" id="badge-language"></span>
-            </div>
-            <div class="seg-group seg-3" id="language-segmented" role="radiogroup">
-              <button type="button" class="seg-item" data-lang="auto" id="btn-lang-auto"></button>
-              <button type="button" class="seg-item" data-lang="en">English</button>
-              <button type="button" class="seg-item" data-lang="zh">中文</button>
-            </div>
-
-            <div class="settings-divider"></div>
-
-            <div class="card-head">
-              <h2 class="card-title" id="lbl-refresh"></h2>
-              <span class="chip-accent" id="badge-refresh"></span>
-            </div>
-            <div class="seg-group seg-3" id="refresh-mode-segmented" role="radiogroup">
-              <button type="button" class="seg-item" data-mode="random" id="btn-mode-random"></button>
-              <button type="button" class="seg-item" data-mode="fixed" id="btn-mode-fixed"></button>
-              <button type="button" class="seg-item" data-mode="manual" id="btn-mode-manual"></button>
-            </div>
-            <div class="seg-group seg-3 seg-sub" id="random-tier-segmented" role="radiogroup">
-              <button type="button" class="seg-item seg-item-stack" data-tier="active" id="btn-tier-active">
-                <span class="seg-main" id="lbl-tier-active"></span>
-                <span class="seg-meta">12–24m</span>
+        <div class="settings-shell">
+          <header class="settings-header">
+            <h1 class="settings-title" id="lbl-settings-title"></h1>
+            <nav class="settings-tabs" id="settings-tabs" role="tablist" aria-label="Settings sections">
+              <span class="seg-thumb seg-thumb-light" id="settings-tabs-thumb" aria-hidden="true"></span>
+              <button type="button" class="settings-tab active" id="tab-settings-general" data-settings-tab="general" role="tab" aria-selected="true" aria-controls="settings-panel-general" tabindex="0">
+                <span id="lbl-tab-general"></span>
               </button>
-              <button type="button" class="seg-item seg-item-stack" data-tier="balanced" id="btn-tier-balanced">
-                <span class="seg-main" id="lbl-tier-balanced"></span>
-                <span class="seg-meta">20–40m</span>
+              <button type="button" class="settings-tab" id="tab-settings-menubar" data-settings-tab="menubar" role="tab" aria-selected="false" aria-controls="settings-panel-menubar" tabindex="-1">
+                <span id="lbl-tab-menubar"></span>
               </button>
-              <button type="button" class="seg-item seg-item-stack" data-tier="relaxed" id="btn-tier-relaxed">
-                <span class="seg-main" id="lbl-tier-relaxed"></span>
-                <span class="seg-meta">40–70m</span>
+              <button type="button" class="settings-tab" id="tab-settings-clis" data-settings-tab="clis" role="tab" aria-selected="false" aria-controls="settings-panel-clis" tabindex="-1">
+                <span id="lbl-tab-clis"></span>
+                <span class="settings-tab-dot hidden" id="settings-tab-update-dot" aria-hidden="true"></span>
               </button>
-            </div>
-            <div class="seg-group seg-3 hidden" id="interval-segmented" role="radiogroup">
-              <button type="button" class="seg-item" data-interval="15">15m</button>
-              <button type="button" class="seg-item" data-interval="30">30m</button>
-              <button type="button" class="seg-item" data-interval="60">60m</button>
-            </div>
-            <p class="settings-note" id="help-refresh"></p>
+            </nav>
+          </header>
 
-            <div class="settings-divider"></div>
+          <div class="settings-body" id="settings-body">
+            <!-- TAB 1: GENERAL -->
+            <div class="settings-panel" id="settings-panel-general" role="tabpanel" aria-labelledby="tab-settings-general">
+              <div class="settings-section">
+                <h2 class="settings-group-label" id="lbl-group-appearance"></h2>
+                <div class="settings-group">
+                  <div class="settings-row">
+                    <div class="settings-row-copy">
+                      <span class="settings-row-title" id="lbl-language"></span>
+                    </div>
+                    <div class="settings-row-control">
+                      <div class="seg-group settings-seg seg-3" id="language-segmented" role="radiogroup" aria-labelledby="lbl-language">
+                        <button type="button" class="seg-item" data-lang="auto" id="btn-lang-auto" role="radio" aria-checked="true"></button>
+                        <button type="button" class="seg-item" data-lang="en" role="radio" aria-checked="false">English</button>
+                        <button type="button" class="seg-item" data-lang="zh" role="radio" aria-checked="false">中文</button>
+                      </div>
+                    </div>
+                  </div>
 
-            <div class="card-head">
-              <h2 class="card-title" id="lbl-tray-display"></h2>
-              <span class="chip-muted" id="badge-tray-display"></span>
-            </div>
-            <div class="seg-group seg-tray-mode" id="tray-display-segmented" role="radiogroup">
-              <button type="button" class="seg-item" data-tray-mode="off" id="btn-tray-off"></button>
-              <button type="button" class="seg-item" data-tray-mode="quota" id="btn-tray-quota"></button>
-              <button type="button" class="seg-item" data-tray-mode="tokens" id="btn-tray-tokens"></button>
-              <button type="button" class="seg-item" data-tray-mode="both" id="btn-tray-both"></button>
-            </div>
-            <p class="settings-note" id="help-tray-display"></p>
+                  <div class="settings-row">
+                    <div class="settings-row-copy">
+                      <span class="settings-row-title" id="lbl-theme"></span>
+                    </div>
+                    <div class="settings-row-control">
+                      <div class="seg-group settings-seg seg-3" id="theme-seg" role="radiogroup" aria-labelledby="lbl-theme">
+                        <button type="button" class="seg-item" data-theme-opt="system" id="btn-theme-system" role="radio" aria-checked="true"></button>
+                        <button type="button" class="seg-item" data-theme-opt="light" id="btn-theme-light" role="radio" aria-checked="false"></button>
+                        <button type="button" class="seg-item" data-theme-opt="dark" id="btn-theme-dark" role="radio" aria-checked="false"></button>
+                      </div>
+                    </div>
+                  </div>
 
-            <div class="settings-divider"></div>
-
-            <div class="card-head">
-              <div class="alert-head-left">
-                <h2 class="card-title" id="lbl-updates"></h2>
-                <span class="chip-muted" id="badge-update-version">v0.1.9</span>
-              </div>
-              <label class="mini-switch" for="opt-auto-updates" id="lbl-auto-updates-wrap">
-                <input type="checkbox" id="opt-auto-updates" />
-              </label>
-            </div>
-            <div class="update-action-row">
-              <span class="update-status-text" id="update-status-text"></span>
-              <div class="update-action-btns">
-                <button type="button" class="pill-btn-light pill-btn-sm" id="btn-check-update"></button>
-                <button type="button" class="pill-btn-dark pill-btn-sm hidden" id="btn-install-update"></button>
-                <button type="button" class="pill-btn-light pill-btn-sm hidden" id="btn-open-release"></button>
-              </div>
-            </div>
-            <div class="update-progress-wrap hidden" id="update-progress-wrap">
-              <div class="update-progress-track">
-                <div class="update-progress-fill" id="update-progress-fill" style="width:0%"></div>
-              </div>
-              <span class="update-progress-label" id="update-progress-label">0%</span>
-            </div>
-            <div class="seg-group seg-3" id="update-proxy-segmented" role="radiogroup">
-              <button type="button" class="seg-item" data-proxy-mode="system" id="btn-proxy-system"></button>
-              <button type="button" class="seg-item" data-proxy-mode="custom" id="btn-proxy-custom"></button>
-              <button type="button" class="seg-item" data-proxy-mode="direct" id="btn-proxy-direct"></button>
-            </div>
-            <div class="update-custom-proxy-row hidden" id="update-custom-proxy-row">
-              <input type="text" class="cli-path-input" id="opt-update-proxy" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:7897" />
-              <button type="button" class="pill-btn-dark pill-btn-sm" id="btn-save-proxy"></button>
-            </div>
-            <p class="settings-note" id="help-updates"></p>
-
-            <div class="trust-callout" id="trust-callout">
-              <span class="trust-icon" aria-hidden="true">
-                <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
-                  <path d="M8 1.8L2.8 4v3.8c0 3.2 2.2 5.4 5.2 6.4 3-1 5.2-3.2 5.2-6.4V4L8 1.8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-                  <path d="M5.7 8.1l1.5 1.5 3.1-3.2" stroke="#FF4522" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-                </svg>
-              </span>
-              <div class="trust-copy">
-                <span class="trust-title" id="trust-title"></span>
-                <span class="trust-desc" id="trust-desc"></span>
-              </div>
-            </div>
-          </article>
-
-          <article class="bento-card settings-card">
-            <div class="card-head">
-              <h2 class="card-title" id="lbl-visible-providers"></h2>
-              <button type="button" class="pill-btn-light pill-btn-sm" id="btn-hide-uninstalled"></button>
-            </div>
-            <div class="provider-vis-chips" id="provider-vis-chips" role="group">
-              <button type="button" class="prov-vis-chip active" data-vis-provider="antigravity" aria-pressed="true">
-                <img class="cli-mini-logo" src="./icons/antigravity-color.svg" width="12" height="12" alt="" />
-                <span>Agy</span>
-              </button>
-              <button type="button" class="prov-vis-chip active" data-vis-provider="codex" aria-pressed="true">
-                <img class="cli-mini-logo" src="./icons/codex-color.svg" width="12" height="12" alt="" />
-                <span>Codex</span>
-              </button>
-              <button type="button" class="prov-vis-chip active" data-vis-provider="claude" aria-pressed="true">
-                <img class="cli-mini-logo" src="./icons/claude-color.svg" width="12" height="12" alt="" />
-                <span>Claude</span>
-              </button>
-              <button type="button" class="prov-vis-chip active" data-vis-provider="grok" aria-pressed="true">
-                <img class="cli-mini-logo" src="./icons/grok-color.svg" width="12" height="12" alt="" />
-                <span>Grok</span>
-              </button>
-              <button type="button" class="prov-vis-chip active" data-vis-provider="kimi" aria-pressed="true">
-                <img class="cli-mini-logo" src="./icons/kimi-color.svg" width="12" height="12" alt="" />
-                <span>Kimi</span>
-              </button>
-              <button type="button" class="prov-vis-chip active" data-vis-provider="minimax" aria-pressed="true">
-                <img class="cli-mini-logo" src="./icons/minimax-color.svg" width="12" height="12" alt="" />
-                <span>MiniMax</span>
-              </button>
-              <button type="button" class="prov-vis-chip active" data-vis-provider="codebuddy" aria-pressed="true">
-                <img class="cli-mini-logo" src="./icons/codebuddy-color.svg" width="12" height="12" alt="" />
-                <span>CodeBuddy</span>
-              </button>
-            </div>
-
-            <div class="settings-divider"></div>
-
-            <div class="card-head">
-              <h2 class="card-title" id="lbl-display-section"></h2>
-              <span class="chip-muted">Zero-OAuth</span>
-            </div>
-
-            <label class="switch-row">
-              <span class="switch-copy">
-                <span class="switch-title" id="lbl-mask-account"></span>
-                <span class="switch-sub" id="sub-mask-account"></span>
-              </span>
-              <input type="checkbox" id="opt-mask-account" />
-            </label>
-
-            <div class="settings-divider"></div>
-
-            <div class="card-head">
-              <div class="alert-head-left">
-                <h2 class="card-title" id="lbl-alert"></h2>
-                <span class="chip-muted" id="badge-alert"></span>
-              </div>
-              <label class="mini-switch" for="opt-alert-enabled">
-                <input type="checkbox" id="opt-alert-enabled" />
-              </label>
-            </div>
-            <div class="alert-controls-row" id="alert-controls-row">
-              <div class="threshold-chips" id="alert-thresholds" role="group">
-                <button type="button" class="threshold-chip" data-threshold="20">20%</button>
-                <button type="button" class="threshold-chip" data-threshold="10">10%</button>
-                <button type="button" class="threshold-chip" data-threshold="5">5%</button>
-              </div>
-              <button type="button" class="pill-btn-light pill-btn-sm" id="btn-test-alert"></button>
-            </div>
-            <p class="settings-note" id="help-alert"></p>
-
-            <div class="settings-divider"></div>
-
-            <div class="cli-paths-head">
-              <span class="field-label" id="lbl-cli-paths"></span>
-              <button type="button" class="pill-btn-dark pill-btn-sm" id="btn-save-paths"></button>
-            </div>
-
-            <div class="cli-path-list">
-              <div class="cli-path-item">
-                <div class="cli-path-meta">
-                  <span class="cli-path-name">
-                    <img class="cli-mini-logo" src="./icons/antigravity-color.svg" width="13" height="13" alt="" />
-                    <span class="prov-dot" id="cli-dot-agy"></span>
-                    <span>agy</span>
-                  </span>
-                  <span class="cli-path-detected" id="cli-status-agy"></span>
+                  <div class="settings-row">
+                    <div class="settings-row-copy">
+                      <label class="settings-row-title" id="lbl-refresh" for="opt-refresh-policy"></label>
+                      <span class="settings-row-sub" id="help-refresh"></span>
+                    </div>
+                    <div class="settings-row-control">
+                      <div class="select-wrap">
+                        <select id="opt-refresh-policy" class="settings-select" aria-labelledby="lbl-refresh">
+                          <optgroup id="optgrp-refresh-random" label="Smart Jitter">
+                            <option value="random:active" id="opt-refresh-random-active"></option>
+                            <option value="random:balanced" id="opt-refresh-random-balanced"></option>
+                            <option value="random:relaxed" id="opt-refresh-random-relaxed"></option>
+                          </optgroup>
+                          <optgroup id="optgrp-refresh-fixed" label="Fixed Interval">
+                            <option value="fixed:15" id="opt-refresh-fixed-15"></option>
+                            <option value="fixed:30" id="opt-refresh-fixed-30"></option>
+                            <option value="fixed:60" id="opt-refresh-fixed-60"></option>
+                          </optgroup>
+                          <optgroup id="optgrp-refresh-manual" label="Manual">
+                            <option value="manual" id="opt-refresh-manual"></option>
+                          </optgroup>
+                        </select>
+                        <svg class="select-chevron" viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+                          <path d="M3 4.5 6 7.5 9 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                      </div>
+                    </div>
+                  </div>
                 </div>
-                <input type="text" class="cli-path-input" id="opt-agy-path" spellcheck="false" autocomplete="off" />
               </div>
 
-              <div class="cli-path-item">
-                <div class="cli-path-meta">
-                  <span class="cli-path-name">
-                    <img class="cli-mini-logo" src="./icons/codex-color.svg" width="13" height="13" alt="" />
-                    <span class="prov-dot" id="cli-dot-codex"></span>
-                    <span>codex</span>
-                  </span>
-                  <span class="cli-path-detected" id="cli-status-codex"></span>
-                </div>
-                <input type="text" class="cli-path-input" id="opt-codex-path" spellcheck="false" autocomplete="off" />
-              </div>
+              <div class="settings-section">
+                <h2 class="settings-group-label" id="lbl-group-alerts"></h2>
+                <div class="settings-group">
+                  <div class="settings-row">
+                    <div class="settings-row-copy">
+                      <span class="settings-row-title" id="lbl-alert"></span>
+                      <span class="settings-row-sub" id="help-alert"></span>
+                    </div>
+                    <div class="settings-row-control">
+                      <button type="button" class="pill-btn-ghost pill-btn-sm" id="btn-test-alert"></button>
+                      <label class="mini-switch" for="opt-alert-enabled">
+                        <input type="checkbox" id="opt-alert-enabled" />
+                      </label>
+                    </div>
+                  </div>
 
-              <div class="cli-path-item">
-                <div class="cli-path-meta">
-                  <span class="cli-path-name">
-                    <img class="cli-mini-logo" src="./icons/claude-color.svg" width="13" height="13" alt="" />
-                    <span class="prov-dot" id="cli-dot-claude"></span>
-                    <span>claude</span>
-                  </span>
-                  <span class="cli-path-detected" id="cli-status-claude"></span>
-                </div>
-                <input type="text" class="cli-path-input" id="opt-claude-path" spellcheck="false" autocomplete="off" />
-              </div>
+                  <div class="settings-row settings-subrow" id="alert-controls-row">
+                    <span class="settings-subrow-label" id="lbl-alert-threshold"></span>
+                    <div class="threshold-chips" id="alert-thresholds" role="group" aria-labelledby="lbl-alert-threshold">
+                      <button type="button" class="threshold-chip" data-threshold="20">20%</button>
+                      <button type="button" class="threshold-chip" data-threshold="10">10%</button>
+                      <button type="button" class="threshold-chip" data-threshold="5">5%</button>
+                    </div>
+                  </div>
 
-              <div class="cli-path-item">
-                <div class="cli-path-meta">
-                  <span class="cli-path-name">
-                    <img class="cli-mini-logo" src="./icons/grok-color.svg" width="13" height="13" alt="" />
-                    <span class="prov-dot" id="cli-dot-grok"></span>
-                    <span>grok</span>
-                  </span>
-                  <span class="cli-path-detected" id="cli-status-grok"></span>
-                </div>
-                <input type="text" class="cli-path-input" id="opt-grok-path" spellcheck="false" autocomplete="off" />
-              </div>
+                  <label class="settings-row settings-row-clickable" for="opt-launch-at-login">
+                    <span class="settings-row-copy">
+                      <span class="settings-row-title" id="lbl-launch-at-login"></span>
+                      <span class="settings-row-sub" id="sub-launch-at-login"></span>
+                    </span>
+                    <span class="mini-switch">
+                      <input type="checkbox" id="opt-launch-at-login" />
+                    </span>
+                  </label>
 
-              <div class="cli-path-item">
-                <div class="cli-path-meta">
-                  <span class="cli-path-name">
-                    <img class="cli-mini-logo" src="./icons/kimi-color.svg" width="13" height="13" alt="" />
-                    <span class="prov-dot" id="cli-dot-kimi"></span>
-                    <span>kimi</span>
-                  </span>
-                  <span class="cli-path-detected" id="cli-status-kimi"></span>
+                  <label class="settings-row settings-row-clickable" for="opt-mask-account">
+                    <span class="settings-row-copy">
+                      <span class="settings-row-title" id="lbl-mask-account"></span>
+                      <span class="settings-row-sub" id="sub-mask-account"></span>
+                    </span>
+                    <span class="mini-switch">
+                      <input type="checkbox" id="opt-mask-account" />
+                    </span>
+                  </label>
                 </div>
-                <input type="text" class="cli-path-input" id="opt-kimi-path" spellcheck="false" autocomplete="off" />
-              </div>
-
-              <div class="cli-path-item">
-                <div class="cli-path-meta">
-                  <span class="cli-path-name">
-                    <img class="cli-mini-logo" src="./icons/minimax-color.svg" width="13" height="13" alt="" />
-                    <span class="prov-dot" id="cli-dot-minimax"></span>
-                    <span>mmx</span>
-                  </span>
-                  <span class="cli-path-detected" id="cli-status-minimax"></span>
-                </div>
-                <input type="text" class="cli-path-input" id="opt-minimax-path" spellcheck="false" autocomplete="off" />
-              </div>
-
-              <div class="cli-path-item">
-                <div class="cli-path-meta">
-                  <span class="cli-path-name">
-                    <img class="cli-mini-logo" src="./icons/codebuddy-color.svg" width="13" height="13" alt="" />
-                    <span class="prov-dot" id="cli-dot-codebuddy"></span>
-                    <span>codebuddy</span>
-                  </span>
-                  <span class="cli-path-detected" id="cli-status-codebuddy"></span>
-                </div>
-                <input type="text" class="cli-path-input" id="opt-codebuddy-path" spellcheck="false" autocomplete="off" />
               </div>
             </div>
 
-            <div class="settings-actions">
-              <button type="button" class="pill-btn-light settings-github-btn" id="btn-github" aria-label="Open GitHub repository">
+            <!-- TAB 2: MENU BAR -->
+            <div class="settings-panel hidden" id="settings-panel-menubar" role="tabpanel" aria-labelledby="tab-settings-menubar">
+              <div class="tray-preview-bar" id="tray-preview-bar">
+                <span class="tray-preview-label" id="lbl-tray-preview"></span>
+                <div class="tray-preview-strip" id="tray-preview-strip" aria-live="polite"></div>
+              </div>
+
+              <div class="settings-section">
+                <h2 class="settings-group-label" id="lbl-group-tray-quota"></h2>
+                <div class="settings-group">
+                  <div class="settings-row">
+                    <div class="settings-row-copy">
+                      <span class="settings-row-title" id="lbl-tray-display"></span>
+                      <span class="settings-row-sub" id="help-tray-display"></span>
+                    </div>
+                    <div class="settings-row-control">
+                      <div class="seg-group settings-seg seg-3" id="tray-mode-segmented" role="radiogroup" aria-labelledby="lbl-tray-display">
+                        <button type="button" class="seg-item" data-tray-mode="off" id="btn-tray-mode-off" role="radio" aria-checked="false"></button>
+                        <button type="button" class="seg-item" data-tray-mode="follow" id="btn-tray-mode-follow" role="radio" aria-checked="true"></button>
+                        <button type="button" class="seg-item" data-tray-mode="custom" id="btn-tray-mode-custom" role="radio" aria-checked="false"></button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="settings-subrow settings-subrow-chips hidden" id="tray-custom-providers-row">
+                    <div class="tray-provider-chips" id="tray-provider-chips" role="group" aria-label="Pinned Menu Bar CLIs">
+                      <button type="button" class="prov-vis-chip" data-tray-provider="antigravity" aria-pressed="false">
+                        <img class="cli-mini-logo" src="./icons/antigravity-color.svg" width="13" height="13" alt="" />
+                        <span>Agy</span>
+                        <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                      </button>
+                      <button type="button" class="prov-vis-chip" data-tray-provider="codex" aria-pressed="false">
+                        <img class="cli-mini-logo" src="./icons/codex-color.svg" width="13" height="13" alt="" />
+                        <span>Codex</span>
+                        <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                      </button>
+                      <button type="button" class="prov-vis-chip" data-tray-provider="claude" aria-pressed="false">
+                        <img class="cli-mini-logo" src="./icons/claude-color.svg" width="13" height="13" alt="" />
+                        <span>Claude</span>
+                        <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                      </button>
+                      <button type="button" class="prov-vis-chip" data-tray-provider="grok" aria-pressed="false">
+                        <img class="cli-mini-logo" src="./icons/grok-color.svg" width="13" height="13" alt="" />
+                        <span>Grok</span>
+                        <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                      </button>
+                      <button type="button" class="prov-vis-chip" data-tray-provider="kimi" aria-pressed="false">
+                        <img class="cli-mini-logo" src="./icons/kimi-color.svg" width="13" height="13" alt="" />
+                        <span>Kimi</span>
+                        <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                      </button>
+                      <button type="button" class="prov-vis-chip" data-tray-provider="minimax" aria-pressed="false">
+                        <img class="cli-mini-logo" src="./icons/minimax-color.svg" width="13" height="13" alt="" />
+                        <span>MMX</span>
+                        <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="settings-row" id="tray-metric-row">
+                    <div class="settings-row-copy">
+                      <span class="settings-row-title" id="lbl-tray-metric"></span>
+                      <span class="settings-row-sub" id="sub-tray-metric"></span>
+                    </div>
+                    <div class="settings-row-control">
+                      <div class="seg-group settings-seg seg-3" id="tray-metric-segmented" role="radiogroup" aria-labelledby="lbl-tray-metric">
+                        <button type="button" class="seg-item" data-tray-metric="weekly" id="btn-tray-metric-weekly" role="radio" aria-checked="true"></button>
+                        <button type="button" class="seg-item" data-tray-metric="session" id="btn-tray-metric-session" role="radio" aria-checked="false"></button>
+                        <button type="button" class="seg-item" data-tray-metric="lowest" id="btn-tray-metric-lowest" role="radio" aria-checked="false"></button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-section">
+                <h2 class="settings-group-label" id="lbl-group-tray-tokens"></h2>
+                <div class="settings-group">
+                  <label class="settings-row settings-row-clickable" for="opt-tray-tokens">
+                    <span class="settings-row-copy">
+                      <span class="settings-row-title" id="lbl-tray-tokens"></span>
+                      <span class="settings-row-sub" id="lbl-tray-tokens-sub"></span>
+                    </span>
+                    <span class="mini-switch">
+                      <input type="checkbox" id="opt-tray-tokens" />
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <!-- TAB 3: CLIS & UPDATES -->
+            <div class="settings-panel hidden" id="settings-panel-clis" role="tabpanel" aria-labelledby="tab-settings-clis">
+              <div class="settings-group">
+                <div class="settings-row settings-card-header-row">
+                  <div class="settings-title-inline">
+                    <span class="settings-row-title" id="lbl-visible-providers"></span>
+                    <span class="settings-count-pill" id="badge-visible-count">7/7</span>
+                  </div>
+                  <button type="button" class="pill-btn-ghost pill-btn-sm" id="btn-hide-uninstalled"></button>
+                </div>
+                <div class="settings-chips-pad">
+                  <div class="provider-vis-chips" id="provider-vis-chips" role="group" aria-labelledby="lbl-visible-providers">
+                    <button type="button" class="prov-vis-chip active" data-vis-provider="antigravity" aria-pressed="true">
+                      <img class="cli-mini-logo" src="./icons/antigravity-color.svg" width="13" height="13" alt="" />
+                      <span>Agy</span>
+                      <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
+                    <button type="button" class="prov-vis-chip active" data-vis-provider="codex" aria-pressed="true">
+                      <img class="cli-mini-logo" src="./icons/codex-color.svg" width="13" height="13" alt="" />
+                      <span>Codex</span>
+                      <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
+                    <button type="button" class="prov-vis-chip active" data-vis-provider="claude" aria-pressed="true">
+                      <img class="cli-mini-logo" src="./icons/claude-color.svg" width="13" height="13" alt="" />
+                      <span>Claude</span>
+                      <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
+                    <button type="button" class="prov-vis-chip active" data-vis-provider="grok" aria-pressed="true">
+                      <img class="cli-mini-logo" src="./icons/grok-color.svg" width="13" height="13" alt="" />
+                      <span>Grok</span>
+                      <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
+                    <button type="button" class="prov-vis-chip active" data-vis-provider="kimi" aria-pressed="true">
+                      <img class="cli-mini-logo" src="./icons/kimi-color.svg" width="13" height="13" alt="" />
+                      <span>Kimi</span>
+                      <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
+                    <button type="button" class="prov-vis-chip active" data-vis-provider="minimax" aria-pressed="true">
+                      <img class="cli-mini-logo" src="./icons/minimax-color.svg" width="13" height="13" alt="" />
+                      <span>MiniMax</span>
+                      <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
+                    <button type="button" class="prov-vis-chip active" data-vis-provider="codebuddy" aria-pressed="true">
+                      <img class="cli-mini-logo" src="./icons/codebuddy-color.svg" width="13" height="13" alt="" />
+                      <span>CodeBuddy</span>
+                      <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <details class="settings-group settings-disclosure" id="cli-paths-disclosure">
+                <summary class="settings-disclosure-summary">
+                  <span class="settings-row-copy">
+                    <span class="settings-row-title" id="lbl-cli-paths"></span>
+                    <span class="settings-row-sub" id="cli-paths-summary"></span>
+                  </span>
+                  <svg class="disclosure-chevron" viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+                    <path d="M4.5 2.5 8 6 4.5 9.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </summary>
+                <div class="settings-disclosure-body">
+                  <div class="cli-path-list">
+                    <div class="cli-path-item">
+                      <span class="cli-path-name">
+                        <img class="cli-mini-logo" src="./icons/antigravity-color.svg" width="13" height="13" alt="" />
+                        <span class="prov-dot" id="cli-dot-agy"></span>
+                        <span>agy</span>
+                      </span>
+                      <input type="text" class="cli-path-input" id="opt-agy-path" spellcheck="false" autocomplete="off" />
+                      <span class="cli-path-detected" id="cli-status-agy"></span>
+                    </div>
+
+                    <div class="cli-path-item">
+                      <span class="cli-path-name">
+                        <img class="cli-mini-logo" src="./icons/codex-color.svg" width="13" height="13" alt="" />
+                        <span class="prov-dot" id="cli-dot-codex"></span>
+                        <span>codex</span>
+                      </span>
+                      <input type="text" class="cli-path-input" id="opt-codex-path" spellcheck="false" autocomplete="off" />
+                      <span class="cli-path-detected" id="cli-status-codex"></span>
+                    </div>
+
+                    <div class="cli-path-item">
+                      <span class="cli-path-name">
+                        <img class="cli-mini-logo" src="./icons/claude-color.svg" width="13" height="13" alt="" />
+                        <span class="prov-dot" id="cli-dot-claude"></span>
+                        <span>claude</span>
+                      </span>
+                      <input type="text" class="cli-path-input" id="opt-claude-path" spellcheck="false" autocomplete="off" />
+                      <span class="cli-path-detected" id="cli-status-claude"></span>
+                    </div>
+
+                    <div class="cli-path-item">
+                      <span class="cli-path-name">
+                        <img class="cli-mini-logo" src="./icons/grok-color.svg" width="13" height="13" alt="" />
+                        <span class="prov-dot" id="cli-dot-grok"></span>
+                        <span>grok</span>
+                      </span>
+                      <input type="text" class="cli-path-input" id="opt-grok-path" spellcheck="false" autocomplete="off" />
+                      <span class="cli-path-detected" id="cli-status-grok"></span>
+                    </div>
+
+                    <div class="cli-path-item">
+                      <span class="cli-path-name">
+                        <img class="cli-mini-logo" src="./icons/kimi-color.svg" width="13" height="13" alt="" />
+                        <span class="prov-dot" id="cli-dot-kimi"></span>
+                        <span>kimi</span>
+                      </span>
+                      <input type="text" class="cli-path-input" id="opt-kimi-path" spellcheck="false" autocomplete="off" />
+                      <span class="cli-path-detected" id="cli-status-kimi"></span>
+                    </div>
+
+                    <div class="cli-path-item">
+                      <span class="cli-path-name">
+                        <img class="cli-mini-logo" src="./icons/minimax-color.svg" width="13" height="13" alt="" />
+                        <span class="prov-dot" id="cli-dot-minimax"></span>
+                        <span>mmx</span>
+                      </span>
+                      <input type="text" class="cli-path-input" id="opt-minimax-path" spellcheck="false" autocomplete="off" />
+                      <span class="cli-path-detected" id="cli-status-minimax"></span>
+                    </div>
+
+                    <div class="cli-path-item">
+                      <span class="cli-path-name">
+                        <img class="cli-mini-logo" src="./icons/codebuddy-color.svg" width="13" height="13" alt="" />
+                        <span class="prov-dot" id="cli-dot-codebuddy"></span>
+                        <span>codebuddy</span>
+                      </span>
+                      <input type="text" class="cli-path-input" id="opt-codebuddy-path" spellcheck="false" autocomplete="off" />
+                      <span class="cli-path-detected" id="cli-status-codebuddy"></span>
+                    </div>
+                  </div>
+                  <div class="disclosure-actions">
+                    <button type="button" class="pill-btn-dark pill-btn-sm" id="btn-save-paths"></button>
+                  </div>
+                </div>
+              </details>
+
+              <div class="settings-group">
+                <div class="settings-row settings-row-update">
+                  <div class="settings-row-update-top">
+                    <div class="settings-row-copy">
+                      <div class="settings-title-inline">
+                        <span class="settings-row-title" id="lbl-updates"></span>
+                        <span class="chip-muted" id="badge-update-version">v0.1.12</span>
+                      </div>
+                      <span class="update-status-text" id="update-status-text"></span>
+                    </div>
+                    <div class="update-action-btns">
+                      <button type="button" class="pill-btn-light pill-btn-sm" id="btn-check-update"></button>
+                      <button type="button" class="pill-btn-dark pill-btn-sm hidden" id="btn-install-update"></button>
+                      <button type="button" class="pill-btn-light pill-btn-sm hidden" id="btn-open-release"></button>
+                    </div>
+                  </div>
+                  <div class="update-progress-wrap hidden" id="update-progress-wrap">
+                    <div class="update-progress-track">
+                      <div class="update-progress-fill" id="update-progress-fill" style="width:0%"></div>
+                    </div>
+                    <span class="update-progress-label" id="update-progress-label">0%</span>
+                  </div>
+                </div>
+
+                <label class="settings-row settings-row-clickable" for="opt-auto-updates">
+                  <span class="settings-row-copy">
+                    <span class="settings-row-title" id="lbl-auto-updates"></span>
+                    <span class="settings-row-sub" id="sub-auto-updates"></span>
+                  </span>
+                  <span class="mini-switch">
+                    <input type="checkbox" id="opt-auto-updates" />
+                  </span>
+                </label>
+
+                <details class="settings-sub-disclosure" id="update-proxy-disclosure">
+                  <summary class="settings-disclosure-summary settings-sub-summary">
+                    <span class="settings-row-title" id="lbl-update-proxy"></span>
+                    <span class="disclosure-right">
+                      <span class="settings-summary-value" id="update-proxy-summary"></span>
+                      <svg class="disclosure-chevron" viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
+                        <path d="M4.5 2.5 8 6 4.5 9.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </span>
+                  </summary>
+                  <div class="settings-sub-disclosure-body">
+                    <div class="seg-group settings-seg seg-3" id="update-proxy-segmented" role="radiogroup" aria-labelledby="lbl-update-proxy">
+                      <button type="button" class="seg-item" data-proxy-mode="system" id="btn-proxy-system" role="radio" aria-checked="true"></button>
+                      <button type="button" class="seg-item" data-proxy-mode="custom" id="btn-proxy-custom" role="radio" aria-checked="false"></button>
+                      <button type="button" class="seg-item" data-proxy-mode="direct" id="btn-proxy-direct" role="radio" aria-checked="false"></button>
+                    </div>
+                    <div class="update-custom-proxy-row hidden" id="update-custom-proxy-row">
+                      <input type="text" class="cli-path-input" id="opt-update-proxy" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:7897" />
+                      <button type="button" class="pill-btn-dark pill-btn-sm" id="btn-save-proxy"></button>
+                    </div>
+                    <p class="settings-note" id="help-updates"></p>
+                  </div>
+                </details>
+              </div>
+
+              <div class="trust-callout" id="trust-callout">
+                <span class="trust-icon" aria-hidden="true">
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+                    <path d="M8 1.8L2.8 4v3.8c0 3.2 2.2 5.4 5.2 6.4 3-1 5.2-3.2 5.2-6.4V4L8 1.8Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                    <path d="M5.7 8.1l1.5 1.5 3.1-3.2" stroke="#FF4522" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </span>
+                <div class="trust-copy">
+                  <span class="trust-title" id="trust-title"></span>
+                  <span class="trust-desc" id="trust-desc"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <footer class="settings-footer">
+            <div class="settings-footer-left">
+              <button type="button" class="pill-btn-light pill-btn-sm settings-github-btn" id="btn-github" aria-label="Open GitHub repository">
                 <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true">
                   <path d="M8 1.2a6.8 6.8 0 0 0-2.15 13.25c.34.06.47-.15.47-.33v-1.27c-1.91.42-2.31-.81-2.31-.81-.31-.8-.76-1.01-.76-1.01-.62-.43.05-.42.05-.42.69.05 1.05.71 1.05.71.61 1.05 1.6.75 1.99.57.06-.44.24-.75.43-.92-1.52-.17-3.13-.76-3.13-3.4 0-.75.27-1.36.71-1.84-.07-.17-.31-.87.07-1.82 0 0 .58-.19 1.89.7a6.5 6.5 0 0 1 3.44 0c1.31-.89 1.89-.7 1.89-.7.38.95.14 1.65.07 1.82.44.48.71 1.09.71 1.84 0 2.65-1.61 3.23-3.14 3.4.25.21.47.63.47 1.28v1.9c0 .18.12.4.47.33A6.8 6.8 0 0 0 8 1.2Z" />
                 </svg>
                 <span>GitHub</span>
               </button>
-              <div class="settings-actions-right">
-                <button type="button" class="pill-btn-light" id="btn-back"></button>
-                <button type="button" class="pill-btn-danger" id="btn-quit"></button>
-              </div>
+              <span class="settings-footer-meta" id="settings-footer-meta">v0.1.12 · Zero-OAuth</span>
             </div>
-          </article>
+            <div class="settings-footer-right">
+              <button type="button" class="pill-btn-light pill-btn-sm" id="btn-back"></button>
+              <button type="button" class="pill-btn-danger pill-btn-sm" id="btn-quit"></button>
+            </div>
+          </footer>
         </div>
       </section>
 
