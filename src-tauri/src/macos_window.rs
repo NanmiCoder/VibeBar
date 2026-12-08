@@ -691,13 +691,14 @@ mod platform {
 }
 
 pub use platform::{
-    apply_main_window_theme_chrome, apply_toast_window_theme_chrome,
     configure_main_popover_window, configure_toast_window, is_main_thread, is_on_active_space,
     prepare_popover_for_active_space, reveal_popover_window, reveal_toast_window,
 };
 
 #[cfg(target_os = "macos")]
-pub use platform::mouse_location_logical;
+pub use platform::{
+    apply_main_window_theme_chrome, apply_toast_window_theme_chrome, mouse_location_logical,
+};
 
 #[cfg(test)]
 mod tests {
