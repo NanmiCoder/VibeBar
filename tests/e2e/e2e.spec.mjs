@@ -1,0 +1,822 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const UI_DIR = path.resolve(HERE, "../../ui");
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".json": "application/json; charset=utf-8",
+};
+
+function startStaticServer(rootDir) {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const reqPath = decodeURIComponent((req.url || "/").split("?")[0]);
+      const safeRel = reqPath === "/" ? "index.html" : reqPath.replace(/^\/+/, "");
+      const filePath = path.resolve(rootDir, safeRel);
+      if (!filePath.startsWith(rootDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
+      fs.createReadStream(filePath).pipe(res);
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+/**
+ * Injected before page scripts run: provides a deterministic in-memory mock of
+ * `window.__TAURI__.core.invoke` and `window.__TAURI__.event.listen` matching
+ * VibeBar's exact Rust command signatures.
+ */
+function installMockTauriInitScript() {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const pad = (n) => String(n).padStart(2, "0");
+  const todayStr = (() => {
+    const d = new Date(nowMs);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  })();
+
+  const makeTotals = (input, cached, output, reasoning, requests, sessions) => ({
+    input_tokens: input,
+    cached_input_tokens: cached,
+    output_tokens: output,
+    reasoning_tokens: reasoning,
+    total_tokens: input + cached + output + reasoning,
+    requests,
+    sessions,
+  });
+
+  const makeProviderSnapshot = (provider, plan, weeklyPct, fiveHourPct, groupName, models) => ({
+    provider,
+    source: `official_${provider}_cli`,
+    agy_binary: `/usr/local/bin/${provider}`,
+    cli_version: "1.4.2",
+    account: `${provider}@vibebar.dev`,
+    plan,
+    fetched_at: nowIso,
+    cached: false,
+    groups: [
+      {
+        name: groupName,
+        models,
+        weekly: {
+          remaining_percent: weeklyPct,
+          used_percent: 100 - weeklyPct,
+          status_text: "OK",
+          resets_in: "4d 6h",
+        },
+        five_hour: {
+          remaining_percent: fiveHourPct,
+          used_percent: 100 - fiveHourPct,
+          status_text: "OK",
+          resets_in: "2h 15m",
+        },
+      },
+    ],
+  });
+
+  const providers = {
+    antigravity: {
+      provider: "antigravity",
+      snapshot: makeProviderSnapshot(
+        "antigravity",
+        "AI Ultra",
+        78,
+        84,
+        "Gemini 4",
+        ["Gemini 4 Neon (High)", "Gemini 4 Carbon (High)"],
+      ),
+      refreshing: false,
+      last_error: null,
+      cooldown_remaining_secs: null,
+      detected_path: "/usr/local/bin/agy",
+    },
+    codex: {
+      provider: "codex",
+      snapshot: makeProviderSnapshot("codex", "Pro", 80, 91, "Codex", ["gpt-5.4-codex"]),
+      refreshing: false,
+      last_error: null,
+      cooldown_remaining_secs: null,
+      detected_path: "/usr/local/bin/codex",
+    },
+    claude: {
+      provider: "claude",
+      snapshot: makeProviderSnapshot("claude", "Max 5x", 64, 72, "Claude", ["claude-opus-4-6"]),
+      refreshing: false,
+      last_error: null,
+      cooldown_remaining_secs: null,
+      detected_path: "/usr/local/bin/claude",
+    },
+    grok: {
+      provider: "grok",
+      snapshot: makeProviderSnapshot("grok", "SuperGrok", 95, 100, "Grok", ["grok-4"]),
+      refreshing: false,
+      last_error: null,
+      cooldown_remaining_secs: null,
+      detected_path: "/usr/local/bin/grok",
+    },
+    kimi: {
+      provider: "kimi",
+      snapshot: makeProviderSnapshot("kimi", "Kimi Pro", 88, 92, "Kimi", ["kimi-k2.5"]),
+      refreshing: false,
+      last_error: null,
+      cooldown_remaining_secs: null,
+      detected_path: "/usr/local/bin/kimi",
+    },
+    minimax: {
+      provider: "minimax",
+      snapshot: makeProviderSnapshot("minimax", "Token Plan", 92, 96, "MiniMax", ["MiniMax-M2.5"]),
+      refreshing: false,
+      last_error: null,
+      cooldown_remaining_secs: null,
+      detected_path: "/usr/local/bin/mmx",
+    },
+    codebuddy: {
+      provider: "codebuddy",
+      snapshot: {
+        provider: "codebuddy",
+        source: "official_codebuddy_cli_local",
+        agy_binary: "/usr/local/bin/codebuddy",
+        cli_version: "1.1.0",
+        account: null,
+        plan: "Local Only",
+        fetched_at: nowIso,
+        cached: false,
+        groups: [],
+      },
+      refreshing: false,
+      last_error: null,
+      cooldown_remaining_secs: null,
+      detected_path: "/usr/local/bin/codebuddy",
+    },
+  };
+
+  const settings = {
+    language: "zh",
+    theme: "light",
+    refresh_mode: "random",
+    random_refresh_tier: "balanced",
+    refresh_interval_minutes: 30,
+    active_provider: "antigravity",
+    custom_agy_path: null,
+    custom_codex_path: null,
+    custom_claude_path: null,
+    custom_grok_path: null,
+    custom_kimi_path: null,
+    custom_minimax_path: null,
+    custom_codebuddy_path: null,
+    show_tray_title: true,
+    show_tray_tokens: true,
+    tray_provider: "active",
+    tray_quota_providers: [],
+    tray_quota_metric: "weekly",
+    pinned: false,
+    mask_account: false,
+    low_quota_alert_enabled: true,
+    alert_thresholds: [10, 5],
+    hidden_providers: [],
+    auto_check_updates: true,
+    update_proxy_mode: "system",
+    update_custom_proxy: null,
+    skipped_update_version: null,
+  };
+
+  let launchAtLogin = false;
+
+  const makeRangeSummary = (mult) => ({
+    totals: makeTotals(120_000 * mult, 980_000 * mult, 45_000 * mult, 12_000 * mult, 48 * mult, 6 * mult),
+    antigravity: makeTotals(60_000 * mult, 520_000 * mult, 22_000 * mult, 6_000 * mult, 20 * mult, 2 * mult),
+    gemini: makeTotals(0, 0, 0, 0, 0, 0),
+    codex: makeTotals(30_000 * mult, 240_000 * mult, 12_000 * mult, 3_000 * mult, 14 * mult, 2 * mult),
+    claude: makeTotals(20_000 * mult, 160_000 * mult, 8_000 * mult, 2_000 * mult, 10 * mult, 1 * mult),
+    grok: makeTotals(5_000 * mult, 30_000 * mult, 1_500 * mult, 500 * mult, 2 * mult, 1 * mult),
+    kimi: makeTotals(3_000 * mult, 20_000 * mult, 1_000 * mult, 300 * mult, 1 * mult, 0),
+    minimax: makeTotals(2_000 * mult, 10_000 * mult, 500 * mult, 200 * mult, 1 * mult, 0),
+    codebuddy: makeTotals(0, 0, 0, 0, 0, 0),
+    models: [
+      {
+        model: "Gemini 4 Neon (High)",
+        source: "antigravity",
+        totals: makeTotals(60_000 * mult, 520_000 * mult, 22_000 * mult, 6_000 * mult, 20 * mult, 2 * mult),
+      },
+      {
+        model: "gpt-5.4-codex",
+        source: "codex",
+        totals: makeTotals(30_000 * mult, 240_000 * mult, 12_000 * mult, 3_000 * mult, 14 * mult, 2 * mult),
+      },
+      {
+        model: "claude-opus-4-6",
+        source: "claude",
+        totals: makeTotals(20_000 * mult, 160_000 * mult, 8_000 * mult, 2_000 * mult, 10 * mult, 1 * mult),
+      },
+    ],
+    daily: Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(nowMs - (6 - i) * 86_400_000);
+      const ds = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      return {
+        date: ds,
+        label: ds.slice(5),
+        totals: makeTotals(18_000 * (i + 1), 140_000 * (i + 1), 7_000 * (i + 1), 1_800 * (i + 1), 8 * (i + 1), 2),
+      };
+    }),
+  });
+
+  const makeTokenReport = (providerFilter = "all") => ({
+    provider_filter: providerFilter,
+    scanned_at: nowIso,
+    scan_duration_ms: 14,
+    antigravity_sessions: 12,
+    gemini_sessions: 0,
+    codex_sessions: 8,
+    claude_sessions: 6,
+    grok_sessions: 2,
+    kimi_sessions: 2,
+    minimax_sessions: 1,
+    codebuddy_sessions: 0,
+    today: makeRangeSummary(1),
+    last_7d: makeRangeSummary(5),
+    last_30d: makeRangeSummary(18),
+  });
+
+  const makeHeatmapReport = () => ({
+    schema_version: 2,
+    today: todayStr,
+    days_scanned: 30,
+    scanned_at: nowIso,
+    scan_duration_ms: 18,
+    daily: Array.from({ length: 30 }, (_, i) => {
+      const d = new Date(nowMs - (29 - i) * 86_400_000);
+      const ds = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      const base = (i % 7) + 1;
+      return {
+        date: ds,
+        totals: makeTotals(15_000 * base, 120_000 * base, 6_000 * base, 1_500 * base, 7 * base, 2),
+        antigravity: makeTotals(8_000 * base, 70_000 * base, 3_200 * base, 800 * base, 4 * base, 1),
+        gemini: makeTotals(0, 0, 0, 0, 0, 0),
+        codex: makeTotals(4_000 * base, 30_000 * base, 1_800 * base, 400 * base, 2 * base, 1),
+        claude: makeTotals(3_000 * base, 20_000 * base, 1_000 * base, 300 * base, 1 * base, 0),
+        grok: makeTotals(0, 0, 0, 0, 0, 0),
+        kimi: makeTotals(0, 0, 0, 0, 0, 0),
+        minimax: makeTotals(0, 0, 0, 0, 0, 0),
+        codebuddy: makeTotals(0, 0, 0, 0, 0, 0),
+      };
+    }),
+    models_30d: makeRangeSummary(18).models,
+    models_90d: makeRangeSummary(40).models,
+  });
+
+  // Generate 75 realistic request log rows across two recent hour buckets so
+  // pagination (50 + 25), bucket drilldown, and anomaly presets are all exercised.
+  const hourNowStart = Math.floor(nowMs / 3_600_000) * 3_600_000;
+  const bucketKeyOf = (ts) => {
+    const d = new Date(ts);
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:00`;
+  };
+  const allReqRows = Array.from({ length: 75 }, (_, idx) => {
+    const inPrevHour = idx >= 45;
+    const ts = inPrevHour
+      ? hourNowStart - 1_200_000 - (idx - 45) * 15_000
+      : hourNowStart + 1_800_000 - idx * 20_000;
+    const isSlow = idx % 5 === 0;
+    const isClaude = idx % 3 === 1;
+    const isCodex = idx % 3 === 2;
+    const provider = isClaude ? "claude" : isCodex ? "codex" : "antigravity";
+    const model = isClaude
+      ? "claude-opus-4-6"
+      : isCodex
+        ? "gpt-5.4-codex"
+        : "Gemini 4 Neon (High)";
+    const ttft = isSlow ? 4200 : 780;
+    const tps = isSlow ? 22.4 : 118.6;
+    const out = idx % 7 === 0 ? 4800 : 620;
+    const input = isSlow ? 850 : 120;
+    const cached = isSlow ? 150 : 980;
+    return {
+      request_id: `req-${String(1000 - idx).padStart(4, "0")}`,
+      provider,
+      source: provider,
+      model,
+      ts_ms: ts,
+      input_tokens: input,
+      cached_input_tokens: cached,
+      output_tokens: out,
+      reasoning_tokens: 40,
+      total_tokens: input + cached + out + 40,
+      latency_ms: Math.round(ttft + (out / tps) * 1000),
+      ttft_ms: ttft,
+      decode_ms: Math.round((out / tps) * 1000),
+      tps,
+      timing_precision: provider === "antigravity" ? "exact" : "estimated",
+      model_calls: 1,
+      cache_hit_rate: cached / (input + cached),
+    };
+  });
+
+  const buildRequestMetricsReport = (query = {}, cached = false) => {
+    const provider = query.provider || "all";
+    const hidden = new Set(query.hidden_providers || []);
+    const modelFilter = query.model || null;
+    const bucketKey = query.bucket_key || null;
+    const preset = query.preset || null;
+    const pageSize = query.page_size || 50;
+
+    let filtered = allReqRows.filter((r) => {
+      if (hidden.has(r.provider)) return false;
+      if (provider !== "all" && r.provider !== provider) return false;
+      if (modelFilter && r.model !== modelFilter) return false;
+      return true;
+    });
+
+    const curKey = bucketKeyOf(hourNowStart);
+    const prevKey = bucketKeyOf(hourNowStart - 3_600_000);
+    const curLabel = `${pad(new Date(hourNowStart).getHours())}:00`;
+    const prevLabel = `${pad(new Date(hourNowStart - 3_600_000).getHours())}:00`;
+
+    const summarizeBucket = (key, label) => {
+      const items = filtered.filter((r) => bucketKeyOf(r.ts_ms) === key);
+      const tpsAvg = items.length ? items.reduce((a, r) => a + r.tps, 0) / items.length : null;
+      const ttftAvg = items.length ? Math.round(items.reduce((a, r) => a + r.ttft_ms, 0) / items.length) : null;
+      return {
+        key,
+        label,
+        requests: items.length,
+        output_tokens: items.reduce((a, r) => a + r.output_tokens, 0),
+        tps: tpsAvg,
+        tps_precision: items.length ? "mixed" : "none",
+        ttft_p50_ms: ttftAvg,
+        ttft_precision: items.length ? "mixed" : "none",
+      };
+    };
+
+    const buckets = [
+      summarizeBucket(prevKey, prevLabel),
+      summarizeBucket(curKey, curLabel),
+    ];
+
+    if (bucketKey) {
+      filtered = filtered.filter((r) => bucketKeyOf(r.ts_ms) === bucketKey);
+    }
+    if (preset === "slow_ttft") {
+      filtered = filtered.filter((r) => r.ttft_ms >= 3000);
+    } else if (preset === "slow_speed") {
+      filtered = filtered.filter((r) => r.tps <= 25);
+    } else if (preset === "large_output") {
+      filtered = filtered.filter((r) => r.output_tokens >= 2000);
+    } else if (preset === "low_cache") {
+      filtered = filtered.filter((r) => r.cache_hit_rate < 0.3);
+    }
+
+    const totalRows = filtered.length;
+    let slice = filtered;
+    if (query.cursor_ts_ms != null && query.cursor_request_id) {
+      slice = filtered.filter(
+        (r) =>
+          r.ts_ms < query.cursor_ts_ms ||
+          (r.ts_ms === query.cursor_ts_ms && r.request_id < query.cursor_request_id),
+      );
+    } else if (query.page) {
+      slice = filtered.slice(query.page * pageSize);
+    }
+    const rows = slice.slice(0, pageSize);
+    const hasMore = slice.length > pageSize;
+    const last = rows[rows.length - 1];
+
+    const modelsMap = new Map();
+    for (const r of allReqRows) {
+      if (hidden.has(r.provider)) continue;
+      if (provider !== "all" && r.provider !== provider) continue;
+      const mk = `${r.source}|${r.model}`;
+      if (!modelsMap.has(mk)) {
+        modelsMap.set(mk, {
+          provider: r.provider,
+          source: r.source,
+          model: r.model,
+          requests: 0,
+          output_tokens: 0,
+          speed_samples: 0,
+          tps: r.tps,
+          tps_precision: r.timing_precision,
+          ttft_samples: 0,
+          ttft_p50_ms: r.ttft_ms,
+          ttft_p95_ms: r.ttft_ms + 400,
+          ttft_precision: r.timing_precision,
+          latency_p50_ms: r.latency_ms,
+        });
+      }
+      const entry = modelsMap.get(mk);
+      entry.requests += 1;
+      entry.output_tokens += r.output_tokens;
+      entry.speed_samples += 1;
+      entry.ttft_samples += 1;
+    }
+
+    return {
+      scanned_at: nowIso,
+      scan_duration_ms: cached ? 3 : 19,
+      cached,
+      provider,
+      range: query.range || "24h",
+      model_filter: modelFilter,
+      bucket_key: bucketKey,
+      preset,
+      summary: {
+        total_requests: totalRows,
+        speed_samples: totalRows,
+        ttft_samples: totalRows,
+        weighted_tps: 96.4,
+        tps_p50: 118.6,
+        tps_p95: 132.0,
+        tps_precision: "mixed",
+        ttft_p50_ms: 780,
+        ttft_p95_ms: 4200,
+        ttft_precision: "mixed",
+        latency_p50_ms: 6100,
+        total_output_tokens: filtered.reduce((a, r) => a + r.output_tokens, 0),
+        total_tokens: filtered.reduce((a, r) => a + r.total_tokens, 0),
+        cache_hit_rate: 0.84,
+      },
+      buckets: query.rows_only ? [] : buckets,
+      models: query.rows_only ? [] : Array.from(modelsMap.values()),
+      page: query.page || 0,
+      page_size: pageSize,
+      total_rows: totalRows,
+      has_more: hasMore,
+      next_cursor_ts_ms: hasMore && last ? last.ts_ms : null,
+      next_cursor_request_id: hasMore && last ? last.request_id : null,
+      rows,
+    };
+  };
+
+  const listeners = new Map();
+  const emit = (event, payload) => {
+    const fns = listeners.get(event) || [];
+    for (const fn of fns) fn({ event, payload });
+  };
+
+  const getResolvedTheme = () => (settings.theme === "dark" ? "dark" : "light");
+
+  const getAppState = () => ({
+    active_provider: settings.active_provider,
+    providers,
+    snapshot: providers[settings.active_provider]?.snapshot || null,
+    settings: { ...settings, hidden_providers: [...settings.hidden_providers] },
+    resolved_language: settings.language === "en" ? "en" : "zh",
+    resolved_theme: getResolvedTheme(),
+    refreshing: false,
+    last_error: null,
+    cooldown_remaining_secs: null,
+    agy_detected_path: "/usr/local/bin/agy",
+    next_refresh_at: new Date(nowMs + 1_200_000).toISOString(),
+    refresh_gradient_level: 0,
+    launch_at_login: launchAtLogin,
+  });
+
+  window.__VIBEBAR_E2E_LOG__ = [];
+
+  window.__TAURI__ = {
+    core: {
+      invoke: async (cmd, args = {}) => {
+        window.__VIBEBAR_E2E_LOG__.push({ cmd, args });
+        switch (cmd) {
+          case "get_state":
+            return getAppState();
+          case "set_active_provider":
+            if (args.provider && providers[args.provider]) {
+              settings.active_provider = args.provider;
+            }
+            return getAppState();
+          case "update_settings": {
+            const patch = args.patch || args.settings || {};
+            Object.assign(settings, patch);
+            const next = getAppState();
+            emit("state-updated", next);
+            return next;
+          }
+          case "get_launch_at_login":
+            return launchAtLogin;
+          case "set_launch_at_login":
+            launchAtLogin = !!args.enabled;
+            return launchAtLogin;
+          case "get_cached_token_usage":
+          case "get_local_token_usage":
+            return makeTokenReport(args.provider || "all");
+          case "get_cached_heatmap_usage":
+          case "get_heatmap_token_usage":
+            return makeHeatmapReport();
+          case "get_cached_request_metrics":
+            return buildRequestMetricsReport(args.query || {}, true);
+          case "get_request_metrics":
+            return buildRequestMetricsReport(args.query || {}, false);
+          case "get_update_status":
+            return {
+              current_version: "0.1.12",
+              status: "idle",
+              latest_version: null,
+              release_notes: null,
+              checked_at: nowIso,
+              error: null,
+              progress_percent: null,
+              can_install_in_app: true,
+              install_block_reason: null,
+            };
+          case "refresh_quota":
+          case "refresh_all_quotas":
+            return getAppState();
+          case "get_tray_hover_preview":
+            return {
+              seq: 1,
+              language: settings.language === "en" ? "en" : "zh",
+              theme: settings.theme,
+              resolved_theme: getResolvedTheme(),
+              provider: "antigravity",
+              provider_name: "Antigravity",
+              plan: "AI Ultra",
+              group_name: "Gemini 4",
+              primary_remaining_percent: 78,
+              weekly: { remaining_percent: 78, resets_in: "4d 6h" },
+              five_hour: { remaining_percent: 84, resets_in: "2h 15m" },
+              mode_kind: "quota",
+              refreshing: false,
+              error_hint: null,
+              fetched_at: nowIso,
+              today_tokens: 1_157_000,
+              today_tokens_formatted: "1.16M",
+              today_turns: 48,
+              today_cache_hit_percent: 89.1,
+              today_cache_hit_formatted: "89.1%",
+              other_providers: [
+                { provider: "codex", name: "Codex", remaining_percent: 80, status_tag: null },
+                { provider: "claude", name: "Claude Code", remaining_percent: 64, status_tag: null },
+              ],
+            };
+          case "get_pending_alert":
+            return {
+              seq: 1,
+              language: "zh",
+              theme: "dark",
+              resolved_theme: "dark",
+              is_test: true,
+              items: [
+                {
+                  id: "antigravity:gemini:weekly",
+                  provider: "antigravity",
+                  group_name: "Gemini 4",
+                  group_short_name: "Gemini 4",
+                  window: "weekly",
+                  remaining_percent: 8,
+                  threshold_percent: 10,
+                  severity: "warning",
+                  resets_in: "2d 4h",
+                },
+              ],
+            };
+          case "show_main_window":
+          case "hide_window":
+          case "quit_app":
+          case "open_github_repo":
+          case "open_release_page":
+          case "check_for_updates":
+          case "download_and_install_update":
+          case "copy_png_to_clipboard":
+          case "save_share_png":
+          case "test_quota_alert":
+          case "show_tray_hover_window":
+          case "set_tray_hover_card_hovered":
+          case "open_main_from_hover_preview":
+          case "show_alert_toast_window":
+          case "dismiss_alert_toast":
+          case "open_main_from_toast":
+            return null;
+          default:
+            throw new Error(`Unexpected invoke command in E2E mock: ${cmd}`);
+        }
+      },
+    },
+    event: {
+      listen: async (event, handler) => {
+        if (!listeners.has(event)) listeners.set(event, []);
+        listeners.get(event).push(handler);
+        return () => {
+          const arr = listeners.get(event) || [];
+          const idx = arr.indexOf(handler);
+          if (idx >= 0) arr.splice(idx, 1);
+        };
+      },
+    },
+  };
+}
+
+describe("VibeBar UI Headless Chromium E2E", () => {
+  let server;
+  let baseUrl;
+  let browser;
+
+  before(async () => {
+    ({ server, baseUrl } = await startStaticServer(UI_DIR));
+    browser = await chromium.launch({ headless: true });
+  });
+
+  after(async () => {
+    if (browser) await browser.close();
+    if (server) await new Promise((r) => server.close(r));
+  });
+
+  async function openPage(relPath, viewport = { width: 984, height: 584 }) {
+    const context = await browser.newContext({ viewport });
+    const page = await context.newPage();
+    const errors = [];
+
+    page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        errors.push(`console.error: ${msg.text()}`);
+      }
+    });
+    page.on("response", (res) => {
+      if (res.status() >= 400 && res.url().startsWith(baseUrl)) {
+        errors.push(`HTTP ${res.status()} ${res.url()}`);
+      }
+    });
+
+    await page.addInitScript(installMockTauriInitScript);
+    await page.goto(`${baseUrl}/${relPath}`, { waitUntil: "networkidle" });
+    return { context, page, errors };
+  }
+
+  async function assertNoHorizontalOverflow(page, label) {
+    const overflow = await page.evaluate(() => {
+      const root = document.documentElement;
+      return {
+        scrollW: root.scrollWidth,
+        clientW: root.clientWidth,
+      };
+    });
+    assert.ok(
+      overflow.scrollW <= overflow.clientW + 1,
+      `${label}: horizontal overflow detected (${overflow.scrollW} > ${overflow.clientW})`,
+    );
+  }
+
+  it("renders main workspace, nav order, models speed badges, requests drilldown, share, settings & dark mode cleanly", async () => {
+    const { context, page, errors } = await openPage("index.html");
+    try {
+      // 1. Overview boot & top nav order: overview -> models -> requests -> share
+      await page.waitForSelector("#view-overview:not(.hidden)");
+      const navOrder = await page.$$eval("#pill-nav .nav-pill", (els) =>
+        els.map((el) => el.dataset.view),
+      );
+      assert.deepEqual(navOrder, ["overview", "models", "requests", "share"]);
+      await assertNoHorizontalOverflow(page, "overview (light)");
+
+      // Switch sidebar provider to Claude Code and verify overview stays healthy
+      await page.click("#prov-claude");
+      await page.waitForSelector('#prov-claude[aria-selected="true"]');
+
+      // 2. Models view + speed micro-badges
+      await page.click("#nav-models");
+      await page.waitForSelector("#view-models:not(.hidden)");
+      await page.waitForSelector(".model-speed-badge");
+      const badgeCount = await page.locator(".model-speed-badge").count();
+      assert.ok(badgeCount > 0, "Expected model speed badges in Models view");
+      await assertNoHorizontalOverflow(page, "models (light)");
+
+      // 3. Requests view: SWR + KPIs + trend chart + bucket drilldown + presets + keyset load more
+      await page.click("#nav-requests");
+      await page.waitForSelector("#view-requests:not(.hidden)");
+      await page.waitForSelector(".req-kpi-card");
+      await page.waitForSelector(".req-table tbody tr");
+      await assertNoHorizontalOverflow(page, "requests (light)");
+
+      const initialRowCount = await page.locator(".req-table tbody tr").count();
+      assert.equal(initialRowCount, 50, "Expected initial page of 50 request rows");
+
+      // Load more via keyset cursor
+      await page.click(".req-page-btn");
+      await page.waitForFunction(
+        () => document.querySelectorAll(".req-table tbody tr").length === 75,
+      );
+
+      // Click a trend chart column to drill down by bucket_key, then clear via bucket chip
+      await page.locator(".req-chart-hit").first().click();
+      await page.waitForSelector(".req-bucket-chip");
+      const bucketRows = await page.locator(".req-table tbody tr").count();
+      assert.ok(bucketRows > 0 && bucketRows < 75, `Expected bucket filter to narrow rows (got ${bucketRows})`);
+      await page.click(".req-bucket-chip");
+      await page.waitForFunction(() => !document.querySelector(".req-bucket-chip"));
+
+      // Click anomaly preset (slow_ttft) and verify rows narrow, then reset to all
+      await page.click('.req-chip-btn[data-req-preset="slow_ttft"]');
+      await page.waitForFunction(
+        () => document.querySelectorAll(".req-table tbody tr").length === 15,
+      );
+      await page.click('.req-chip-btn[data-req-preset="all"]');
+      await page.waitForFunction(
+        () => document.querySelectorAll(".req-table tbody tr").length === 50,
+      );
+
+      // Switch to Models speed breakdown table & back to Logs
+      await page.click('.req-mini-seg-btn[data-req-subtab="models"]');
+      await page.waitForSelector(".req-table tbody tr");
+      await page.click('.req-mini-seg-btn[data-req-subtab="logs"]');
+
+      // Switch CLI scope pill (claude) & range (7d)
+      await page.click('.share-seg-btn[data-req-scope="claude"]');
+      await page.click('#req-range-7d');
+      await page.waitForSelector(".req-table tbody tr");
+      await page.click('#req-scope-all');
+      await page.click('#req-range-24h');
+
+      // 4. Share Studio renders canvas
+      await page.click("#nav-share");
+      await page.waitForSelector("#view-share:not(.hidden)");
+      await page.waitForFunction(() => {
+        const c = document.getElementById("share-canvas");
+        return c && c.width > 0 && c.height > 0;
+      });
+      await assertNoHorizontalOverflow(page, "share (light)");
+
+      // 5. Settings 3-tab navigation + Dark theme + provider visibility toggle
+      await page.click("#nav-settings");
+      await page.waitForSelector("#view-settings:not(.hidden)");
+      await page.click("#tab-settings-menubar");
+      await page.waitForSelector("#settings-panel-menubar:not(.hidden)");
+      await page.click("#tab-settings-clis");
+      await page.waitForSelector("#settings-panel-clis:not(.hidden)");
+      await page.click("#tab-settings-general");
+      await page.waitForSelector("#settings-panel-general:not(.hidden)");
+
+      // Switch to Dark Theme and verify Requests SVG bars adapt via CSS variables (not hardcoded black)
+      await page.click("#btn-theme-dark");
+      await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+      await page.click("#nav-requests");
+      await page.waitForSelector("#view-requests:not(.hidden)");
+      const barFills = await page.$$eval(".req-chart-bar", (els) =>
+        els.map((el) => el.getAttribute("fill") || ""),
+      );
+      assert.ok(barFills.length > 0, "Expected trend chart bars in dark mode");
+      assert.ok(
+        barFills.every((f) => f !== "#141518" && f !== "#e5e7eb"),
+        `Found hardcoded light-mode SVG bar fills in dark mode: ${barFills.join(", ")}`,
+      );
+      await assertNoHorizontalOverflow(page, "requests (dark)");
+
+      // Toggle hiding a provider (codebuddy) from Settings -> CLIs & Updates and verify sidebar syncs
+      await page.click("#nav-settings");
+      await page.click("#tab-settings-clis");
+      await page.click('#provider-vis-chips [data-vis-provider="codebuddy"]');
+      await page.waitForSelector("#prov-codebuddy.hidden", { state: "hidden" });
+
+      // Switch language to English and confirm UI stays error-free
+      await page.click("#tab-settings-general");
+      await page.click('#language-segmented [data-lang="en"]');
+      await page.waitForFunction(() => document.getElementById("nav-requests-label")?.textContent === "Requests");
+
+      assert.deepEqual(errors, [], `Runtime errors detected:\n${errors.join("\n")}`);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("renders tray hover preview card cleanly without errors", async () => {
+    const { context, page, errors } = await openPage("hover.html", { width: 320, height: 340 });
+    try {
+      await page.waitForFunction(
+        () => document.getElementById("hp-today-tok-val")?.textContent?.includes("1.16M"),
+      );
+      assert.equal(await page.textContent("#hp-cache-hit-val"), "89.1%");
+      assert.deepEqual(errors, [], `Hover preview errors:\n${errors.join("\n")}`);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("renders desktop alert toast cleanly without errors", async () => {
+    const { context, page, errors } = await openPage("toast.html", { width: 380, height: 112 });
+    try {
+      await page.waitForFunction(
+        () => (document.getElementById("dt-pct")?.textContent || "").includes("8.0%"),
+      );
+      assert.deepEqual(errors, [], `Alert toast errors:\n${errors.join("\n")}`);
+    } finally {
+      await context.close();
+    }
+  });
+});

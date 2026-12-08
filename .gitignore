@@ -4,6 +4,10 @@
 /dist/
 **/*.rs.bk
 
+# Lightweight E2E harness
+/tests/e2e/node_modules/
+/tests/e2e/test-results/
+
 # OS / Editor
 .DS_Store
 Thumbs.db
