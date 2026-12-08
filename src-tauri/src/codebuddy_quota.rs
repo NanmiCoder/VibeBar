@@ -588,17 +588,15 @@ fn value_as_u64(v: &Value) -> Option<u64> {
     None
 }
 
-fn parse_timestamp_local_date(v: &Value) -> Option<NaiveDate> {
+pub(crate) fn parse_timestamp_ms(v: &Value) -> Option<i64> {
     if let Some(ms) = v.as_i64() {
-        let secs_ms = if ms > 10_000_000_000 {
-            ms
+        return if ms > 10_000_000_000 {
+            Some(ms)
         } else if ms > 1_000_000_000 {
-            ms.saturating_mul(1000)
+            Some(ms.saturating_mul(1000))
         } else {
-            return None;
+            None
         };
-        let dt = Utc.timestamp_millis_opt(secs_ms).single()?;
-        return Some(dt.with_timezone(&Local).date_naive());
     }
     if let Some(f) = v.as_f64() {
         if f.is_finite() && f > 1_000_000_000.0 {
@@ -607,17 +605,16 @@ fn parse_timestamp_local_date(v: &Value) -> Option<NaiveDate> {
             } else {
                 (f * 1000.0).round() as i64
             };
-            let dt = Utc.timestamp_millis_opt(ms).single()?;
-            return Some(dt.with_timezone(&Local).date_naive());
+            return Some(ms);
         }
     }
     if let Some(s) = v.as_str() {
         let trimmed = s.trim();
         if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-            return Some(dt.with_timezone(&Local).date_naive());
+            return Some(dt.timestamp_millis());
         }
         if let Ok(n) = trimmed.parse::<i64>() {
-            return parse_timestamp_local_date(&Value::from(n));
+            return parse_timestamp_ms(&Value::from(n));
         }
     }
     None
@@ -791,10 +788,9 @@ pub(crate) fn codebuddy_record_wins(
         || (new_combined_out == old_combined_out && candidate.total_tokens > existing.total_tokens)
 }
 
-fn parse_codebuddy_line(
+fn parse_codebuddy_line_core(
     line: &str,
-    cutoff_date: NaiveDate,
-) -> Option<(Option<String>, CodebuddyUsageRecord)> {
+) -> Option<(Option<String>, i64, CodebuddyUsageRecord)> {
     if line.len() > MAX_JSONL_LINE_BYTES {
         return None;
     }
@@ -842,10 +838,8 @@ fn parse_codebuddy_line(
         .get("timestamp")
         .or_else(|| obj.get("createdAt"))
         .or_else(|| provider_data.and_then(|pd| pd.get("timestamp")))?;
-    let local_date = parse_timestamp_local_date(ts_val)?;
-    if local_date < cutoff_date {
-        return None;
-    }
+    let ts_ms = parse_timestamp_ms(ts_val)?;
+    let local_date = Utc.timestamp_millis_opt(ts_ms).single()?.with_timezone(&Local).date_naive();
 
     // Resolve usage objects: prefer `providerData.rawUsage`, fall back to `providerData.usage`,
     // then `message.usage` (Claude/stream-json compatibility).
@@ -965,6 +959,7 @@ fn parse_codebuddy_line(
 
     Some((
         msg_id,
+        ts_ms,
         CodebuddyUsageRecord {
             local_date,
             model,
@@ -976,6 +971,28 @@ fn parse_codebuddy_line(
             turns: 1,
         },
     ))
+}
+
+fn parse_codebuddy_line(
+    line: &str,
+    cutoff_date: NaiveDate,
+) -> Option<(Option<String>, CodebuddyUsageRecord)> {
+    let (msg_id, _ts_ms, rec) = parse_codebuddy_line_core(line)?;
+    if rec.local_date < cutoff_date {
+        return None;
+    }
+    Some((msg_id, rec))
+}
+
+pub(crate) fn parse_codebuddy_line_with_ts(
+    line: &str,
+    cutoff_ms: i64,
+) -> Option<(Option<String>, i64, CodebuddyUsageRecord)> {
+    let (msg_id, ts_ms, rec) = parse_codebuddy_line_core(line)?;
+    if ts_ms < cutoff_ms {
+        return None;
+    }
+    Some((msg_id, ts_ms, rec))
 }
 
 /// Parse a single CodeBuddy JSONL file into compact per-file records for incremental indexing.

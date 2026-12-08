@@ -9,6 +9,7 @@ mod macos_window;
 mod minimax_quota;
 mod pty_quota;
 mod refresh_policy;
+mod request_metrics;
 mod storage;
 mod token_index;
 mod token_usage;
@@ -38,6 +39,7 @@ use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
+use request_metrics::{RequestMetricsManager, RequestMetricsQuery, RequestMetricsReport};
 use token_index::TokenIndexManager;
 use token_usage::{HeatmapUsageReport, LocalTokenUsageReport};
 use updater::{UpdateManager, UpdateStatusSnapshot, GITHUB_RELEASES_LATEST_URL};
@@ -2785,6 +2787,30 @@ async fn scan_token_usage(
 }
 
 #[tauri::command]
+async fn get_cached_request_metrics(
+    metrics: State<'_, RequestMetricsManager>,
+    query: Option<RequestMetricsQuery>,
+) -> Result<Option<RequestMetricsReport>, String> {
+    let mgr = metrics.inner().clone();
+    let req = query.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || mgr.query_cached(&req))
+        .await
+        .map_err(|e| format!("Cached request metrics read failed: {e}"))?
+}
+
+#[tauri::command]
+async fn get_request_metrics(
+    metrics: State<'_, RequestMetricsManager>,
+    query: Option<RequestMetricsQuery>,
+) -> Result<RequestMetricsReport, String> {
+    let mgr = metrics.inner().clone();
+    let req = query.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || mgr.query(&req))
+        .await
+        .map_err(|e| format!("Request metrics scan task failed: {e}"))?
+}
+
+#[tauri::command]
 fn get_cached_heatmap_usage() -> Option<CachedHeatmapUsage> {
     storage::load_cached_heatmap_usage()
 }
@@ -3382,6 +3408,8 @@ pub fn run() {
 
     let token_index = TokenIndexManager::new_default();
     let token_index_setup = token_index.clone();
+    let request_metrics = RequestMetricsManager::new_default();
+    let request_metrics_setup = request_metrics.clone();
     let update_manager = UpdateManager::default();
     let update_manager_setup = update_manager.clone();
 
@@ -3389,6 +3417,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(shared.clone())
         .manage(token_index)
+        .manage(request_metrics)
         .manage(update_manager)
         .setup(move |app| {
             // Hide Dock icon on macOS so it behaves like a pure menu bar utility
@@ -3578,6 +3607,14 @@ pub fn run() {
             start_low_freq_scheduler(app.handle().clone(), shared.clone());
             start_tray_token_watcher(app.handle().clone(), shared.clone(), token_index_setup.clone());
 
+            // Gentle background warmup for request-metrics SQLite index after initial launch settles
+            // so opening the Requests tab for the first time responds immediately from warm cache.
+            let warm_metrics = request_metrics_setup.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(3));
+                warm_metrics.warm_sync();
+            });
+
             // Gentle background update check: wait 20s after launch, retry once in 5m on
             // initial network error, then every 12 hours (or immediately when user enables
             // auto-check or changes update proxy settings).
@@ -3630,6 +3667,8 @@ pub fn run() {
             scan_token_usage,
             get_cached_heatmap_usage,
             get_heatmap_token_usage,
+            get_cached_request_metrics,
+            get_request_metrics,
             copy_png_to_clipboard,
             save_share_png,
             update_settings,

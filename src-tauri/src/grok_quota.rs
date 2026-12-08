@@ -997,6 +997,39 @@ fn parse_unix_local_date(ts_raw: i64) -> Option<NaiveDate> {
     Some(dt_utc.with_timezone(&Local).date_naive())
 }
 
+pub(crate) fn parse_event_timestamp_ms(root: &Value) -> Option<i64> {
+    if let Some(ms) = root
+        .pointer("/params/_meta/agentTimestampMs")
+        .and_then(Value::as_i64)
+    {
+        return Some(if ms > 100_000_000_000 {
+            ms
+        } else {
+            ms.saturating_mul(1000)
+        });
+    }
+    if let Some(us) = root
+        .get("timestamp_us")
+        .and_then(Value::as_i64)
+        .filter(|&v| v > 1_000_000_000_000)
+    {
+        return Some(us / 1000);
+    }
+    if let Some(n) = root.get("timestamp").and_then(Value::as_i64) {
+        return Some(if n > 100_000_000_000 {
+            n
+        } else {
+            n.saturating_mul(1000)
+        });
+    }
+    if let Some(s) = root.get("timestamp").and_then(Value::as_str) {
+        if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+            return Some(dt.timestamp_millis());
+        }
+    }
+    None
+}
+
 fn parse_event_local_date(root: &Value) -> Option<NaiveDate> {
     if let Some(ms) = root
         .pointer("/params/_meta/agentTimestampMs")
@@ -1023,14 +1056,15 @@ fn val_u64(obj: &Value, key: &str) -> u64 {
 }
 
 #[derive(Debug, Default)]
-struct GrokSessionMeta {
-    default_model: Option<String>,
-    created_at: String,
-    is_subagent_child: bool,
-    inherited_prefix_len: usize,
+pub(crate) struct GrokSessionMeta {
+    pub(crate) default_model: Option<String>,
+    #[allow(dead_code)]
+    pub(crate) created_at: String,
+    pub(crate) is_subagent_child: bool,
+    pub(crate) inherited_prefix_len: usize,
 }
 
-fn read_session_meta(session_dir: &Path) -> GrokSessionMeta {
+pub(crate) fn read_session_meta(session_dir: &Path) -> GrokSessionMeta {
     let summary_path = session_dir.join("summary.json");
     let Ok(raw) = fs::read_to_string(summary_path) else {
         return GrokSessionMeta::default();
@@ -1070,7 +1104,7 @@ fn read_session_meta(session_dir: &Path) -> GrokSessionMeta {
     }
 }
 
-fn normalize_grok_usage_block(
+pub(crate) fn normalize_grok_usage_block(
     local_date: NaiveDate,
     model: String,
     block: &Value,

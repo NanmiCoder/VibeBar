@@ -144,6 +144,7 @@
       navOverview: "Overview",
       navModels: "Models",
       navShare: "Share",
+      navRequests: "Requests",
       navSettings: "Settings",
       sidebarProviders: "CLI Providers",
       sidebarHiddenBadge: (n) => `+${n} hidden`,
@@ -424,6 +425,77 @@
       shareSavedStatus: (name) => `Saved ${name} to Downloads`,
       shareCopyFailed: (e) => `Failed to copy image: ${e}`,
       shareSaveFailed: (e) => `Failed to save PNG: ${e}`,
+      reqScopeAll: "All",
+      reqRangeToday: "Today",
+      reqRange24h: "24H",
+      reqRange7d: "7D",
+      reqRange30d: "30D",
+      reqAllModels: "All Models",
+      reqKpiSpeed: "Response Speed",
+      reqKpiTtft: "TTFT (P50)",
+      reqKpiRequests: "Requests",
+      reqKpiLatencyP50: "P50 Latency",
+      reqKpiOutput: "Output",
+      reqKpiHitRate: "Cache Hit",
+      reqPrecExact: "Native",
+      reqPrecEstimated: "Log Est.",
+      reqPrecMixed: "Mixed",
+      reqPrecNone: "No Timing",
+      reqSpeedSamples: (n) => `${n} timed`,
+      reqTtftP95: (s) => `P95 ${s}`,
+      reqTrendTitle: "Period Speed & TTFT",
+      reqTrendTps: "tok/s",
+      reqTrendTtft: "TTFT",
+      reqTrendEmpty: "No timed requests in this window",
+      reqTableLogs: "Request Log",
+      reqTableModels: "By Model",
+      reqLegendHint: "Native = CLI ms timing · ≈ = log timestamp estimate",
+      reqColTime: "Time",
+      reqColModel: "CLI / Model",
+      reqColOutput: "Output",
+      reqColSpeed: "Speed",
+      reqColTtft: "TTFT",
+      reqColLatency: "Duration",
+      reqColHitRate: "Cache",
+      reqColReqs: "Reqs",
+      reqColTtftP50: "TTFT P50",
+      reqColTtftP95: "TTFT P95",
+      reqColLatP50: "Dur P50",
+      reqEmpty: "No local request logs found for this filter.",
+      reqScanning: "Scanning local CLI request timings…",
+      reqStatusHint: (n, ms) =>
+        `Pure offline zero-gateway telemetry · ${n} requests · ${ms}ms`,
+      reqPagerSummary: (page, totalPages, total) =>
+        `Page ${page} / ${totalPages} · ${total} requests`,
+      reqLoadedSummary: (shown, total) =>
+        shown >= total
+          ? `Showing all ${total.toLocaleString()} requests`
+          : `Showing ${shown.toLocaleString()} / ${total.toLocaleString()}`,
+      reqLoadMore: (n) => `Load ${n} more`,
+      reqLoadingMore: "Loading…",
+      reqScrollHint: "Scroll for more",
+      reqPresetAll: "All",
+      reqPresetSlowTtft: "Slow TTFT",
+      reqPresetSlowTtftTip: "TTFT ≥ 3s",
+      reqPresetSlowSpeed: "Slow",
+      reqPresetSlowSpeedTip: "Speed < 35 tok/s",
+      reqPresetLargeOut: "Large Out",
+      reqPresetLargeOutTip: "Output ≥ 4K tokens",
+      reqPresetLowCache: "Low Cache",
+      reqPresetLowCacheTip: "Cache hit < 50%",
+      reqBucketChip: (lbl) => `Slice ${lbl}`,
+      reqBucketTipHint: "Click to filter",
+      reqClearFilters: "Clear filters",
+      reqPrevPage: "Prev",
+      reqNextPage: "Next",
+      reqLoadFailed: (e) => `Failed to load request telemetry: ${e}`,
+      reqSpeedTipExact: (tps, n) => `Native CLI decode speed: ${tps} tok/s (${n} reqs)`,
+      reqSpeedTipEst: (tps, n) => `Log-estimated throughput (incl. TTFT): ≈${tps} tok/s (${n} reqs)`,
+      reqRowTipExact: (lat, ttft, dec) =>
+        `Native CLI timing · Duration ${lat} · TTFT ${ttft} · Decode ${dec}`,
+      reqRowTipEst: (lat, ttft, calls) =>
+        `Log-estimated timing · Duration ≈${lat}${ttft ? ` · TTFT ≈${ttft}` : ""}${calls > 1 ? ` · ${calls} calls/turn` : ""}`,
+      reqRowTipNone: "Token count recorded · No native timing fields in local log",
       saveFailed: (e) => `Failed to save settings: ${e}`,
       refreshFailed: (e) => `Refresh failed: ${e}`,
     },
@@ -432,6 +504,7 @@
       navOverview: "概览",
       navModels: "模型详情",
       navShare: "分享",
+      navRequests: "请求",
       navSettings: "设置",
       sidebarProviders: "CLI 厂商",
       sidebarHiddenBadge: (n) => `+${n} 已隐藏`,
@@ -711,6 +784,76 @@
       shareSavedStatus: (name) => `已保存到下载文件夹：${name}`,
       shareCopyFailed: (e) => `复制图片失败: ${e}`,
       shareSaveFailed: (e) => `保存图片失败: ${e}`,
+      reqScopeAll: "全部",
+      reqRangeToday: "今日",
+      reqRange24h: "24H",
+      reqRange7d: "7天",
+      reqRange30d: "30天",
+      reqAllModels: "全部模型",
+      reqKpiSpeed: "响应速度",
+      reqKpiTtft: "首字 TTFT",
+      reqKpiRequests: "请求数",
+      reqKpiLatencyP50: "耗时中位",
+      reqKpiOutput: "输出总计",
+      reqKpiHitRate: "缓存命中",
+      reqPrecExact: "原生精确",
+      reqPrecEstimated: "日志估算",
+      reqPrecMixed: "混合口径",
+      reqPrecNone: "暂无计时",
+      reqSpeedSamples: (n) => `${n} 次有效测速`,
+      reqTtftP95: (s) => `P95 ${s}`,
+      reqTrendTitle: "周期响应波动",
+      reqTrendTps: "tok/s",
+      reqTrendTtft: "首字 TTFT",
+      reqTrendEmpty: "当前周期内暂无有效计时样本",
+      reqTableLogs: "请求明细",
+      reqTableModels: "模型测速",
+      reqLegendHint: "无 ≈ 为 CLI 原生毫秒计时 · ≈ 为日志时间戳估算",
+      reqColTime: "时间",
+      reqColModel: "CLI / 模型",
+      reqColOutput: "输出",
+      reqColSpeed: "速度",
+      reqColTtft: "首字",
+      reqColLatency: "耗时",
+      reqColHitRate: "命中率",
+      reqColReqs: "请求数",
+      reqColTtftP50: "首字 P50",
+      reqColTtftP95: "首字 P95",
+      reqColLatP50: "耗时 P50",
+      reqEmpty: "当前筛选条件下暂无本地请求记录",
+      reqScanning: "正在离线增量扫描本地请求速度与首字耗时…",
+      reqStatusHint: (n, ms) => `零网关纯离线监测 · 共 ${n} 条请求 · ${ms}ms`,
+      reqPagerSummary: (page, totalPages, total) =>
+        `第 ${page} / ${totalPages} 页 · 共 ${total} 条`,
+      reqLoadedSummary: (shown, total) =>
+        shown >= total
+          ? `已显示全部 ${total.toLocaleString()} 条`
+          : `已显示 ${shown.toLocaleString()} / ${total.toLocaleString()} 条`,
+      reqLoadMore: (n) => `再加载 ${n} 条`,
+      reqLoadingMore: "加载中…",
+      reqScrollHint: "向下滚动自动加载",
+      reqPresetAll: "全部",
+      reqPresetSlowTtft: "慢首字",
+      reqPresetSlowTtftTip: "首字 TTFT ≥ 3s",
+      reqPresetSlowSpeed: "低速",
+      reqPresetSlowSpeedTip: "响应速度 < 35 tok/s",
+      reqPresetLargeOut: "大输出",
+      reqPresetLargeOutTip: "单次输出 ≥ 4K",
+      reqPresetLowCache: "低缓存",
+      reqPresetLowCacheTip: "缓存命中率 < 50%",
+      reqBucketChip: (lbl) => `时段 ${lbl}`,
+      reqBucketTipHint: "点击筛该时段",
+      reqClearFilters: "清除筛选",
+      reqPrevPage: "上一页",
+      reqNextPage: "下一页",
+      reqLoadFailed: (e) => `加载请求速度数据失败: ${e}`,
+      reqSpeedTipExact: (tps, n) => `CLI 原生精确解码速度：${tps} tok/s（${n} 次）`,
+      reqSpeedTipEst: (tps, n) => `日志估算吞吐（含首字等待）：≈${tps} tok/s（${n} 次）`,
+      reqRowTipExact: (lat, ttft, dec) =>
+        `CLI 原生毫秒计时 · 总耗时 ${lat} · 首字 ${ttft} · 解码 ${dec}`,
+      reqRowTipEst: (lat, ttft, calls) =>
+        `日志时间戳估算 · 耗时 ≈${lat}${ttft ? ` · 首字 ≈${ttft}` : ""}${calls > 1 ? ` · 单轮 ${calls} 次调用` : ""}`,
+      reqRowTipNone: "已记录 Token 消耗 · 该 CLI 本地日志暂未提供耗时字段",
       saveFailed: (e) => `保存设置失败: ${e}`,
       refreshFailed: (e) => `刷新失败: ${e}`,
     },
@@ -803,6 +946,39 @@
     shareStatusTimer: null,
     shareScopeThumbInitialized: false,
     shareRangeThumbInitialized: false,
+    reqScope: "all", // "all" | provider id
+    reqRange: "24h", // "today" | "24h" | "7d" | "30d"
+    reqModel: "all",
+    reqSource: null, // optional exact source when drilling down from By Model
+    reqBucketKey: null, // optional trend bar drill-down key
+    reqBucketLabel: "",
+    reqPreset: "all", // "all" | "slow_ttft" | "slow_speed" | "large_output" | "low_cache"
+    reqSubTab: "logs", // "logs" | "models"
+    reqTrendMetric: "tps", // "tps" | "ttft"
+    reqSortBy: "time",
+    reqSortDir: "desc",
+    reqPage: 0,
+    reqPageSize: 50,
+    reqRows: [],
+    reqTotalRows: 0,
+    reqHasMore: false,
+    reqNextCursorTs: null,
+    reqNextCursorId: null,
+    reqReport: null,
+    reqLoading: false,
+    reqRowsLoading: false,
+    reqLoadingMore: false,
+    reqError: null,
+    reqSeq: 0,
+    reqRowsSeq: 0,
+    reqLastLiveAt: 0,
+    reqLoadedHiddenKey: "",
+    reqScopeThumbInitialized: false,
+    reqRangeThumbInitialized: false,
+    modelSpeedMap: new Map(), // key: `${range}|${source}|${model}` -> ModelSpeedSummary
+    modelSpeedRangeLoaded: "",
+    modelSpeedHiddenKey: "",
+    modelSpeedLoadedAt: 0,
     updateStatus: null,
     dirtyUpdateProxy: false,
     lastVisibleProvidersKey: "",
@@ -1345,7 +1521,20 @@
     $("nav-models-label").textContent = dict.navModels;
     const navShareLbl = $("nav-share-label");
     if (navShareLbl) navShareLbl.textContent = dict.navShare;
+    const navReqLbl = $("nav-requests-label");
+    if (navReqLbl) navReqLbl.textContent = dict.navRequests;
     $("nav-settings-label").textContent = dict.navSettings;
+
+    const reqScopeAllLbl = $("req-scope-all-label");
+    if (reqScopeAllLbl) reqScopeAllLbl.textContent = dict.reqScopeAll;
+    const rrToday = $("req-range-today");
+    if (rrToday) rrToday.textContent = dict.reqRangeToday;
+    const rr24h = $("req-range-24h");
+    if (rr24h) rr24h.textContent = dict.reqRange24h;
+    const rr7d = $("req-range-7d");
+    if (rr7d) rr7d.textContent = dict.reqRange7d;
+    const rr30d = $("req-range-30d");
+    if (rr30d) rr30d.textContent = dict.reqRange30d;
 
     const shareScopeAllLbl = $("share-scope-all-label");
     if (shareScopeAllLbl) shareScopeAllLbl.textContent = dict.shareScopeAll;
@@ -3350,6 +3539,7 @@
         renderHeroRibbon(state.view);
         renderAnalyticsCard();
         renderModelsView(state.view);
+        loadModelSpeedBadges(false);
       });
     });
 
@@ -3363,6 +3553,7 @@
         renderHeroRibbon(state.view);
         renderAnalyticsCard();
         renderModelsView(state.view);
+        loadModelSpeedBadges(false);
       });
     });
 
@@ -3821,6 +4012,10 @@
       !!state.tokenScanning,
       !!state.tokenReport,
       state.tokenReport?.scanned_at || "",
+      state.modelSpeedRangeLoaded,
+      state.modelSpeedHiddenKey,
+      state.modelSpeedLoadedAt,
+      state.modelSpeedMap.size,
       models,
     ]);
 
@@ -3872,12 +4067,14 @@
               hitPct != null
                 ? ` · ${dict.leaderboardHitRate(formatCacheHitPct(hitPct))}`
                 : "";
+            const speedBadgeHtml = buildModelSpeedBadgeHtml(m.source, m.model);
             return `
               <div class="model-leader-row ${staggerCls} ${isTop ? "top-one" : ""}" style="--stagger:${idx}" ${isTop ? 'data-spotlight="dark"' : ""}>
                 <div class="hatched-bar-top">
                   <div class="model-name-wrap">
                     <span class="model-name-mono">${escapeHtml(m.model)}</span>
                     ${srcTag}
+                    ${speedBadgeHtml}
                   </div>
                   <span class="hatched-bar-val">${escapeHtml(formatTokens(mt.total_tokens))}</span>
                 </div>
@@ -4288,6 +4485,27 @@
       return;
     }
 
+    if (state.activeView === "requests") {
+      if (state.reqLoading && !state.reqReport) {
+        $("status-text").textContent = dict.reqScanning;
+      } else if (state.reqReport) {
+        $("status-text").textContent = dict.reqStatusHint(
+          state.reqReport.summary?.total_requests || 0,
+          state.reqReport.scan_duration_ms || 0
+        );
+      } else {
+        $("status-text").textContent = dict.reqScanning;
+      }
+      const updatedIso = state.reqReport?.scanned_at || state.tokenReport?.scanned_at;
+      const updatedEl = $("updated-time");
+      updatedEl.textContent = updatedIso
+        ? dict.updatedPrefix(formatRelativeTime(updatedIso))
+        : dict.notChecked;
+      updatedEl.classList.remove("is-stale");
+      updatedEl.title = "";
+      return;
+    }
+
     if (refreshingCount > 1) {
       $("status-text").textContent = dict.statusRefreshingAll;
     } else if (pState?.refreshing) {
@@ -4346,6 +4564,9 @@
     if (!state.heatmapError || state.dismissedErrors.get("heatmap") !== state.heatmapError) {
       state.dismissedErrors.delete("heatmap");
     }
+    if (!state.reqError || state.dismissedErrors.get("requests") !== state.reqError) {
+      state.dismissedErrors.delete("requests");
+    }
     if (!state.tokenError || state.dismissedErrors.get("token") !== state.tokenError) {
       state.dismissedErrors.delete("token");
     }
@@ -4378,6 +4599,15 @@
           key: "heatmap",
           source: "heatmap",
           message: String(state.heatmapError),
+          canRetry: true,
+        });
+      }
+    } else if (curView === "requests") {
+      if (state.reqError) {
+        candidates.push({
+          key: "requests",
+          source: "requests",
+          message: String(state.reqError),
           canRetry: true,
         });
       }
@@ -4442,7 +4672,11 @@
     }
     $("btn-refresh").classList.toggle(
       "spinning",
-      !!(pState?.refreshing || state.showTokenLoading)
+      !!(
+        pState?.refreshing ||
+        state.showTokenLoading ||
+        (state.activeView === "requests" && state.reqLoading)
+      )
     );
   }
 
@@ -4578,10 +4812,34 @@
     if (prevLang !== state.lang && state.activeView === "overview") {
       syncOverviewThumbs(true);
     }
+    const nextHiddenProvs = getHiddenProviders(view);
+    const nextHiddenKey = [...nextHiddenProvs].sort().join(",");
     if (state.activeView === "share") {
       renderShareView(prevLang !== state.lang);
     }
+    if (state.activeView === "requests") {
+      let reqNeedsReload = false;
+      if (state.reqScope !== "all" && nextHiddenProvs.includes(state.reqScope)) {
+        state.reqScope = "all";
+        state.reqModel = "all";
+        state.reqSource = null;
+        state.reqBucketKey = null;
+        state.reqBucketLabel = "";
+        state.reqPage = 0;
+        reqNeedsReload = true;
+      }
+      if (state.reqReport && nextHiddenKey !== state.reqLoadedHiddenKey) {
+        reqNeedsReload = true;
+      }
+      renderRequestsView(prevLang !== state.lang);
+      if (reqNeedsReload) {
+        loadRequestMetrics(false);
+      }
+    }
     renderModelsView(view);
+    if (state.activeView === "models" && nextHiddenKey !== state.modelSpeedHiddenKey) {
+      loadModelSpeedBadges(false);
+    }
     renderSettings(view);
     renderStatusbar(view);
 
@@ -5163,13 +5421,1034 @@
     }
   }
 
+  /* ==================== REQUESTS & SPEED TELEMETRY ==================== */
+
+  function providerIconPath(src) {
+    const s = String(src || "").toLowerCase();
+    if (s === "gemini") return "./icons/gemini-color.svg";
+    if (s === "codex") return "./icons/codex-color.svg";
+    if (s === "claude") return "./icons/claude-color.svg";
+    if (s === "grok") return "./icons/grok-color.svg";
+    if (s === "kimi") return "./icons/kimi-color.svg";
+    if (s === "minimax") return "./icons/minimax-color.svg";
+    if (s === "codebuddy") return "./icons/codebuddy-color.svg";
+    return "./icons/antigravity-color.svg";
+  }
+
+  function formatTpsNum(val) {
+    if (val == null || !Number.isFinite(val) || val <= 0) return null;
+    return val >= 10 ? Math.round(val).toString() : val.toFixed(1);
+  }
+
+  function formatSecFromMs(ms) {
+    if (ms == null || !Number.isFinite(ms) || ms < 0) return null;
+    const sec = ms / 1000;
+    if (sec < 10) return `${sec.toFixed(2).replace(/0$/, "")}s`;
+    if (sec < 100) return `${sec.toFixed(1)}s`;
+    return `${Math.round(sec)}s`;
+  }
+
+  function formatReqTimestamp(tsMs) {
+    const d = new Date(tsMs);
+    if (Number.isNaN(d.getTime())) return "--";
+    const pad = (n) => String(n).padStart(2, "0");
+    const now = new Date();
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    if (sameDay) return `${clock}:${pad(d.getSeconds())}`;
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${clock}`;
+  }
+
+  function formatReqFullTimestamp(tsMs) {
+    const d = new Date(tsMs);
+    if (Number.isNaN(d.getTime())) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function mapTokenRangeToMetricsRange(tokenRange) {
+    if (tokenRange === "today") return "today";
+    if (tokenRange === "last_30d") return "30d";
+    return "7d";
+  }
+
+  function buildModelSpeedBadgeHtml(source, model) {
+    const mRange = mapTokenRangeToMetricsRange(state.tokenRange);
+    const key = `${mRange}|${String(source || "").toLowerCase()}|${model}`;
+    const info = state.modelSpeedMap.get(key);
+    if (!info || (info.tps == null && info.ttft_p50_ms == null)) return "";
+    const parts = [];
+    const tpsStr = formatTpsNum(info.tps);
+    if (tpsStr) {
+      const approx = info.tps_precision === "estimated" ? "≈" : "";
+      parts.push(`${approx}${tpsStr} tok/s`);
+    }
+    const ttftStr = formatSecFromMs(info.ttft_p50_ms);
+    if (ttftStr) {
+      const approx = info.ttft_precision === "estimated" ? "≈" : "";
+      parts.push(`TTFT ${approx}${ttftStr}`);
+    }
+    if (!parts.length) return "";
+    return `<span class="model-speed-badge" title="${escapeHtml(parts.join(" · "))}">${escapeHtml(parts.join(" · "))}</span>`;
+  }
+
+  async function loadModelSpeedBadges(force = false) {
+    const mRange = mapTokenRangeToMetricsRange(state.tokenRange);
+    const hidden = getHiddenProviders(state.view);
+    const hiddenKey = [...hidden].sort().join(",");
+    const isFresh =
+      state.modelSpeedRangeLoaded === mRange &&
+      state.modelSpeedHiddenKey === hiddenKey &&
+      Date.now() - state.modelSpeedLoadedAt < 45_000 &&
+      state.modelSpeedMap.size > 0;
+    if (!force && isFresh) {
+      return;
+    }
+    try {
+      const report = await invoke("get_request_metrics", {
+        query: {
+          provider: "all",
+          hidden_providers: hidden,
+          range: mRange,
+          page: 0,
+          page_size: 0,
+          force: !!force,
+        },
+      });
+      if (report && Array.isArray(report.models)) {
+        const nextMap = new Map();
+        for (const m of report.models) {
+          nextMap.set(
+            `${mRange}|${String(m.source || m.provider || "").toLowerCase()}|${m.model}`,
+            m
+          );
+        }
+        state.modelSpeedMap = nextMap;
+        state.modelSpeedRangeLoaded = mRange;
+        state.modelSpeedHiddenKey = hiddenKey;
+        state.modelSpeedLoadedAt = Date.now();
+        if (state.view && state.activeView === "models") {
+          renderModelsView(state.view);
+        }
+      }
+    } catch (_) {
+      // Best-effort decoration on Models tab; never surface an error banner there.
+    }
+  }
+
+  function syncRequestsThumbs(immediate = false) {
+    const view = $("view-requests");
+    if (!view || view.classList.contains("hidden")) return;
+
+    const scopeSeg = $("req-scope-seg");
+    if (scopeSeg) {
+      const activeScopeBtn = scopeSeg.querySelector(".share-seg-btn.active");
+      syncHorizontalThumb(
+        scopeSeg,
+        activeScopeBtn,
+        $("req-scope-thumb"),
+        null,
+        immediate || !state.reqScopeThumbInitialized
+      );
+      if (activeScopeBtn) state.reqScopeThumbInitialized = true;
+    }
+
+    const rangeSeg = $("req-range-seg");
+    if (rangeSeg) {
+      const activeRangeBtn = rangeSeg.querySelector(".share-seg-btn.active");
+      syncHorizontalThumb(
+        rangeSeg,
+        activeRangeBtn,
+        $("req-range-thumb"),
+        null,
+        immediate || !state.reqRangeThumbInitialized
+      );
+      if (activeRangeBtn) state.reqRangeThumbInitialized = true;
+    }
+  }
+
+  function buildRequestBaseQuery(hidden, overrides = {}) {
+    return {
+      provider: state.reqScope,
+      hidden_providers: hidden,
+      range: state.reqRange,
+      model: state.reqModel === "all" ? null : state.reqModel,
+      source: state.reqSource || null,
+      bucket_key: state.reqBucketKey || null,
+      preset: state.reqPreset === "all" ? null : state.reqPreset,
+      page_size: state.reqPageSize,
+      sort_by: state.reqSortBy,
+      sort_dir: state.reqSortDir,
+      ...overrides,
+    };
+  }
+
+  function applyRowSliceFromReport(report, append = false) {
+    const incoming = Array.isArray(report?.rows) ? report.rows : [];
+    if (append) {
+      const seen = new Set(state.reqRows.map((r) => r.request_id));
+      const fresh = incoming.filter((r) => !seen.has(r.request_id));
+      state.reqRows = state.reqRows.concat(fresh);
+      state.reqTotalRows = Number(report?.total_rows ?? state.reqRows.length);
+      state.reqHasMore = !!report?.has_more && fresh.length > 0;
+      state.reqNextCursorTs = report?.next_cursor_ts_ms ?? null;
+      state.reqNextCursorId = report?.next_cursor_request_id ?? null;
+      return fresh;
+    }
+    state.reqRows = incoming;
+    state.reqTotalRows = Number(report?.total_rows ?? incoming.length);
+    state.reqHasMore = !!report?.has_more;
+    state.reqNextCursorTs = report?.next_cursor_ts_ms ?? null;
+    state.reqNextCursorId = report?.next_cursor_request_id ?? null;
+    return incoming;
+  }
+
+  async function loadRequestMetrics(force = false) {
+    const seq = ++state.reqSeq;
+    const baseRowsSeq = ++state.reqRowsSeq;
+    state.reqLoading = true;
+    state.reqRowsLoading = false;
+    state.reqLoadingMore = false;
+    state.reqError = null;
+    if (state.activeView === "requests") {
+      renderRequestsView(false);
+      if (state.view) {
+        syncChromeStatus(state.view);
+        renderStatusbar(state.view);
+      }
+    }
+
+    const hidden = getHiddenProviders(state.view);
+    const hiddenKey = [...hidden].sort().join(",");
+    const baseQuery = buildRequestBaseQuery(hidden, { force: !!force });
+
+    // SWR Phase 1: instant cached SQLite read (5-20ms) when not force-refreshing, so
+    // switching into Requests or changing ranges paints immediately while live sync runs.
+    let liveDone = false;
+    if (!force) {
+      invoke("get_cached_request_metrics", {
+        query: buildRequestBaseQuery(hidden, { force: false }),
+      })
+        .then((cached) => {
+          if (liveDone || seq !== state.reqSeq || !cached) return;
+          state.reqReport = cached;
+          if (state.reqRowsSeq === baseRowsSeq) {
+            applyRowSliceFromReport(cached, false);
+          }
+          if (state.activeView === "requests") {
+            renderRequestsView(false);
+          }
+        })
+        .catch(() => {});
+    }
+
+    try {
+      const report = await invoke("get_request_metrics", { query: baseQuery });
+      liveDone = true;
+      if (seq !== state.reqSeq) return;
+
+      // If the previously selected model does not exist in the new scope/range, auto-reset to
+      // "all" and immediately re-fetch when other models exist so the view never stalls at 0 rows.
+      if (state.reqModel !== "all" && report && Array.isArray(report.models)) {
+        const stillPresent = report.models.some(
+          (m) =>
+            m.model === state.reqModel &&
+            (!state.reqSource || String(m.source || "").toLowerCase() === state.reqSource)
+        );
+        if (!stillPresent) {
+          state.reqModel = "all";
+          state.reqSource = null;
+          state.reqBucketKey = null;
+          state.reqBucketLabel = "";
+          state.reqPage = 0;
+          if (report.models.length > 0) {
+            return loadRequestMetrics(false);
+          }
+        }
+      }
+
+      const userInteractedRows = state.reqRowsSeq !== baseRowsSeq;
+      state.reqReport = report;
+      if (!userInteractedRows) {
+        applyRowSliceFromReport(report, false);
+      }
+      state.reqLastLiveAt = Date.now();
+      state.reqLoadedHiddenKey = hiddenKey;
+      state.reqLoading = false;
+      state.reqError = null;
+      // Also opportunistically refresh modelSpeedMap when scope is "all"
+      if (report && state.reqScope === "all" && Array.isArray(report.models)) {
+        const mRange = report.range;
+        if (mRange === "today" || mRange === "7d" || mRange === "30d") {
+          const nextMap = new Map();
+          for (const m of report.models) {
+            nextMap.set(
+              `${mRange}|${String(m.source || m.provider || "").toLowerCase()}|${m.model}`,
+              m
+            );
+          }
+          state.modelSpeedMap = nextMap;
+          state.modelSpeedRangeLoaded = mRange;
+          state.modelSpeedHiddenKey = hiddenKey;
+          state.modelSpeedLoadedAt = Date.now();
+        }
+      }
+      if (state.activeView === "requests") {
+        renderRequestsView(false);
+      }
+      if (state.view) {
+        syncChromeStatus(state.view);
+        renderStatusbar(state.view);
+      }
+    } catch (err) {
+      liveDone = true;
+      if (seq !== state.reqSeq) return;
+      state.reqLoading = false;
+      state.reqError = t().reqLoadFailed(err);
+      if (state.activeView === "requests") {
+        renderRequestsView(false);
+      }
+      if (state.view) {
+        syncChromeStatus(state.view);
+        renderStatusbar(state.view);
+      }
+    }
+  }
+
+  // Fast SQL-only table query (~2-5ms) for sort, trend-bar drilldown, and anomaly presets.
+  async function loadRequestRowsOnly() {
+    const rseq = ++state.reqRowsSeq;
+    state.reqRowsLoading = true;
+    state.reqLoadingMore = false;
+    if (state.activeView === "requests") {
+      renderRequestsTable(state.reqReport, t());
+    }
+    try {
+      const hidden = getHiddenProviders(state.view);
+      const report = await invoke("get_request_metrics", {
+        query: buildRequestBaseQuery(hidden, {
+          rows_only: true,
+          force: false,
+          offset: 0,
+        }),
+      });
+      if (rseq !== state.reqRowsSeq) return;
+      state.reqRowsLoading = false;
+      applyRowSliceFromReport(report, false);
+      if (state.activeView === "requests") {
+        renderRequestsTable(state.reqReport, t());
+      }
+    } catch (err) {
+      if (rseq !== state.reqRowsSeq) return;
+      state.reqRowsLoading = false;
+      if (state.activeView === "requests") {
+        renderRequestsTable(state.reqReport, t());
+      }
+    }
+  }
+
+  // Seamless zero-jump incremental batch append (keyset cursor on time sort, offset on metric sorts).
+  async function loadMoreRequestRows() {
+    if (state.reqLoadingMore || state.reqRowsLoading || !state.reqHasMore) return;
+    const rseq = state.reqRowsSeq;
+    state.reqLoadingMore = true;
+    updateReqLoadMoreFooter();
+    try {
+      const hidden = getHiddenProviders(state.view);
+      const useKeyset = state.reqSortBy === "time" && state.reqNextCursorTs != null;
+      const report = await invoke("get_request_metrics", {
+        query: buildRequestBaseQuery(hidden, {
+          rows_only: true,
+          force: false,
+          cursor_ts_ms: useKeyset ? state.reqNextCursorTs : null,
+          cursor_request_id: useKeyset ? state.reqNextCursorId : null,
+          offset: useKeyset ? null : state.reqRows.length,
+        }),
+      });
+      if (rseq !== state.reqRowsSeq) return;
+      state.reqLoadingMore = false;
+      const appended = applyRowSliceFromReport(report, true);
+      const dict = t();
+      const tbody = document.querySelector("#req-table-card tbody");
+      if (tbody && appended.length > 0 && state.reqSubTab === "logs") {
+        const html = appended.map((r) => buildRequestRowHtml(r, dict)).join("");
+        tbody.insertAdjacentHTML("beforeend", html);
+      }
+      updateReqLoadMoreFooter();
+    } catch (_) {
+      if (rseq !== state.reqRowsSeq) return;
+      state.reqLoadingMore = false;
+      updateReqLoadMoreFooter();
+    }
+  }
+
+  function updateReqLoadMoreFooter() {
+    const dict = t();
+    const summaryEl = $("req-foot-summary");
+    if (summaryEl) {
+      summaryEl.textContent = dict.reqLoadedSummary(state.reqRows.length, state.reqTotalRows);
+    }
+    const hintEl = $("req-foot-hint");
+    if (hintEl) {
+      hintEl.textContent =
+        state.reqHasMore && state.reqRows.length < 400 ? dict.reqScrollHint : "";
+    }
+    const moreBtn = $("btn-req-load-more");
+    if (moreBtn) {
+      if (!state.reqHasMore) {
+        moreBtn.classList.add("hidden");
+      } else {
+        moreBtn.classList.remove("hidden");
+        moreBtn.disabled = state.reqLoadingMore;
+        moreBtn.textContent = state.reqLoadingMore
+          ? dict.reqLoadingMore
+          : dict.reqLoadMore(Math.min(state.reqPageSize, Math.max(1, state.reqTotalRows - state.reqRows.length)));
+      }
+    }
+  }
+
+  function precisionBadgeInfo(prec, dict) {
+    if (prec === "exact") return { cls: "exact", text: dict.reqPrecExact };
+    if (prec === "estimated") return { cls: "estimated", text: dict.reqPrecEstimated };
+    if (prec === "mixed") return { cls: "mixed", text: dict.reqPrecMixed };
+    return { cls: "none", text: dict.reqPrecNone };
+  }
+
+  function renderRequestsKpis(report, dict) {
+    const grid = $("req-kpi-grid");
+    if (!grid) return;
+    const s = report?.summary;
+    const tpsStr = s ? formatTpsNum(s.tps) : null;
+    const tpsPrec = s?.tps_precision || "none";
+    const tpsBadge = precisionBadgeInfo(tpsPrec, dict);
+    const tpsApprox = tpsStr && tpsPrec === "estimated" ? "≈" : "";
+
+    const speedTipParts = [];
+    if (s?.exact_tps && s.exact_speed_samples > 0) {
+      speedTipParts.push(dict.reqSpeedTipExact(formatTpsNum(s.exact_tps), s.exact_speed_samples));
+    }
+    if (s?.estimated_tps && s.estimated_speed_samples > 0) {
+      speedTipParts.push(dict.reqSpeedTipEst(formatTpsNum(s.estimated_tps), s.estimated_speed_samples));
+    }
+    const speedTitle = speedTipParts.join(" · ");
+    const estTpsSub =
+      tpsPrec === "mixed" && s?.estimated_tps
+        ? `${dict.reqSpeedSamples(s.exact_speed_samples || 0)} · ≈${formatTpsNum(s.estimated_tps)} tok/s`
+        : dict.reqSpeedSamples(s?.speed_samples || 0);
+
+    const ttftStr = s ? formatSecFromMs(s.ttft_p50_ms) : null;
+    const ttftP95Str = s ? formatSecFromMs(s.ttft_p95_ms) : null;
+    const ttftPrec = s?.ttft_precision || "none";
+    const ttftBadge = precisionBadgeInfo(ttftPrec, dict);
+    const ttftApprox = ttftStr && ttftPrec === "estimated" ? "≈" : "";
+    const ttftTipParts = [];
+    if (s?.exact_ttft_p50_ms != null && s.exact_ttft_samples > 0) {
+      ttftTipParts.push(`${dict.reqPrecExact}: ${formatSecFromMs(s.exact_ttft_p50_ms)} (${s.exact_ttft_samples})`);
+    }
+    if (s?.estimated_ttft_p50_ms != null && s.estimated_ttft_samples > 0) {
+      ttftTipParts.push(`${dict.reqPrecEstimated}: ≈${formatSecFromMs(s.estimated_ttft_p50_ms)} (${s.estimated_ttft_samples})`);
+    }
+    const ttftTitle = ttftTipParts.join(" · ");
+
+    const latP50Str = s ? formatSecFromMs(s.latency_p50_ms) : null;
+    const hitRateStr =
+      s?.cache_hit_rate != null ? `${s.cache_hit_rate.toFixed(1)}%` : "—";
+
+    grid.innerHTML = `
+      <div class="req-kpi-card kpi-hero" title="${escapeHtml(speedTitle)}">
+        <div class="req-kpi-top">
+          <span class="req-kpi-label">${escapeHtml(dict.reqKpiSpeed)}</span>
+          <span class="req-prec-pill ${tpsBadge.cls}">${escapeHtml(tpsBadge.text)}</span>
+        </div>
+        <div class="req-kpi-main">
+          <span class="req-kpi-num">${tpsStr ? `${tpsApprox}${escapeHtml(tpsStr)}` : "—"}</span>
+          <span class="req-kpi-unit">tok/s</span>
+        </div>
+        <div class="req-kpi-sub">${escapeHtml(estTpsSub)}</div>
+      </div>
+
+      <div class="req-kpi-card" title="${escapeHtml(ttftTitle)}">
+        <div class="req-kpi-top">
+          <span class="req-kpi-label">${escapeHtml(dict.reqKpiTtft)}</span>
+          <span class="req-prec-pill ${ttftBadge.cls}">${escapeHtml(ttftBadge.text)}</span>
+        </div>
+        <div class="req-kpi-main">
+          <span class="req-kpi-num">${ttftStr ? `${ttftApprox}${escapeHtml(ttftStr)}` : "—"}</span>
+        </div>
+        <div class="req-kpi-sub">${ttftP95Str ? escapeHtml(dict.reqTtftP95(`${ttftApprox}${ttftP95Str}`)) : escapeHtml(dict.reqSpeedSamples(s?.ttft_samples || 0))}</div>
+      </div>
+
+      <div class="req-kpi-card kpi-wide">
+        <div class="req-wide-stat">
+          <span class="req-kpi-label">${escapeHtml(dict.reqKpiRequests)}</span>
+          <span class="req-wide-val">${escapeHtml(String(s?.total_requests ?? 0))}</span>
+        </div>
+        <span class="req-wide-sep" aria-hidden="true"></span>
+        <div class="req-wide-stat">
+          <span class="req-kpi-label">${escapeHtml(dict.reqKpiLatencyP50)}</span>
+          <span class="req-wide-val">${escapeHtml(latP50Str || "—")}</span>
+        </div>
+        <span class="req-wide-sep" aria-hidden="true"></span>
+        <div class="req-wide-stat">
+          <span class="req-kpi-label">${escapeHtml(dict.reqKpiOutput)}</span>
+          <span class="req-wide-val">${escapeHtml(formatTokens(s?.total_output_tokens || 0))}</span>
+        </div>
+        <span class="req-wide-sep" aria-hidden="true"></span>
+        <div class="req-wide-stat">
+          <span class="req-kpi-label">${escapeHtml(dict.reqKpiHitRate)}</span>
+          <span class="req-wide-val">${escapeHtml(hitRateStr)}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderRequestsTrend(report, dict) {
+    const card = $("req-trend-card");
+    if (!card) return;
+    const buckets = report?.buckets || [];
+    const metric = state.reqTrendMetric;
+    const values = buckets.map((b) =>
+      metric === "tps"
+        ? b.tps != null && b.tps > 0
+          ? b.tps
+          : null
+        : b.ttft_p50_ms != null && b.ttft_p50_ms > 0
+          ? b.ttft_p50_ms / 1000
+          : null
+    );
+    const nonNull = values.filter((v) => v != null);
+    const maxVal = nonNull.length ? Math.max(...nonNull) : 0;
+
+    const headHtml = `
+      <div class="req-trend-head">
+        <div class="req-trend-title-wrap">
+          <h2 class="card-title">${escapeHtml(dict.reqTrendTitle)}</h2>
+          ${state.reqLoading ? `<span class="chip-scanning"><span class="scan-dot"></span><span>${escapeHtml(dict.updatingShort)}</span></span>` : ""}
+        </div>
+        <div class="req-mini-seg" role="tablist">
+          <button type="button" class="req-mini-seg-btn ${metric === "tps" ? "active" : ""}" data-req-metric="tps">${escapeHtml(dict.reqTrendTps)}</button>
+          <button type="button" class="req-mini-seg-btn ${metric === "ttft" ? "active" : ""}" data-req-metric="ttft">${escapeHtml(dict.reqTrendTtft)}</button>
+        </div>
+      </div>
+    `;
+
+    if (!buckets.length || maxVal <= 0) {
+      card.innerHTML = `${headHtml}<div class="req-chart-empty">${escapeHtml(dict.reqTrendEmpty)}</div>`;
+      bindTrendMetricButtons(card);
+      return;
+    }
+
+    const svgW = 420;
+    const svgH = 80;
+    const padTop = 8;
+    const padBot = 2;
+    const plotH = svgH - padTop - padBot;
+    const count = buckets.length;
+    const step = svgW / Math.max(count, 1);
+    const barW = Math.max(4, Math.min(20, step * 0.62));
+
+    let barsSvg = "";
+    let hitsSvg = "";
+    const points = [];
+    const activeBucket = state.reqBucketKey;
+    for (let i = 0; i < count; i++) {
+      const val = values[i];
+      const b = buckets[i];
+      const cx = i * step + step / 2;
+      const isSelected = !!activeBucket && b.key === activeBucket;
+      const stateCls = activeBucket ? (isSelected ? " is-active" : " is-dim") : "";
+      if (val != null) {
+        const h = Math.max(4, (val / maxVal) * plotH);
+        const y = svgH - padBot - h;
+        const isExact =
+          metric === "tps"
+            ? b.tps_precision === "exact" || b.tps_precision === "mixed"
+            : b.ttft_precision === "exact" || b.ttft_precision === "mixed";
+        const fill =
+          metric === "tps"
+            ? isExact
+              ? "#ff4522"
+              : "#141518"
+            : isExact
+              ? "#141518"
+              : "#6b7280";
+        barsSvg += `<rect class="req-chart-bar${stateCls}" pointer-events="none" x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${fill}" fill-opacity="0.86" />`;
+        points.push(`${cx.toFixed(1)},${y.toFixed(1)}`);
+      } else {
+        barsSvg += `<rect class="req-chart-bar${stateCls}" pointer-events="none" x="${(cx - barW / 2).toFixed(1)}" y="${(svgH - padBot - 2).toFixed(1)}" width="${barW.toFixed(1)}" height="2" rx="1" fill="#e5e7eb" />`;
+      }
+      const clickable = b.requests > 0 ? "cursor:pointer" : "cursor:default";
+      hitsSvg += `<rect class="req-chart-hit" data-bidx="${i}" x="${(i * step).toFixed(1)}" y="0" width="${step.toFixed(1)}" height="${svgH}" fill="transparent" style="${clickable}" />`;
+    }
+
+    const midY = (padTop + plotH / 2).toFixed(1);
+    const polylineSvg =
+      points.length >= 2
+        ? `<polyline points="${points.join(" ")}" fill="none" stroke="${metric === "tps" ? "rgba(255,69,34,0.35)" : "rgba(20,21,24,0.28)"}" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" pointer-events="none" />`
+        : "";
+
+    const firstLbl = buckets[0]?.label || "";
+    const midLbl = buckets[Math.floor(count / 2)]?.label || "";
+    const lastLbl = buckets[count - 1]?.label || "";
+
+    card.innerHTML = `
+      ${headHtml}
+      <div class="req-chart-wrap" id="req-chart-wrap">
+        <div class="req-chart-tooltip hidden" id="req-chart-tooltip"></div>
+        <svg class="req-chart-svg" viewBox="0 0 ${svgW} ${svgH}" preserveAspectRatio="none">
+          <line x1="0" y1="${midY}" x2="${svgW}" y2="${midY}" stroke="rgba(20,21,24,0.06)" stroke-dasharray="3 3" />
+          ${polylineSvg}
+          ${barsSvg}
+          ${hitsSvg}
+        </svg>
+        <div class="req-chart-axis-row">
+          <span>${escapeHtml(firstLbl)}</span>
+          <span>${escapeHtml(midLbl)}</span>
+          <span>${escapeHtml(lastLbl)}</span>
+        </div>
+      </div>
+    `;
+
+    bindTrendMetricButtons(card);
+    const tip = $("req-chart-tooltip");
+    card.querySelectorAll(".req-chart-hit").forEach((hit) => {
+      hit.addEventListener("mouseenter", () => {
+        const idx = Number(hit.dataset.bidx);
+        const b = buckets[idx];
+        if (!b || !tip) return;
+        const tpsTxt = formatTpsNum(b.tps);
+        const ttftTxt = formatSecFromMs(b.ttft_p50_ms);
+        const parts = [b.label];
+        if (tpsTxt) {
+          parts.push(`${b.tps_precision === "estimated" ? "≈" : ""}${tpsTxt} tok/s`);
+        }
+        if (ttftTxt) {
+          parts.push(`TTFT ${b.ttft_precision === "estimated" ? "≈" : ""}${ttftTxt}`);
+        }
+        parts.push(`${b.requests} reqs`);
+        if (b.requests > 0) {
+          parts.push(dict.reqBucketTipHint);
+        }
+        tip.textContent = parts.join(" · ");
+        tip.classList.remove("hidden");
+      });
+      hit.addEventListener("mouseleave", () => {
+        if (tip) tip.classList.add("hidden");
+      });
+      hit.addEventListener("click", () => {
+        const idx = Number(hit.dataset.bidx);
+        const b = buckets[idx];
+        if (!b || b.requests <= 0) return;
+        if (state.reqBucketKey === b.key) {
+          state.reqBucketKey = null;
+          state.reqBucketLabel = "";
+        } else {
+          state.reqBucketKey = b.key;
+          state.reqBucketLabel = b.label;
+          state.reqSubTab = "logs";
+        }
+        renderRequestsTrend(state.reqReport, t());
+        loadRequestRowsOnly();
+      });
+    });
+  }
+
+  function bindTrendMetricButtons(card) {
+    card.querySelectorAll("[data-req-metric]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.reqMetric;
+        if (!next || next === state.reqTrendMetric) return;
+        state.reqTrendMetric = next;
+        renderRequestsTrend(state.reqReport, t());
+      });
+    });
+  }
+
+  function buildRequestRowHtml(r, dict) {
+    const genOut = (r.output_tokens || 0) + (r.reasoning_tokens || 0);
+    const tpsStr = formatTpsNum(r.tps);
+    const ttftStr = formatSecFromMs(r.ttft_ms);
+    const latStr = formatSecFromMs(r.latency_ms);
+    const decStr = formatSecFromMs(r.decode_ms);
+    const isEst = r.timing_precision === "estimated";
+    const approxSpan = isEst ? `<span class="req-approx">≈</span>` : "";
+    const hitStr = r.cache_hit_rate != null ? `${r.cache_hit_rate.toFixed(1)}%` : "—";
+    const rowTip =
+      r.timing_precision === "exact"
+        ? dict.reqRowTipExact(latStr || "—", ttftStr || "—", decStr || "—")
+        : r.timing_precision === "estimated"
+          ? dict.reqRowTipEst(latStr || "—", ttftStr, r.model_calls || 1)
+          : dict.reqRowTipNone;
+    const speedCls =
+      r.tps != null && r.tps >= 120 ? "fast" : r.tps != null && r.tps >= 60 ? "" : "accent";
+    const outTip =
+      r.reasoning_tokens > 0
+        ? `${formatTokens(r.output_tokens)} + ${formatTokens(r.reasoning_tokens)} think`
+        : String(genOut);
+
+    return `
+      <tr>
+        <td class="req-cell-time" title="${escapeHtml(formatReqFullTimestamp(r.ts_ms))}">${escapeHtml(formatReqTimestamp(r.ts_ms))}</td>
+        <td>
+          <div class="req-cell-model" title="${escapeHtml(`${formatSourceShortTag(r.source)} · ${r.model}`)}">
+            <img class="share-mini-icon" src="${providerIconPath(r.source)}" width="13" height="13" alt="" />
+            <span class="req-cell-model-text">${escapeHtml(r.model)}</span>
+          </div>
+        </td>
+        <td class="num" title="${escapeHtml(outTip)}">${escapeHtml(formatTokens(genOut))}</td>
+        <td class="num" title="${escapeHtml(rowTip)}">${
+          tpsStr
+            ? `<span class="req-speed-val ${speedCls}">${approxSpan}${escapeHtml(tpsStr)}</span><span class="req-unit-sub">tok/s</span>`
+            : `<span class="req-cell-muted">—</span>`
+        }</td>
+        <td class="num" title="${escapeHtml(rowTip)}">${
+          ttftStr ? `${approxSpan}${escapeHtml(ttftStr)}` : `<span class="req-cell-muted">—</span>`
+        }</td>
+        <td class="num" title="${escapeHtml(rowTip)}">${
+          latStr ? `${approxSpan}${escapeHtml(latStr)}` : `<span class="req-cell-muted">—</span>`
+        }</td>
+        <td class="num ${r.cache_hit_rate == null ? "req-cell-muted" : ""}">${escapeHtml(hitStr)}</td>
+      </tr>
+    `;
+  }
+
+  function renderRequestsTable(report, dict) {
+    const card = $("req-table-card");
+    if (!card) return;
+    const subTab = state.reqSubTab;
+
+    const bucketChipHtml =
+      subTab === "logs" && state.reqBucketKey
+        ? `<button type="button" class="req-bucket-chip" id="btn-req-clear-bucket" title="${escapeHtml(dict.reqClearFilters)}"><span>${escapeHtml(dict.reqBucketChip(state.reqBucketLabel || state.reqBucketKey))}</span><span class="req-bucket-chip-x" aria-hidden="true">×</span></button>`
+        : "";
+
+    const presetDefs = [
+      { id: "all", label: dict.reqPresetAll, tip: "" },
+      { id: "slow_ttft", label: dict.reqPresetSlowTtft, tip: dict.reqPresetSlowTtftTip },
+      { id: "slow_speed", label: dict.reqPresetSlowSpeed, tip: dict.reqPresetSlowSpeedTip },
+      { id: "large_output", label: dict.reqPresetLargeOut, tip: dict.reqPresetLargeOutTip },
+      { id: "low_cache", label: dict.reqPresetLowCache, tip: dict.reqPresetLowCacheTip },
+    ];
+    const presetsHtml =
+      subTab === "logs"
+        ? `<div class="req-preset-strip" role="group">${presetDefs
+            .map(
+              (p) =>
+                `<button type="button" class="req-chip-btn ${state.reqPreset === p.id ? "active" : ""}" data-req-preset="${p.id}"${p.tip ? ` title="${escapeHtml(p.tip)}"` : ""}>${escapeHtml(p.label)}</button>`
+            )
+            .join("")}</div>`
+        : "";
+
+    const headHtml = `
+      <div class="req-table-head">
+        <div class="req-table-head-left">
+          <h2 class="card-title">${escapeHtml(subTab === "logs" ? dict.reqTableLogs : dict.reqTableModels)}</h2>
+          ${bucketChipHtml}
+          ${subTab === "models" ? `<span class="req-legend-note">${escapeHtml(dict.reqLegendHint)}</span>` : ""}
+        </div>
+        <div class="req-table-head-right">
+          ${presetsHtml}
+          <div class="req-mini-seg" role="tablist">
+            <button type="button" class="req-mini-seg-btn ${subTab === "logs" ? "active" : ""}" data-req-subtab="logs">${escapeHtml(dict.reqTableLogs)}</button>
+            <button type="button" class="req-mini-seg-btn ${subTab === "models" ? "active" : ""}" data-req-subtab="models">${escapeHtml(dict.reqTableModels)}</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    if (!report && state.reqLoading) {
+      card.innerHTML = `<div class="card-scan-bar" aria-hidden="true"></div>${headHtml}<div class="req-empty-box">${escapeHtml(dict.reqScanning)}</div>`;
+      bindReqTableToolbar(card);
+      return;
+    }
+
+    if (subTab === "models") {
+      const models = report?.models || [];
+      if (!models.length) {
+        card.innerHTML = `${headHtml}<div class="req-empty-box">${escapeHtml(dict.reqEmpty)}</div>`;
+        bindReqTableToolbar(card);
+        return;
+      }
+      const bodyHtml = models
+        .map((m) => {
+          const tpsStr = formatTpsNum(m.tps);
+          const ttftP50 = formatSecFromMs(m.ttft_p50_ms);
+          const ttftP95 = formatSecFromMs(m.ttft_p95_ms);
+          const latP50 = formatSecFromMs(m.latency_p50_ms);
+          const tpsApprox = tpsStr && m.tps_precision === "estimated" ? `<span class="req-approx">≈</span>` : "";
+          const ttftApprox = ttftP50 && m.ttft_precision === "estimated" ? `<span class="req-approx">≈</span>` : "";
+          const speedCls =
+            m.tps != null && m.tps >= 120 ? "fast" : m.tps != null && m.tps >= 60 ? "" : "accent";
+          return `
+            <tr class="req-model-row-clickable" data-pick-model="${escapeHtml(m.model)}" data-pick-provider="${escapeHtml(m.provider || "")}" data-pick-source="${escapeHtml(m.source || "")}" style="cursor:pointer">
+              <td>
+                <div class="req-cell-model" title="${escapeHtml(`${formatSourceShortTag(m.source)} · ${m.model}`)}">
+                  <img class="share-mini-icon" src="${providerIconPath(m.source)}" width="13" height="13" alt="" />
+                  <span class="req-cell-model-text">${escapeHtml(m.model)}</span>
+                </div>
+              </td>
+              <td class="num">${escapeHtml(String(m.requests))}</td>
+              <td class="num">${escapeHtml(formatTokens(m.output_tokens))}</td>
+              <td class="num">${
+                tpsStr
+                  ? `<span class="req-speed-val ${speedCls}">${tpsApprox}${escapeHtml(tpsStr)}</span><span class="req-unit-sub">tok/s</span>`
+                  : `<span class="req-cell-muted">—</span>`
+              }</td>
+              <td class="num">${ttftP50 ? `${ttftApprox}${escapeHtml(ttftP50)}` : `<span class="req-cell-muted">—</span>`}</td>
+              <td class="num">${ttftP95 ? `${ttftApprox}${escapeHtml(ttftP95)}` : `<span class="req-cell-muted">—</span>`}</td>
+              <td class="num">${latP50 ? escapeHtml(latP50) : `<span class="req-cell-muted">—</span>`}</td>
+            </tr>
+          `;
+        })
+        .join("");
+
+      card.innerHTML = `
+        ${state.reqLoading ? `<div class="card-scan-bar" aria-hidden="true"></div>` : ""}
+        ${headHtml}
+        <div class="req-table-scroll">
+          <table class="req-table">
+            <thead>
+              <tr>
+                <th>${escapeHtml(dict.reqColModel)}</th>
+                <th class="num">${escapeHtml(dict.reqColReqs)}</th>
+                <th class="num">${escapeHtml(dict.reqColOutput)}</th>
+                <th class="num">${escapeHtml(dict.reqColSpeed)}</th>
+                <th class="num">${escapeHtml(dict.reqColTtftP50)}</th>
+                <th class="num">${escapeHtml(dict.reqColTtftP95)}</th>
+                <th class="num">${escapeHtml(dict.reqColLatP50)}</th>
+              </tr>
+            </thead>
+            <tbody>${bodyHtml}</tbody>
+          </table>
+        </div>
+      `;
+      bindReqTableToolbar(card);
+      card.querySelectorAll("[data-pick-model]").forEach((row) => {
+        row.addEventListener("click", () => {
+          const picked = row.dataset.pickModel;
+          if (!picked) return;
+          const pickedProv = row.dataset.pickProvider || "";
+          const pickedSource = (row.dataset.pickSource || "").toLowerCase();
+          const hidden = getHiddenProviders(state.view);
+          if (state.reqScope === "all" && pickedProv && !hidden.includes(pickedProv)) {
+            state.reqScope = pickedProv;
+          }
+          state.reqModel = picked;
+          state.reqSource = pickedSource || null;
+          state.reqBucketKey = null;
+          state.reqBucketLabel = "";
+          state.reqSubTab = "logs";
+          renderRequestsView(false);
+          loadRequestMetrics(false);
+        });
+      });
+      return;
+    }
+
+    // Request Log rows (scroll-load stream)
+    const rows = state.reqRows;
+    const hasSubFilter = !!state.reqBucketKey || state.reqPreset !== "all";
+    if (!rows.length) {
+      card.innerHTML = `
+        ${state.reqLoading || state.reqRowsLoading ? `<div class="card-scan-bar" aria-hidden="true"></div>` : ""}
+        ${headHtml}
+        <div class="req-empty-box">
+          <span>${escapeHtml(dict.reqEmpty)}</span>
+          ${hasSubFilter ? `<button type="button" class="req-empty-reset-btn" id="btn-req-empty-reset">${escapeHtml(dict.reqClearFilters)}</button>` : ""}
+        </div>
+      `;
+      bindReqTableToolbar(card);
+      const resetBtn = $("btn-req-empty-reset");
+      if (resetBtn) {
+        resetBtn.addEventListener("click", () => {
+          state.reqBucketKey = null;
+          state.reqBucketLabel = "";
+          state.reqPreset = "all";
+          renderRequestsTrend(state.reqReport, t());
+          loadRequestRowsOnly();
+        });
+      }
+      return;
+    }
+
+    const sortArrow = (col) =>
+      state.reqSortBy === col ? (state.reqSortDir === "asc" ? " ↑" : " ↓") : "";
+    const sortHeader = (col, label, isNum) => `
+      <th class="${isNum ? "num" : ""}">
+        <button type="button" class="req-sort-btn ${state.reqSortBy === col ? "active" : ""}" data-req-sort="${col}">
+          ${escapeHtml(label)}${sortArrow(col)}
+        </button>
+      </th>
+    `;
+
+    const bodyHtml = rows.map((r) => buildRequestRowHtml(r, dict)).join("");
+    const totalRows = Number(state.reqTotalRows || rows.length);
+    const nextBatchN = Math.min(state.reqPageSize, Math.max(1, totalRows - rows.length));
+
+    card.innerHTML = `
+      ${state.reqLoading || state.reqRowsLoading ? `<div class="card-scan-bar" aria-hidden="true"></div>` : ""}
+      ${headHtml}
+      <div class="req-table-scroll" id="req-table-scroll">
+        <table class="req-table">
+          <thead>
+            <tr>
+              ${sortHeader("time", dict.reqColTime, false)}
+              <th>${escapeHtml(dict.reqColModel)}</th>
+              ${sortHeader("output", dict.reqColOutput, true)}
+              ${sortHeader("speed", dict.reqColSpeed, true)}
+              ${sortHeader("ttft", dict.reqColTtft, true)}
+              ${sortHeader("latency", dict.reqColLatency, true)}
+              <th class="num">${escapeHtml(dict.reqColHitRate)}</th>
+            </tr>
+          </thead>
+          <tbody>${bodyHtml}</tbody>
+        </table>
+      </div>
+      <div class="req-table-foot">
+        <div>
+          <span id="req-foot-summary">${escapeHtml(dict.reqLoadedSummary(rows.length, totalRows))}</span>
+          <span class="req-foot-hint" id="req-foot-hint">${escapeHtml(state.reqHasMore && rows.length < 400 ? dict.reqScrollHint : "")}</span>
+        </div>
+        <div class="req-pager">
+          <button type="button" class="req-page-btn${state.reqHasMore ? "" : " hidden"}" id="btn-req-load-more" ${state.reqLoadingMore ? "disabled" : ""}>${escapeHtml(state.reqLoadingMore ? dict.reqLoadingMore : dict.reqLoadMore(nextBatchN))}</button>
+        </div>
+      </div>
+    `;
+
+    bindReqTableToolbar(card);
+    card.querySelectorAll("[data-req-sort]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const col = btn.dataset.reqSort;
+        if (!col) return;
+        if (state.reqSortBy === col) {
+          state.reqSortDir = state.reqSortDir === "desc" ? "asc" : "desc";
+        } else {
+          state.reqSortBy = col;
+          state.reqSortDir = col === "ttft" ? "asc" : "desc";
+        }
+        loadRequestRowsOnly();
+      });
+    });
+
+    const moreBtn = $("btn-req-load-more");
+    if (moreBtn) {
+      moreBtn.addEventListener("click", () => loadMoreRequestRows());
+    }
+
+    const scrollBox = $("req-table-scroll");
+    if (scrollBox) {
+      scrollBox.addEventListener("scroll", () => {
+        if (!state.reqHasMore || state.reqLoadingMore || state.reqRowsLoading) return;
+        if (state.reqRows.length >= 400) return; // soft auto-scroll cap; user can still click Load More
+        const remaining = scrollBox.scrollHeight - scrollBox.scrollTop - scrollBox.clientHeight;
+        if (remaining <= 110) {
+          loadMoreRequestRows();
+        }
+      });
+    }
+  }
+
+  function bindReqTableToolbar(card) {
+    card.querySelectorAll("[data-req-subtab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.reqSubtab;
+        if (!next || next === state.reqSubTab) return;
+        state.reqSubTab = next;
+        renderRequestsTable(state.reqReport, t());
+      });
+    });
+    card.querySelectorAll("[data-req-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.reqPreset;
+        if (!next || next === state.reqPreset) return;
+        state.reqPreset = next;
+        loadRequestRowsOnly();
+      });
+    });
+    const clearBucketBtn = $("btn-req-clear-bucket");
+    if (clearBucketBtn) {
+      clearBucketBtn.addEventListener("click", () => {
+        state.reqBucketKey = null;
+        state.reqBucketLabel = "";
+        renderRequestsTrend(state.reqReport, t());
+        loadRequestRowsOnly();
+      });
+    }
+  }
+
+  function syncReqModelOptions(report, dict) {
+    const sel = $("req-model-select");
+    if (!sel) return;
+    const models = report?.models || [];
+    const unique = new Map();
+    for (const m of models) {
+      unique.set(m.model, (unique.get(m.model) || 0) + (m.requests || 0));
+    }
+    const entries = Array.from(unique.entries()).sort((a, b) => b[1] - a[1]);
+    const opts = [
+      `<option value="all">${escapeHtml(dict.reqAllModels)}</option>`,
+      ...entries.map(
+        ([name, cnt]) =>
+          `<option value="${escapeHtml(name)}">${escapeHtml(`${name} (${cnt})`)}</option>`
+      ),
+    ];
+    // Preserve current selection truthfully while a range/scope switch fetch is in flight;
+    // loadRequestMetrics handles resetting & re-fetching if the model is absent in the new report.
+    if (state.reqModel !== "all" && !unique.has(state.reqModel)) {
+      opts.push(`<option value="${escapeHtml(state.reqModel)}">${escapeHtml(state.reqModel)}</option>`);
+    }
+    const nextHtml = opts.join("");
+    if (sel.dataset.optsHtml !== nextHtml) {
+      sel.innerHTML = nextHtml;
+      sel.dataset.optsHtml = nextHtml;
+    }
+    sel.value = state.reqModel;
+  }
+
+  function renderRequestsView(immediateThumbs = false) {
+    const dict = t();
+    const hiddenProvs = getHiddenProviders(state.view);
+    if (state.reqScope !== "all" && hiddenProvs.includes(state.reqScope)) {
+      state.reqScope = "all";
+    }
+
+    document.querySelectorAll("#req-scope-seg .share-seg-btn").forEach((btn) => {
+      const sc = btn.dataset.reqScope;
+      const isHidden = sc !== "all" && hiddenProvs.includes(sc);
+      btn.classList.toggle("hidden", isHidden);
+      const active = sc === state.reqScope;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+
+    document.querySelectorAll("#req-range-seg .share-seg-btn").forEach((btn) => {
+      const active = btn.dataset.reqRange === state.reqRange;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+
+    syncReqModelOptions(state.reqReport, dict);
+    renderRequestsKpis(state.reqReport, dict);
+    renderRequestsTrend(state.reqReport, dict);
+    renderRequestsTable(state.reqReport, dict);
+    syncRequestsThumbs(immediateThumbs);
+  }
+
   function switchView(nextView) {
     const prevView = state.activeView;
     if (prevView !== nextView) {
       state.uiError = null;
     }
     state.activeView = nextView;
-    if (nextView === "overview" || nextView === "models" || nextView === "share") {
+    if (
+      nextView === "overview" ||
+      nextView === "models" ||
+      nextView === "share" ||
+      nextView === "requests"
+    ) {
       state.lastContentView = nextView;
     }
     document
@@ -5188,6 +6467,8 @@
     $("view-models").classList.toggle("hidden", nextView !== "models");
     const shareView = $("view-share");
     if (shareView) shareView.classList.toggle("hidden", nextView !== "share");
+    const reqView = $("view-requests");
+    if (reqView) reqView.classList.toggle("hidden", nextView !== "requests");
     $("view-settings").classList.toggle("hidden", nextView !== "settings");
     syncPillNavThumb();
     if (state.view) {
@@ -5202,6 +6483,7 @@
       syncOverviewThumbs(true);
     } else if (nextView === "models" && prevView !== "models" && state.view) {
       renderModelsView(state.view, { forceAnimate: true });
+      loadModelSpeedBadges(false);
     } else if (nextView === "share") {
       renderShareView(true);
       const needsRefresh =
@@ -5210,6 +6492,28 @@
         Date.now() - state.heatmapLastLiveAt >= HEATMAP_STALE_MS;
       if (needsRefresh) {
         loadHeatmapUsage(false);
+      }
+    } else if (nextView === "requests") {
+      const hiddenProvs = getHiddenProviders(state.view);
+      const hiddenKey = [...hiddenProvs].sort().join(",");
+      let scopeReset = false;
+      if (state.reqScope !== "all" && hiddenProvs.includes(state.reqScope)) {
+        state.reqScope = "all";
+        state.reqModel = "all";
+        state.reqSource = null;
+        state.reqBucketKey = null;
+        state.reqBucketLabel = "";
+        state.reqPage = 0;
+        scopeReset = true;
+      }
+      renderRequestsView(true);
+      const needsRefresh =
+        !state.reqReport ||
+        scopeReset ||
+        hiddenKey !== state.reqLoadedHiddenKey ||
+        Date.now() - state.reqLastLiveAt >= 45_000;
+      if (needsRefresh) {
+        loadRequestMetrics(false);
       }
     }
   }
@@ -5469,6 +6773,11 @@
     if (state.activeView === "share") {
       loadHeatmapUsage(true);
     }
+    if (state.activeView === "requests") {
+      loadRequestMetrics(true);
+    } else if (state.activeView === "models") {
+      loadModelSpeedBadges(true);
+    }
     try {
       await invoke("refresh_quota", { provider: activePid, force: true });
     } catch (err) {
@@ -5483,6 +6792,11 @@
     scanLocalTokens(undefined, { force: true });
     if (state.activeView === "share") {
       loadHeatmapUsage(true);
+    }
+    if (state.activeView === "requests") {
+      loadRequestMetrics(true);
+    } else if (state.activeView === "models") {
+      loadModelSpeedBadges(true);
     }
     try {
       await invoke("refresh_all_quotas", { force: true });
@@ -5550,6 +6864,16 @@
           if (state.heatmapReport) applySmartShareRange(state.heatmapReport);
           renderShareView(false);
         }
+        if (state.activeView === "requests" && btn.dataset.provider) {
+          state.reqScope = btn.dataset.provider;
+          state.reqModel = "all";
+          state.reqSource = null;
+          state.reqBucketKey = null;
+          state.reqBucketLabel = "";
+          state.reqPage = 0;
+          renderRequestsView(false);
+          loadRequestMetrics(false);
+        }
         handleSelectProvider(btn.dataset.provider);
       });
     });
@@ -5594,6 +6918,46 @@
       shareSaveBtn.addEventListener("click", () => handleSaveSharePng());
     }
 
+    document.querySelectorAll("#req-scope-seg .share-seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextScope = btn.dataset.reqScope;
+        if (!nextScope || nextScope === state.reqScope) return;
+        state.reqScope = nextScope;
+        state.reqModel = "all";
+        state.reqSource = null;
+        state.reqBucketKey = null;
+        state.reqBucketLabel = "";
+        state.reqPage = 0;
+        renderRequestsView(false);
+        loadRequestMetrics(false);
+      });
+    });
+
+    document.querySelectorAll("#req-range-seg .share-seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextRange = btn.dataset.reqRange;
+        if (!nextRange || nextRange === state.reqRange) return;
+        state.reqRange = nextRange;
+        state.reqBucketKey = null;
+        state.reqBucketLabel = "";
+        state.reqPage = 0;
+        renderRequestsView(false);
+        loadRequestMetrics(false);
+      });
+    });
+
+    const reqModelSel = $("req-model-select");
+    if (reqModelSel) {
+      reqModelSel.addEventListener("change", () => {
+        state.reqModel = reqModelSel.value || "all";
+        state.reqSource = null;
+        state.reqBucketKey = null;
+        state.reqBucketLabel = "";
+        state.reqPage = 0;
+        loadRequestMetrics(false);
+      });
+    }
+
     const errRetryBtn = $("btn-error-retry");
     if (errRetryBtn) {
       errRetryBtn.addEventListener("click", () => {
@@ -5605,6 +6969,10 @@
           state.heatmapError = null;
           if (state.view) syncChromeStatus(state.view);
           loadHeatmapUsage(true);
+        } else if (entry?.source === "requests") {
+          state.reqError = null;
+          if (state.view) syncChromeStatus(state.view);
+          loadRequestMetrics(true);
         } else if (entry?.source === "token") {
           state.tokenError = null;
           if (state.view) syncChromeStatus(state.view);
@@ -5625,6 +6993,8 @@
             state.uiError = null;
           } else if (entry.key === "heatmap") {
             state.heatmapError = null;
+          } else if (entry.key === "requests") {
+            state.reqError = null;
           }
         }
         syncChromeStatus(state.view);
@@ -6103,6 +7473,8 @@
           syncOverviewThumbs(true);
         } else if (state.activeView === "share") {
           syncShareThumbs(true);
+        } else if (state.activeView === "requests") {
+          syncRequestsThumbs(true);
         }
       });
     };

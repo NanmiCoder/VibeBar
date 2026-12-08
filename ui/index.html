@@ -209,6 +209,12 @@
               </svg>
               <span id="nav-models-label"></span>
             </button>
+            <button type="button" class="nav-pill" id="nav-requests" data-view="requests" role="tab" aria-selected="false">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                <path d="M1.8 9.2h2.7l1.8-4.8 2.3 7.0 1.8-3.5h3.8" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <span id="nav-requests-label"></span>
+            </button>
             <button type="button" class="nav-pill" id="nav-share" data-view="share" role="tab" aria-selected="false">
               <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
                 <path d="M8 2.4v7.1M5.2 5.2L8 2.4l2.8 2.8" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
@@ -388,6 +394,67 @@
             </div>
           </div>
         </div>
+      </section>
+
+      <!-- VIEW 2C: REQUESTS & SPEED TELEMETRY -->
+      <section class="view-pane hidden" id="view-requests" aria-label="Requests and Speed Telemetry">
+        <div class="req-rail">
+          <div class="req-controls-left">
+            <div class="share-seg share-seg-scope req-seg-scope" id="req-scope-seg" role="radiogroup" aria-label="CLI Scope">
+              <span class="seg-thumb" id="req-scope-thumb" aria-hidden="true"></span>
+              <button type="button" class="share-seg-btn active" data-req-scope="all" id="req-scope-all" role="radio" aria-checked="true">
+                <span id="req-scope-all-label"></span>
+              </button>
+              <button type="button" class="share-seg-btn" data-req-scope="antigravity" title="Antigravity" aria-label="Antigravity" role="radio" aria-checked="false">
+                <img class="share-mini-icon" src="./icons/antigravity-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">Agy</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-req-scope="codex" title="Codex" aria-label="Codex" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-codex" src="./icons/codex-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">Codex</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-req-scope="claude" title="Claude Code" aria-label="Claude Code" role="radio" aria-checked="false">
+                <img class="share-mini-icon" src="./icons/claude-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">Claude</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-req-scope="grok" title="Grok" aria-label="Grok" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-grok" src="./icons/grok-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">Grok</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-req-scope="kimi" title="Kimi Code" aria-label="Kimi Code" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-kimi" src="./icons/kimi-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">Kimi</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-req-scope="minimax" title="MiniMax" aria-label="MiniMax" role="radio" aria-checked="false">
+                <img class="share-mini-icon" src="./icons/minimax-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">MMX</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-req-scope="codebuddy" title="CodeBuddy" aria-label="CodeBuddy" role="radio" aria-checked="false">
+                <img class="share-mini-icon" src="./icons/codebuddy-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">Buddy</span>
+              </button>
+            </div>
+
+            <div class="share-seg share-seg-range req-seg-range" id="req-range-seg" role="radiogroup" aria-label="Time Range">
+              <span class="seg-thumb seg-thumb-light" id="req-range-thumb" aria-hidden="true"></span>
+              <button type="button" class="share-seg-btn share-range-btn" data-req-range="today" id="req-range-today" role="radio" aria-checked="false"></button>
+              <button type="button" class="share-seg-btn share-range-btn active" data-req-range="24h" id="req-range-24h" role="radio" aria-checked="true"></button>
+              <button type="button" class="share-seg-btn share-range-btn" data-req-range="7d" id="req-range-7d" role="radio" aria-checked="false"></button>
+              <button type="button" class="share-seg-btn share-range-btn" data-req-range="30d" id="req-range-30d" role="radio" aria-checked="false"></button>
+            </div>
+          </div>
+
+          <div class="req-controls-right">
+            <select class="req-model-select" id="req-model-select" aria-label="Model filter"></select>
+          </div>
+        </div>
+
+        <div class="req-top-grid">
+          <div class="req-kpi-grid" id="req-kpi-grid"></div>
+          <article class="bento-card req-trend-card" id="req-trend-card" data-spotlight="light"></article>
+        </div>
+
+        <article class="bento-card req-table-card" id="req-table-card" data-spotlight="light"></article>
       </section>
 
       <!-- VIEW 3: SETTINGS BENTO -->

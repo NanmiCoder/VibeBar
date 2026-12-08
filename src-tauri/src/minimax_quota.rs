@@ -948,7 +948,7 @@ fn parse_epoch_ms_local_date(ms: i64) -> Option<NaiveDate> {
         .map(|dt: DateTime<Utc>| dt.with_timezone(&Local).date_naive())
 }
 
-fn normalize_minimax_model(raw: Option<&str>) -> String {
+pub(crate) fn normalize_minimax_model(raw: Option<&str>) -> String {
     let trimmed = raw.unwrap_or("").trim();
     let stripped = trimmed
         .strip_prefix("minimax/")

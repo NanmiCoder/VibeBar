@@ -1116,7 +1116,7 @@ impl GeminiMessageLog {
 
 /// Parse either a legacy Gemini CLI `session-*.json` document or a modern `session-*.jsonl`
 /// append-only log (supporting `$set`, `$rewindTo`, and per-`id` message upserts).
-fn parse_gemini_session_document(data: &str) -> Option<Value> {
+pub(crate) fn parse_gemini_session_document(data: &str) -> Option<Value> {
     if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(data) {
         map.entry("messages")
             .or_insert_with(|| Value::Array(Vec::new()));
