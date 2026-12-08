@@ -17,6 +17,15 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Disables `agy`'s detached background auto-updater during VibeBar quota probes.
+/// Upstream `agy` (`google-antigravity/antigravity-cli` #942 / #1866 / #1046) strictly checks
+/// for the lowercase literal `"true"` (`"1"` and `"TRUE"` are ignored); without it, every
+/// probe >=15m after the previous check spawns a detached `--bg-updater` on Windows whose
+/// `agy --version` child allocates a visible console window even when VibeBar passes
+/// `CREATE_NO_WINDOW`.
+const AGY_DISABLE_AUTO_UPDATE_ENV: &str = "AGY_CLI_DISABLE_AUTO_UPDATE";
+const AGY_DISABLE_AUTO_UPDATE_VALUE: &str = "true";
+
 const PTY_ROWS: u16 = 55;
 const PTY_COLS: u16 = 180;
 const USAGE_AUTOCOMPLETE_RETRY_MS: u64 = 1800;
@@ -418,6 +427,7 @@ fn build_agy_command(
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLUMNS", PTY_COLS.to_string());
     cmd.env("LINES", PTY_ROWS.to_string());
+    cmd.env(AGY_DISABLE_AUTO_UPDATE_ENV, AGY_DISABLE_AUTO_UPDATE_VALUE);
     let path_env = augmented_path_env(agy_path);
     if !path_env.is_empty() {
         cmd.env("PATH", path_env);
@@ -1032,13 +1042,12 @@ fn spawn_pipe_reader<R: Read + Send + 'static>(mut pipe: R) -> PipeCapture {
     PipeCapture { buf, eof_rx: rx }
 }
 
-fn run_agy_headless_command(
+fn build_agy_headless_command(
     agy_path: &Path,
     sandbox_dir: &Path,
     args: &[&str],
-    timeout: Duration,
     proxy_plan: &crate::cli_proxy::CliProxyPlan,
-) -> Result<(bool, String, String), String> {
+) -> StdCommand {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
@@ -1079,6 +1088,7 @@ fn run_agy_headless_command(
 
     cmd.current_dir(sandbox_dir)
         .env("NO_COLOR", "1")
+        .env(AGY_DISABLE_AUTO_UPDATE_ENV, AGY_DISABLE_AUTO_UPDATE_VALUE)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1087,6 +1097,17 @@ fn run_agy_headless_command(
         cmd.env("PATH", path_env);
     }
     proxy_plan.apply_to_std_command(&mut cmd);
+    cmd
+}
+
+fn run_agy_headless_command(
+    agy_path: &Path,
+    sandbox_dir: &Path,
+    args: &[&str],
+    timeout: Duration,
+    proxy_plan: &crate::cli_proxy::CliProxyPlan,
+) -> Result<(bool, String, String), String> {
+    let mut cmd = build_agy_headless_command(agy_path, sandbox_dir, args, proxy_plan);
 
     let mut child = cmd
         .spawn()
@@ -2102,6 +2123,50 @@ Antigravity CLI 1.5.21
             cmdline,
             "\"\"C:\\Users\\100%Dev\\R&D\\agy.cmd\" --note \"50% used (test)\" \"\"\""
         );
+    }
+
+    #[test]
+    fn agy_commands_disable_cli_auto_updater_with_exact_lowercase_true() {
+        let proxy_plan = crate::cli_proxy::CliProxyPlan {
+            action: crate::cli_proxy::CliProxyAction::KeepInherited,
+        };
+        let sandbox = Path::new("/tmp/vibebar-sandbox");
+        let settings_file = Path::new("/tmp/vibebar-sandbox/sl-cfg.json");
+
+        for bin in [
+            Path::new("/usr/local/bin/agy"),
+            Path::new(r"C:\Users\dev\.local\bin\agy.exe"),
+            Path::new(r"C:\Users\dev\.local\bin\agy.cmd"),
+        ] {
+            for args in [&["usage", "--json"][..], &["--version"][..]] {
+                let headless = build_agy_headless_command(bin, sandbox, args, &proxy_plan);
+                let headless_val = headless.get_envs().find_map(|(k, v)| {
+                    if k == OsStr::new(AGY_DISABLE_AUTO_UPDATE_ENV) {
+                        Some(v)
+                    } else {
+                        None
+                    }
+                });
+                assert_eq!(
+                    headless_val,
+                    Some(Some(OsStr::new("true"))),
+                    "headless agy command ({args:?}) for {} must set AGY_CLI_DISABLE_AUTO_UPDATE=true",
+                    bin.display()
+                );
+            }
+
+            for settings in [None, Some(settings_file)] {
+                let pty = crate::cli_proxy::with_proxy_plan_override(proxy_plan.clone(), || {
+                    build_agy_command(bin, sandbox, settings)
+                });
+                assert_eq!(
+                    pty.get_env(AGY_DISABLE_AUTO_UPDATE_ENV),
+                    Some(OsStr::new("true")),
+                    "PTY agy command (settings={settings:?}) for {} must set AGY_CLI_DISABLE_AUTO_UPDATE=true",
+                    bin.display()
+                );
+            }
+        }
     }
 
     #[test]
