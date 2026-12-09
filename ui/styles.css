@@ -513,11 +513,10 @@ summary:focus-visible {
   color: var(--ink-3);
 }
 
-.sidebar-providers {
-  position: relative;
+.sidebar-providers-scroll {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   min-height: 0;
   flex: 1;
   overflow-y: auto;
@@ -526,20 +525,80 @@ summary:focus-visible {
   margin: 0 -3px;
 }
 
-.sidebar-providers::-webkit-scrollbar {
+.sidebar-providers-scroll::-webkit-scrollbar {
   width: 4px;
 }
 
-.sidebar-providers::-webkit-scrollbar-thumb {
+.sidebar-providers-scroll::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
   border-radius: 99px;
+}
+
+.sidebar-providers {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.sidebar-add-more-btn {
+  width: 100%;
+  flex-shrink: 0;
+  padding: 7px 9px;
+  border-radius: 12px;
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.sidebar-add-more-btn:hover {
+  background: var(--surface-soft);
+  border-color: var(--ink-3);
+  color: var(--ink);
+}
+
+.sidebar-add-more-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar-add-more-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.sidebar-add-more-icon {
+  width: 15px;
+  height: 15px;
+  padding: 1.5px;
+  border-radius: 5px;
+  background: var(--logo-well-bg);
+  border: 1px solid var(--logo-well-border);
+  object-fit: contain;
+  display: block;
 }
 
 .sidebar-active-thumb {
   position: absolute;
   top: 0;
-  left: 3px;
-  width: calc(100% - 6px);
+  left: 0;
+  width: 100%;
   height: 0;
   border-radius: 13px;
   background:
@@ -1680,8 +1739,10 @@ summary:focus-visible {
 }
 
 .install-cmd {
-  display: inline-block;
-  padding: 3px 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
   border-radius: var(--radius-pill);
   background: var(--surface-soft);
   border: 1px solid var(--border);
@@ -1691,17 +1752,110 @@ summary:focus-visible {
   -webkit-user-select: text;
   user-select: text;
   max-width: 100%;
+  min-width: 0;
+}
+
+.install-cmd-btn {
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.install-cmd-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--surface);
+}
+
+.install-cmd-btn.copied {
+  border-color: rgba(0, 188, 144, 0.45);
+  color: #009c77;
+}
+
+[data-theme="dark"] .install-cmd-btn.copied {
+  color: #34d399;
+}
+
+.install-cmd-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.install-cmd-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--ink-3);
+  transition: color 140ms ease;
+}
+
+.install-cmd-btn:hover .install-cmd-copy {
+  color: var(--ink);
+}
+
+.install-cmd-btn .cmd-icon-check {
+  display: none;
+}
+
+.install-cmd-btn.copied .cmd-icon-copy {
+  display: none;
+}
+
+.install-cmd-btn.copied .cmd-icon-check {
+  display: block;
+  color: #00bc90;
+}
+
+.install-cmd-btn.copied::after {
+  content: attr(data-copied-label);
+  font-family: var(--font);
+  font-size: 9.5px;
+  font-weight: 700;
+  flex-shrink: 0;
 }
 
 .gauge-state-actions {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-wrap: wrap;
   gap: 6px;
   margin-top: 2px;
+}
+
+.pill-btn-icon {
+  gap: 4px;
+}
+
+.pill-btn-icon .ext-arrow-icon {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.pill-btn-light.is-muted-feedback {
+  color: var(--ink-3);
+}
+
+.gauge-link-btn {
+  margin-top: 1px;
+  padding: 2px 6px;
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.gauge-link-btn:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 /* ==================== OBSIDIAN CARD (Clickable Spotlight Card) ==================== */
@@ -3681,6 +3835,14 @@ html[data-theme="dark"] .prov-vis-chip.active {
   min-width: 0;
 }
 
+.cli-path-status-cell {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
 .cli-path-detected {
   font-family: var(--mono);
   font-size: 10px;
@@ -3694,6 +3856,29 @@ html[data-theme="dark"] .prov-vis-chip.active {
 
 .cli-path-detected.found {
   color: var(--ink-2);
+}
+
+.cli-install-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  color: var(--ink-2);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.cli-install-link:hover {
+  background: var(--cta-bg);
+  border-color: var(--cta-bg);
+  color: var(--cta-ink);
 }
 
 .cli-path-input {
@@ -5307,11 +5492,15 @@ html[data-theme="dark"] .prov-vis-chip.active {
     overflow: hidden;
   }
   .install-cmd {
-    padding: 2px 8px;
+    padding: 2.5px 8px;
     font-size: 9.5px;
   }
   .gauge-state-actions {
     margin-top: 1px;
+  }
+  .gauge-link-btn {
+    font-size: 9.5px;
+    padding: 1px 4px;
   }
   .gauge-num {
     font-size: 26px;

@@ -32,86 +32,104 @@
     minimax: `<svg viewBox="-0.8 -0.8 25.6 25.6" width="15" height="15" aria-hidden="true"><path d="M16.278 2c1.156 0 2.093.927 2.093 2.07v12.501a.74.74 0 00.744.709.74.74 0 00.743-.709V9.099a2.06 2.06 0 012.071-2.049A2.06 2.06 0 0124 9.1v6.561a.649.649 0 01-.652.645.649.649 0 01-.653-.645V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v7.472a2.037 2.037 0 01-2.048 2.026 2.037 2.037 0 01-2.048-2.026v-12.5a.785.785 0 00-.788-.753.785.785 0 00-.789.752l-.001 15.904A2.037 2.037 0 0113.441 22a2.037 2.037 0 01-2.048-2.026V18.04c0-.356.292-.645.652-.645.36 0 .652.289.652.645v1.934c0 .263.142.506.372.638.23.131.514.131.744 0a.734.734 0 00.372-.638V4.07c0-1.143.937-2.07 2.093-2.07zm-5.674 0c1.156 0 2.093.927 2.093 2.07v11.523a.648.648 0 01-.652.645.648.648 0 01-.652-.645V4.07a.785.785 0 00-.789-.78.785.785 0 00-.789.78v14.013a2.06 2.06 0 01-2.07 2.048 2.06 2.06 0 01-2.071-2.048V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v3.8a2.06 2.06 0 01-2.071 2.049A2.06 2.06 0 010 12.9v-1.378c0-.357.292-.646.652-.646.36 0 .653.29.653.646V12.9c0 .418.343.757.766.757s.766-.339.766-.757V9.099a2.06 2.06 0 012.07-2.048 2.06 2.06 0 012.071 2.048v8.984c0 .419.343.758.767.758.423 0 .766-.339.766-.758V4.07c0-1.143.937-2.07 2.093-2.07z" fill="currentColor" fill-rule="nonzero"/></svg>`,
   };
 
+  const IS_WINDOWS =
+    typeof navigator !== "undefined" &&
+    /Win/i.test(navigator.platform || navigator.userAgent || "");
+
   const PROVIDER_META = {
     antigravity: {
       id: "antigravity",
       name: "Antigravity",
       shortName: "Agy",
       cliName: "agy",
+      iconSrc: "./icons/antigravity-color.svg",
       engineBadge: "Official agy CLI",
       engineBadgeZh: "官方 agy CLI",
       poolsBadge: "Local PTY",
       poolsBadgeZh: "本地 PTY",
       logHint: "~/.gemini",
-      installCmd: null,
+      installCmd: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+      installCmdWin: "irm https://antigravity.google/cli/install.ps1 | iex",
       loginCmd: "agy",
       customPathKey: "custom_agy_path",
       inputId: "opt-agy-path",
       dotId: "cli-dot-agy",
       statusId: "cli-status-agy",
+      installBtnId: "cli-install-agy",
     },
     codex: {
       id: "codex",
       name: "Codex",
       shortName: "Codex",
       cliName: "codex",
+      iconSrc: "./icons/codex-color.svg",
       engineBadge: "Codex app-server",
       engineBadgeZh: "Codex 官方协议",
       poolsBadge: "JSON-RPC",
       poolsBadgeZh: "JSON-RPC",
       logHint: "~/.codex/sessions",
       installCmd: "npm i -g @openai/codex",
+      installCmdWin: "npm i -g @openai/codex",
       loginCmd: "codex login",
       customPathKey: "custom_codex_path",
       inputId: "opt-codex-path",
       dotId: "cli-dot-codex",
       statusId: "cli-status-codex",
+      installBtnId: "cli-install-codex",
     },
     claude: {
       id: "claude",
       name: "Claude Code",
       shortName: "Claude",
       cliName: "claude",
+      iconSrc: "./icons/claude-color.svg",
       engineBadge: "Official claude CLI",
       engineBadgeZh: "官方 claude CLI",
       poolsBadge: "Official CLI",
       poolsBadgeZh: "官方 CLI",
       logHint: "~/.claude/projects",
-      installCmd: "npm i -g @anthropic-ai/claude-code",
+      installCmd: "curl -fsSL https://claude.ai/install.sh | bash",
+      installCmdWin: "irm https://claude.ai/install.ps1 | iex",
       loginCmd: "claude auth login",
       customPathKey: "custom_claude_path",
       inputId: "opt-claude-path",
       dotId: "cli-dot-claude",
       statusId: "cli-status-claude",
+      installBtnId: "cli-install-claude",
     },
     grok: {
       id: "grok",
       name: "Grok",
       shortName: "Grok",
       cliName: "grok",
+      iconSrc: "./icons/grok-color.svg",
       engineBadge: "Grok Build ACP",
       engineBadgeZh: "Grok 官方协议",
       poolsBadge: "JSON-RPC",
       poolsBadgeZh: "JSON-RPC",
       logHint: "~/.grok/sessions",
-      installCmd: null,
+      installCmd: "curl -fsSL https://x.ai/cli/install.sh | bash",
+      installCmdWin: "irm https://x.ai/cli/install.ps1 | iex",
       loginCmd: "grok login",
       customPathKey: "custom_grok_path",
       inputId: "opt-grok-path",
       dotId: "cli-dot-grok",
       statusId: "cli-status-grok",
+      installBtnId: "cli-install-grok",
     },
     kimi: {
       id: "kimi",
       name: "Kimi Code",
       shortName: "Kimi",
       cliName: "kimi",
+      iconSrc: "./icons/kimi-color.svg",
       engineBadge: "Official kimi CLI",
       engineBadgeZh: "官方 kimi CLI",
       poolsBadge: "Local PTY",
       poolsBadgeZh: "本地 PTY",
       logHint: "~/.kimi-code/sessions",
-      installCmd: null,
+      installCmd: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+      installCmdWin: "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
       loginCmd: "kimi",
       loginHintEn:
         "Kimi Code CLI is detected, but not signed in yet. Run `kimi` in your terminal, enter `/login`, then re-check:",
@@ -121,40 +139,47 @@
       inputId: "opt-kimi-path",
       dotId: "cli-dot-kimi",
       statusId: "cli-status-kimi",
+      installBtnId: "cli-install-kimi",
     },
     minimax: {
       id: "minimax",
       name: "MiniMax",
       shortName: "MMX",
       cliName: "mmx",
+      iconSrc: "./icons/minimax-color.svg",
       engineBadge: "Official mmx CLI",
       engineBadgeZh: "官方 mmx CLI",
       poolsBadge: "CLI JSON",
       poolsBadgeZh: "CLI JSON",
       logHint: "~/.minimax",
       installCmd: "npm i -g mmx-cli",
+      installCmdWin: "npm i -g mmx-cli",
       loginCmd: "mmx auth login",
       customPathKey: "custom_minimax_path",
       inputId: "opt-minimax-path",
       dotId: "cli-dot-minimax",
       statusId: "cli-status-minimax",
+      installBtnId: "cli-install-minimax",
     },
     codebuddy: {
       id: "codebuddy",
       name: "CodeBuddy",
       shortName: "Buddy",
       cliName: "codebuddy",
+      iconSrc: "./icons/codebuddy-color.svg",
       engineBadge: "Official codebuddy CLI",
       engineBadgeZh: "官方 codebuddy CLI",
       poolsBadge: "Local Logs",
       poolsBadgeZh: "本地日志",
       logHint: "~/.codebuddy/projects",
       installCmd: "npm i -g @tencent-ai/codebuddy-code",
+      installCmdWin: "npm i -g @tencent-ai/codebuddy-code",
       loginCmd: "codebuddy",
       customPathKey: "custom_codebuddy_path",
       inputId: "opt-codebuddy-path",
       dotId: "cli-dot-codebuddy",
       statusId: "cli-status-codebuddy",
+      installBtnId: "cli-install-codebuddy",
     },
   };
 
@@ -167,8 +192,9 @@
       navRequests: "Requests",
       navSettings: "Settings",
       sidebarProviders: "CLI Providers",
-      sidebarHiddenBadge: (n) => `+${n} hidden`,
-      sidebarManageTitle: "Restore hidden CLI providers in Settings",
+      sidebarHiddenBadge: (n) => `+${n} more`,
+      sidebarManageTitle: "Add or manage more CLI providers in Settings",
+      sidebarAddMore: "Add more CLIs",
       hideProviderTitle: (name) => `Hide ${name} from sidebar`,
       settingsVisibleProviders: "Visible CLI Providers",
       hideUninstalledBtn: "Hide Uninstalled",
@@ -260,17 +286,27 @@
       recheckBtn: "Re-check",
       cliNotFoundTitle: (name) => `${name} CLI not found`,
       cliNotFoundAgy:
-        "Install official Antigravity CLI (antigravity.google) & run `agy` to sign in, or set its path in Settings.",
+        "Zero-OAuth: install the official Antigravity CLI and run `agy` to sign in.",
       cliNotFoundGrok:
-        "Install official Grok Build CLI and run `grok login` to sign in, or set its path in Settings.",
+        "Zero-OAuth: install the official Grok Build CLI and run `grok login` to sign in.",
       cliNotFoundKimi:
-        "Install official Kimi Code CLI, run `kimi` and enter `/login` to sign in, or set its path in Settings.",
+        "Zero-OAuth: install the official Kimi Code CLI, run `kimi`, and enter `/login`.",
       cliNotFoundMinimax:
-        "Install official MiniMax CLI (`mmx`) and run `mmx auth login`, or set its path in Settings.",
+        "Zero-OAuth: install the official MiniMax CLI (`mmx`) and run `mmx auth login`.",
       cliNotFoundCodebuddy:
-        "Install official CodeBuddy CLI (`npm i -g @tencent-ai/codebuddy-code`) and run `codebuddy`, or set its path in Settings.",
+        "Zero-OAuth: install the official CodeBuddy CLI and run `codebuddy` to sign in.",
       cliNotFoundInstall: (name, loginCmd) =>
-        `Install official ${name} CLI and run \`${loginCmd}\` to sign in, or set a custom path in Settings.`,
+        `Zero-OAuth: install the official ${name} CLI and run \`${loginCmd}\` to sign in.`,
+      installGuideBtn: "Install Guide",
+      installGuideTitle: (name) => `Open official ${name} CLI installation page`,
+      installShortBtn: "Install",
+      recheckCliBtn: "Re-check",
+      recheckingCliBtn: "Checking…",
+      stillNotFoundBtn: "Not found yet",
+      setCustomPathLink: "Already installed? Set CLI path",
+      copyCmdTitle: (cmd) => `Click to copy: ${cmd}`,
+      copiedShort: "Copied",
+      openInstallFailed: (e) => `Could not open install page: ${e}`,
       cliNotLoggedInTitle: (name) => `Sign in to ${name}`,
       cliNotLoggedInDesc: (name, loginCmd) =>
         `${name} CLI is detected, but not signed in yet. Run the command below in your terminal, then re-check:`,
@@ -293,7 +329,7 @@
       obsidianLocalOnly: "Local",
       obsidianLocalOnlySub: "Offline logs · /cost",
       obsidianNotInstalled: "Not installed",
-      obsidianNotInstalledSub: "Set up in Settings",
+      obsidianNotInstalledSub: "Install official CLI",
       obsidianDetectedClis: (n) =>
         n === 1 ? "1 official CLI ready" : `${n} official CLIs ready`,
       obsidianReady: "Ready for first check",
@@ -570,8 +606,9 @@
       navRequests: "请求",
       navSettings: "设置",
       sidebarProviders: "CLI 厂商",
-      sidebarHiddenBadge: (n) => `+${n} 已隐藏`,
-      sidebarManageTitle: "在设置中恢复或管理已隐藏的 CLI 厂商",
+      sidebarHiddenBadge: (n) => `+${n} 更多`,
+      sidebarManageTitle: "在设置中按需添加或管理更多 CLI 厂商",
+      sidebarAddMore: "添加更多 CLI",
       hideProviderTitle: (name) => `从侧边栏隐藏 ${name}`,
       settingsVisibleProviders: "显示 CLI 厂商",
       hideUninstalledBtn: "隐藏未安装",
@@ -663,17 +700,27 @@
       recheckBtn: "重新检查",
       cliNotFoundTitle: (name) => `未检测到 ${name} CLI`,
       cliNotFoundAgy:
-        "请先安装官方 Antigravity CLI（antigravity.google）并运行 agy 登录，或在设置中指定路径。",
+        "零 OAuth 架构：需先安装官方 Antigravity CLI 并运行 `agy` 登录后即可查询额度。",
       cliNotFoundGrok:
-        "请先安装官方 Grok Build CLI 并运行 `grok login` 登录，或在设置中手动指定路径。",
+        "零 OAuth 架构：需先安装官方 Grok Build CLI 并运行 `grok login` 登录后即可查询额度。",
       cliNotFoundKimi:
-        "请先安装官方 Kimi Code CLI，运行 `kimi` 并输入 `/login` 登录，或在设置中手动指定路径。",
+        "零 OAuth 架构：需先安装官方 Kimi Code CLI，运行 `kimi` 后输入 `/login` 登录。",
       cliNotFoundMinimax:
-        "请先安装官方 MiniMax CLI（`mmx`）并运行 `mmx auth login` 登录，或在设置中手动指定路径。",
+        "零 OAuth 架构：需先安装官方 MiniMax CLI（`mmx`）并运行 `mmx auth login` 登录。",
       cliNotFoundCodebuddy:
-        "请先安装官方 CodeBuddy CLI（`npm i -g @tencent-ai/codebuddy-code`），或在设置中手动指定路径。",
+        "零 OAuth 架构：需先安装官方 CodeBuddy CLI 并运行 `codebuddy` 登录后即可统计本地用量。",
       cliNotFoundInstall: (name, loginCmd) =>
-        `请先安装官方 ${name} CLI 并运行 \`${loginCmd}\` 登录，或在设置中手动指定路径。`,
+        `零 OAuth 架构：需先安装官方 ${name} CLI 并运行 \`${loginCmd}\` 登录后即可查询额度。`,
+      installGuideBtn: "前往官网安装",
+      installGuideTitle: (name) => `打开 ${name} 官方 CLI 安装页面`,
+      installShortBtn: "安装",
+      recheckCliBtn: "重新检测",
+      recheckingCliBtn: "检测中…",
+      stillNotFoundBtn: "暂未检测到",
+      setCustomPathLink: "已安装？手动指定 CLI 路径",
+      copyCmdTitle: (cmd) => `点击复制命令：${cmd}`,
+      copiedShort: "已复制",
+      openInstallFailed: (e) => `无法打开官网安装页：${e}`,
       cliNotLoggedInTitle: (name) => `尚未登录 ${name}`,
       cliNotLoggedInDesc: (name, loginCmd) =>
         `已检测到 ${name} CLI，但当前未登录账号。请先在终端运行下方命令完成登录，再点击重新检查：`,
@@ -696,7 +743,7 @@
       obsidianLocalOnly: "纯离线",
       obsidianLocalOnlySub: "本地日志 · 对齐 /cost",
       obsidianNotInstalled: "未安装",
-      obsidianNotInstalledSub: "可在设置中配置",
+      obsidianNotInstalledSub: "需安装官方 CLI",
       obsidianDetectedClis: (n) => `已检测到 ${n} 个官方 CLI`,
       obsidianReady: "等待首次查询",
       obsidianDetailTitle: "查看全部模型明细",
@@ -1041,6 +1088,9 @@
     lastContentView: "overview", // "overview" | "models" | "share"
     settingsTab: "general", // "general" | "menubar" | "clis"
     settingsTabThumbInitialized: false,
+    recheckNotFoundPid: null,
+    recheckNotFoundUntil: 0,
+    recheckNotFoundTimer: null,
     lastCustomTrayProviders: [],
     gaugeWindow: "weekly", // "weekly" | "5h" (weekly prioritized by default)
     tokenScope: "current", // "current" | "all"
@@ -1495,6 +1545,155 @@
       };
     }
     return base;
+  }
+
+  function getProviderInstallCmd(meta) {
+    if (!meta) return null;
+    if (IS_WINDOWS && meta.installCmdWin) return meta.installCmdWin;
+    return meta.installCmd || null;
+  }
+
+  function getCliNotFoundGuidance(activePid, meta, dict) {
+    if (activePid === "antigravity") return dict.cliNotFoundAgy;
+    if (activePid === "grok") return dict.cliNotFoundGrok;
+    if (activePid === "kimi") return dict.cliNotFoundKimi;
+    if (activePid === "minimax") return dict.cliNotFoundMinimax;
+    if (activePid === "codebuddy") return dict.cliNotFoundCodebuddy;
+    return dict.cliNotFoundInstall(meta.name, meta.loginCmd);
+  }
+
+  function buildExternalArrowSvg(size = 11) {
+    return `<svg class="ext-arrow-icon" viewBox="0 0 14 14" width="${size}" height="${size}" fill="none" aria-hidden="true"><path d="M4.2 9.8 9.8 4.2M5.4 4.2h4.4v4.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  }
+
+  function buildCopyCmdButtonHtml(cmd, dict) {
+    if (!cmd) return "";
+    const title = dict.copyCmdTitle(cmd);
+    return `
+      <button type="button" class="install-cmd install-cmd-btn" data-copy-cmd="${escapeHtml(cmd)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">
+        <span class="install-cmd-text">${escapeHtml(cmd)}</span>
+        <span class="install-cmd-copy" aria-hidden="true">
+          <svg class="cmd-icon-copy" viewBox="0 0 16 16" width="11" height="11" fill="none">
+            <rect x="5.4" y="5.4" width="7.8" height="7.8" rx="1.7" stroke="currentColor" stroke-width="1.45"/>
+            <path d="M10.6 5.4V3.9c0-.9-.7-1.6-1.6-1.6H3.9c-.9 0-1.6.7-1.6 1.6V9c0 .9.7 1.6 1.6 1.6h1.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
+          </svg>
+          <svg class="cmd-icon-check" viewBox="0 0 16 16" width="11" height="11" fill="none">
+            <path d="M3.4 8.4l3 3 6.2-6.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+      </button>
+    `;
+  }
+
+  async function copyTextToClipboard(text) {
+    const value = String(text || "");
+    if (!value) return false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(value);
+        return true;
+      } catch (_) {
+        // Fallback for WebViews where Clipboard API requires additional permission.
+      }
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = value;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      ta.style.pointerEvents = "none";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return !!ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function wireCopyCmdButtons(rootEl) {
+    if (!rootEl) return;
+    rootEl.querySelectorAll(".install-cmd-btn[data-copy-cmd]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const cmd = btn.dataset.copyCmd || "";
+        const ok = await copyTextToClipboard(cmd);
+        if (!ok) return;
+        const dict = t();
+        btn.classList.add("copied");
+        btn.dataset.copiedLabel = dict.copiedShort;
+        if (btn._copyResetTimer) {
+          clearTimeout(btn._copyResetTimer);
+        }
+        btn._copyResetTimer = setTimeout(() => {
+          btn.classList.remove("copied");
+          delete btn.dataset.copiedLabel;
+          btn._copyResetTimer = null;
+        }, 1600);
+      });
+    });
+  }
+
+  async function handleOpenInstallPage(providerId) {
+    const pid = providerId || getActiveProvider();
+    try {
+      await invoke("open_provider_install_page", {
+        provider: pid,
+        lang: state.lang,
+      });
+    } catch (err) {
+      state.uiError = t().openInstallFailed(err);
+      syncChromeStatus(state.view);
+    }
+  }
+
+  async function handleRecheckMissingCli(providerId, btnEl) {
+    const pid = providerId || getActiveProvider();
+    const dict = t();
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = dict.recheckingCliBtn;
+    }
+    const startedAt = Date.now();
+    try {
+      await handleManualRefresh();
+      const latest = await invoke("get_state");
+      if (latest) {
+        renderAll(latest);
+      }
+      const pState = getProviderState(latest || state.view, pid);
+      if (!pState?.detected_path) {
+        const elapsed = Date.now() - startedAt;
+        if (elapsed < 260) {
+          await new Promise((r) => setTimeout(r, 260 - elapsed));
+        }
+        state.recheckNotFoundPid = pid;
+        state.recheckNotFoundUntil = Date.now() + 1800;
+        if (state.recheckNotFoundTimer) {
+          clearTimeout(state.recheckNotFoundTimer);
+        }
+        if (state.view) {
+          renderGaugeCard(state.view);
+          if (state.activeView === "models") {
+            renderModelsView(state.view);
+          }
+        }
+        state.recheckNotFoundTimer = setTimeout(() => {
+          state.recheckNotFoundPid = null;
+          state.recheckNotFoundUntil = 0;
+          state.recheckNotFoundTimer = null;
+          if (state.view) {
+            renderGaugeCard(state.view);
+            if (state.activeView === "models") {
+              renderModelsView(state.view);
+            }
+          }
+        }, 1800);
+      }
+    } catch (_) {
+      // handleManualRefresh already surfaces unexpected errors.
+    }
   }
 
   function getProviderState(view, providerId) {
@@ -2127,6 +2326,29 @@
       }
     }
 
+    const addMoreBtn = $("btn-add-more-providers");
+    if (addMoreBtn) {
+      if (hidden.length > 0) {
+        const lbl = $("sidebar-add-more-label");
+        if (lbl) lbl.textContent = dict.sidebarAddMore;
+        const iconsEl = $("sidebar-add-more-icons");
+        if (iconsEl) {
+          iconsEl.innerHTML = hidden
+            .slice(0, 4)
+            .map((pid) => {
+              const m = getProviderMeta(pid);
+              return `<img class="sidebar-add-more-icon" src="${escapeHtml(m.iconSrc)}" width="12" height="12" alt="" />`;
+            })
+            .join("");
+        }
+        addMoreBtn.title = dict.sidebarManageTitle;
+        addMoreBtn.setAttribute("aria-label", dict.sidebarManageTitle);
+        addMoreBtn.classList.remove("hidden");
+      } else {
+        addMoreBtn.classList.add("hidden");
+      }
+    }
+
     PROVIDERS.forEach((pid) => {
       const btn = $(`prov-${pid}`);
       const dot = $(`prov-dot-${pid}`);
@@ -2634,7 +2856,7 @@
           </span>
           <span class="gauge-state-title">${escapeHtml(dict.cliNotLoggedInTitle(meta.name))}</span>
           <p class="gauge-empty-sub">${escapeHtml(loginDesc)}</p>
-          <code class="install-cmd" title="${escapeHtml(meta.loginCmd)}">${escapeHtml(meta.loginCmd)}</code>
+          ${buildCopyCmdButtonHtml(meta.loginCmd, dict)}
           <div class="gauge-state-actions">
             <button type="button" class="pill-btn-dark pill-btn-sm" id="btn-inline-check" ${pState?.refreshing ? "disabled" : ""}>
               ${escapeHtml(pState?.refreshing ? dict.checkingBtn(meta.cliName) : dict.recheckBtn)}
@@ -2642,6 +2864,7 @@
           </div>
         </div>
       `;
+      wireCopyCmdButtons(card);
       const btn = $("btn-inline-check");
       if (btn) btn.addEventListener("click", () => handleManualRefresh());
       return;
@@ -2731,20 +2954,15 @@
     // Case 2: CLI not installed & no cached quota
     if (!primary && !pState?.detected_path) {
       state.lastGaugePct = null;
-      const guidance = meta.installCmd
-        ? dict.cliNotFoundInstall(meta.name, meta.loginCmd)
-        : activePid === "grok"
-          ? dict.cliNotFoundGrok
-          : activePid === "kimi"
-            ? dict.cliNotFoundKimi
-            : activePid === "minimax"
-              ? dict.cliNotFoundMinimax
-              : activePid === "codebuddy"
-                ? dict.cliNotFoundCodebuddy
-                : dict.cliNotFoundAgy;
-      const setupCmd = meta.installCmd
-        ? `${meta.installCmd} && ${meta.loginCmd}`
-        : meta.loginCmd;
+      const guidance = getCliNotFoundGuidance(activePid, meta, dict);
+      const installCmd = getProviderInstallCmd(meta);
+      const showNotFoundFeedback =
+        state.recheckNotFoundPid === activePid && Date.now() < state.recheckNotFoundUntil;
+      const recheckLabel = pState?.refreshing
+        ? dict.recheckingCliBtn
+        : showNotFoundFeedback
+          ? dict.stillNotFoundBtn
+          : dict.recheckCliBtn;
       card.innerHTML = `
         <div class="card-head">
           <h2 class="card-title">${escapeHtml(dict.gaugeTitle)}</h2>
@@ -2759,14 +2977,32 @@
           </span>
           <span class="gauge-state-title">${escapeHtml(dict.cliNotFoundTitle(meta.name))}</span>
           <p class="gauge-empty-sub">${escapeHtml(guidance)}</p>
-          ${setupCmd ? `<code class="install-cmd" title="${escapeHtml(setupCmd)}">${escapeHtml(setupCmd)}</code>` : ""}
+          ${buildCopyCmdButtonHtml(installCmd, dict)}
           <div class="gauge-state-actions">
-            <button type="button" class="pill-btn-dark pill-btn-sm" id="btn-inline-settings">
-              ${escapeHtml(dict.openSettingsBtn)}
+            <button type="button" class="pill-btn-dark pill-btn-sm pill-btn-icon" id="btn-inline-install" title="${escapeHtml(dict.installGuideTitle(meta.name))}">
+              <span>${escapeHtml(dict.installGuideBtn)}</span>
+              ${buildExternalArrowSvg(11)}
+            </button>
+            <button type="button" class="pill-btn-light pill-btn-sm ${showNotFoundFeedback ? "is-muted-feedback" : ""}" id="btn-inline-recheck" ${pState?.refreshing ? "disabled" : ""}>
+              ${escapeHtml(recheckLabel)}
             </button>
           </div>
+          <button type="button" class="gauge-link-btn" id="btn-inline-settings">
+            ${escapeHtml(dict.setCustomPathLink)}
+          </button>
         </div>
       `;
+      wireCopyCmdButtons(card);
+      const installBtn = $("btn-inline-install");
+      if (installBtn) {
+        installBtn.addEventListener("click", () => handleOpenInstallPage(activePid));
+      }
+      const recheckBtn = $("btn-inline-recheck");
+      if (recheckBtn) {
+        recheckBtn.addEventListener("click", () =>
+          handleRecheckMissingCli(activePid, recheckBtn)
+        );
+      }
       const settingsBtn = $("btn-inline-settings");
       if (settingsBtn) {
         settingsBtn.addEventListener("click", () =>
@@ -4464,11 +4700,14 @@
     const shouldStagger =
       (forceAnim || state.animateNextModels) && !prefersReducedMotion();
 
+    const showNotFoundFeedback =
+      state.recheckNotFoundPid === activePid && Date.now() < state.recheckNotFoundUntil;
     const groups = snap?.groups || [];
     const poolsRenderKey = JSON.stringify([
       state.lang,
       activePid,
       !!pState?.refreshing,
+      showNotFoundFeedback,
       pState?.detected_path || "",
       pState?.last_error || "",
       snap?.plan || "",
@@ -4498,12 +4737,13 @@
           <div class="inline-state-box">
             <span class="gauge-state-title">${escapeHtml(dict.cliNotLoggedInTitle(meta.name))}</span>
             <span>${escapeHtml(loginDesc)}</span>
-            <code class="install-cmd" title="${escapeHtml(meta.loginCmd)}">${escapeHtml(meta.loginCmd)}</code>
+            ${buildCopyCmdButtonHtml(meta.loginCmd, dict)}
             <button type="button" class="pill-btn-dark pill-btn-sm" id="btn-models-check" ${pState?.refreshing ? "disabled" : ""}>
               ${escapeHtml(pState?.refreshing ? dict.checkingBtn(meta.cliName) : dict.recheckBtn)}
             </button>
           </div>
         `;
+        wireCopyCmdButtons(poolsCard);
         const btn = $("btn-models-check");
         if (btn) btn.addEventListener("click", () => handleManualRefresh());
       } else if (balInfo || isApiKeyMode(snap) || isTeamNoPersonalQuota(snap) || isLocalTokenOnlyMode(snap)) {
@@ -4550,17 +4790,13 @@
           </div>
         `;
       } else if (!groups.length && !pState?.detected_path) {
-        const guidance = meta.installCmd
-          ? dict.cliNotFoundInstall(meta.name, meta.loginCmd)
-          : activePid === "grok"
-            ? dict.cliNotFoundGrok
-            : activePid === "kimi"
-              ? dict.cliNotFoundKimi
-              : activePid === "minimax"
-                ? dict.cliNotFoundMinimax
-                : activePid === "codebuddy"
-                  ? dict.cliNotFoundCodebuddy
-                  : dict.cliNotFoundAgy;
+        const guidance = getCliNotFoundGuidance(activePid, meta, dict);
+        const installCmd = getProviderInstallCmd(meta);
+        const recheckLabel = pState?.refreshing
+          ? dict.recheckingCliBtn
+          : showNotFoundFeedback
+            ? dict.stillNotFoundBtn
+            : dict.recheckCliBtn;
         poolsCard.innerHTML = `
           <div class="card-head">
             <h2 class="card-title">${escapeHtml(dict.poolsCardTitle)}</h2>
@@ -4569,10 +4805,32 @@
           <div class="inline-state-box">
             <span class="gauge-state-title">${escapeHtml(dict.cliNotFoundTitle(meta.name))}</span>
             <span>${escapeHtml(guidance)}</span>
-            ${meta.installCmd ? `<code class="install-cmd">${escapeHtml(meta.installCmd)}</code>` : ""}
-            <button type="button" class="pill-btn-dark pill-btn-sm" id="btn-models-settings">${escapeHtml(dict.openSettingsBtn)}</button>
+            ${buildCopyCmdButtonHtml(installCmd, dict)}
+            <div class="gauge-state-actions">
+              <button type="button" class="pill-btn-dark pill-btn-sm pill-btn-icon" id="btn-models-install" title="${escapeHtml(dict.installGuideTitle(meta.name))}">
+                <span>${escapeHtml(dict.installGuideBtn)}</span>
+                ${buildExternalArrowSvg(11)}
+              </button>
+              <button type="button" class="pill-btn-light pill-btn-sm ${showNotFoundFeedback ? "is-muted-feedback" : ""}" id="btn-models-recheck" ${pState?.refreshing ? "disabled" : ""}>
+                ${escapeHtml(recheckLabel)}
+              </button>
+            </div>
+            <button type="button" class="gauge-link-btn" id="btn-models-settings">
+              ${escapeHtml(dict.setCustomPathLink)}
+            </button>
           </div>
         `;
+        wireCopyCmdButtons(poolsCard);
+        const installBtn = $("btn-models-install");
+        if (installBtn) {
+          installBtn.addEventListener("click", () => handleOpenInstallPage(activePid));
+        }
+        const recheckBtn = $("btn-models-recheck");
+        if (recheckBtn) {
+          recheckBtn.addEventListener("click", () =>
+            handleRecheckMissingCli(activePid, recheckBtn)
+          );
+        }
         const btn = $("btn-models-settings");
         if (btn) {
           btn.addEventListener("click", () =>
@@ -5136,9 +5394,14 @@
     document.querySelectorAll("#provider-vis-chips .prov-vis-chip").forEach((btn) => {
       const pid = btn.dataset.visProvider;
       const isVisible = !hiddenProvs.includes(pid);
+      const meta = getProviderMeta(pid);
+      const pState = getProviderState(view, pid);
       btn.classList.toggle("active", isVisible);
       btn.setAttribute("aria-pressed", String(isVisible));
       btn.disabled = isVisible && visibleProvs.length <= 1;
+      btn.title = pState?.detected_path
+        ? `${meta.name} · ${pState.detected_path}`
+        : `${meta.name} · ${dict.cliNotDetected}`;
     });
 
     const uninstalledVisible = visibleProvs.filter(
@@ -5169,6 +5432,7 @@
       const input = $(meta.inputId);
       const dot = $(meta.dotId);
       const statusEl = $(meta.statusId);
+      const installBtn = $(meta.installBtnId);
       const customPath = String(s[meta.customPathKey] || "").trim();
       if (customPath) customCount += 1;
       if (pState?.detected_path) detectedCount += 1;
@@ -5193,6 +5457,16 @@
           statusEl.textContent = dict.cliNotDetected;
           statusEl.title = "";
           statusEl.classList.remove("found");
+        }
+      }
+      if (installBtn) {
+        if (pState?.detected_path) {
+          installBtn.classList.add("hidden");
+        } else {
+          installBtn.innerHTML = `<span>${escapeHtml(dict.installShortBtn)}</span>${buildExternalArrowSvg(10)}`;
+          installBtn.title = dict.installGuideTitle(meta.name);
+          installBtn.setAttribute("aria-label", dict.installGuideTitle(meta.name));
+          installBtn.classList.remove("hidden");
         }
       }
     });
@@ -5775,7 +6049,7 @@
     const s = view?.settings || {};
     const u = state.updateStatus;
 
-    const curVer = u?.current_version || "0.1.12";
+    const curVer = u?.current_version || "0.1.13";
     const versionBadge = $("badge-update-version");
     const hasAvailableVersion = !!u?.available_version;
     const hasUpdate =
@@ -7807,6 +8081,19 @@
     if (manageProvsBtn) {
       manageProvsBtn.addEventListener("click", () => openSettingsTab("clis"));
     }
+
+    const addMoreProvsBtn = $("btn-add-more-providers");
+    if (addMoreProvsBtn) {
+      addMoreProvsBtn.addEventListener("click", () => openSettingsTab("clis"));
+    }
+
+    document
+      .querySelectorAll(".cli-install-link[data-install-provider]")
+      .forEach((btn) => {
+        btn.addEventListener("click", () => {
+          handleOpenInstallPage(btn.dataset.installProvider);
+        });
+      });
 
     const settingsTabList = $("settings-tabs");
     if (settingsTabList) {

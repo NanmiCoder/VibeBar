@@ -34,9 +34,10 @@ jobs:
           sparse-checkout: |
             src-tauri/tauri.conf.json
             src-tauri/Cargo.toml
+            release-notes/*
           sparse-checkout-cone-mode: false
 
-      - name: Verify release version parity
+      - name: Verify release version parity & release notes
         shell: bash
         env:
           RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
@@ -62,6 +63,13 @@ jobs:
                       f"Release tag mismatch: tag={tag} (v{tag_ver}) vs tauri.conf.json={conf_ver}. "
                       "Bump src-tauri/tauri.conf.json and src-tauri/Cargo.toml before tagging."
                   )
+              notes_path = os.path.join("release-notes", f"v{tag_ver}.md")
+              if not os.path.isfile(notes_path) or not open(notes_path, encoding="utf-8").read().strip():
+                  sys.exit(
+                      f"Missing or empty release notes file: {notes_path}. "
+                      "Create release-notes/v<version>.md before tagging a release."
+                  )
+              print(f"Release notes verified: {notes_path}")
           print(f"Release version parity OK: v{conf_ver}")
           PY
 
@@ -383,6 +391,13 @@ jobs:
     if: github.ref_type == 'tag' || inputs.tag != ''
 
     steps:
+      - name: Checkout release notes
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            release-notes/*
+          sparse-checkout-cone-mode: false
+
       - name: Download all platform bundles
         uses: actions/download-artifact@v4
         with:
@@ -440,9 +455,16 @@ jobs:
               platforms["windows-x86_64"] = platforms["windows-x86_64-nsis"]
           platforms["windows-aarch64"] = platforms["windows-aarch64-nsis"]
 
+          notes_file = os.path.join("release-notes", f"v{version}.md")
+          updater_notes = f"VibeBar {tag}"
+          if os.path.isfile(notes_file):
+              raw_notes = open(notes_file, "r", encoding="utf-8").read().strip()
+              if raw_notes:
+                  updater_notes = raw_notes
+
           manifest = {
               "version": version,
-              "notes": f"VibeBar {tag}",
+              "notes": updater_notes,
               "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "platforms": platforms,
           }
@@ -464,28 +486,26 @@ jobs:
         id: notes
         shell: bash
         env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
           MACOS_NOTARIZED: ${{ needs.signing-preflight.outputs.macos_notarized }}
           MACOS_SIGNED: ${{ needs.signing-preflight.outputs.macos_signed }}
         run: |
-          cat > release-body.md <<'EOF'
-          ## VibeBar Desktop Release
-
-          Zero-OAuth multi-CLI quota monitor & offline local token usage tracker for Antigravity, Codex, Claude Code, and Grok (Rust + Tauri v2).
-
-          ### Included Builds
-          - **macOS Apple Silicon (M1/M2/M3/M4)**: `VibeBar_*_aarch64.dmg`
-          - **macOS Intel**: `VibeBar_*_x64.dmg`
-          - **Windows Intel/AMD (x64)**: `.msi` / `-setup.exe`
-          - **Windows ARM64**: `arm64-setup.exe`
-          - **Checksums**: `SHA256SUMS.txt`
-
-          EOF
-          if [ "$MACOS_NOTARIZED" = "true" ]; then
-            echo "> **macOS**: Signed with Apple Developer ID and notarized by Apple — ready to open directly with Gatekeeper." >> release-body.md
-          elif [ "$MACOS_SIGNED" = "true" ]; then
-            echo "> **macOS**: Signed with Apple Developer ID (notarization skipped for this build)." >> release-body.md
-          else
-            echo "> **macOS note**: Unsigned open-source builds may show a Gatekeeper prompt on first launch. Right-click \`VibeBar.app\` -> Open (or run \`xattr -cr /Applications/VibeBar.app\`)." >> release-body.md
+          set -euo pipefail
+          TAG_VER="${RELEASE_TAG#v}"
+          TAG_VER="${TAG_VER#V}"
+          NOTES_FILE="release-notes/v${TAG_VER}.md"
+          if [ ! -f "$NOTES_FILE" ] || [ ! -s "$NOTES_FILE" ]; then
+            echo "::error::Missing or empty release notes file: $NOTES_FILE"
+            exit 1
+          fi
+          cp "$NOTES_FILE" release-body.md
+          if [ "$MACOS_NOTARIZED" != "true" ]; then
+            echo "" >> release-body.md
+            if [ "$MACOS_SIGNED" = "true" ]; then
+              echo "> **macOS build note**: Signed with Apple Developer ID (notarization skipped for this build)." >> release-body.md
+            else
+              echo "> **macOS build note**: Unsigned build — right-click \`VibeBar.app\` -> Open (or run \`xattr -cr /Applications/VibeBar.app\`)." >> release-body.md
+            fi
           fi
 
       - name: Publish GitHub Release

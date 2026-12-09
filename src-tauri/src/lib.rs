@@ -489,6 +489,32 @@ fn choose_default_provider(
     }
 }
 
+/// On a brand-new install (no persisted `settings.json`), keep the sidebar focused on the
+/// three major global CLIs (Antigravity, Codex, Claude Code) plus any other CLI that is
+/// already installed on this machine. Uninstalled secondary CLIs start hidden and can be
+/// enabled on demand from the sidebar's "Add more CLIs" button or Settings.
+fn choose_initial_hidden_providers(
+    grok_detected: bool,
+    kimi_detected: bool,
+    minimax_detected: bool,
+    codebuddy_detected: bool,
+) -> Vec<String> {
+    let mut hidden = Vec::new();
+    if !grok_detected {
+        hidden.push(PROVIDER_GROK.to_string());
+    }
+    if !kimi_detected {
+        hidden.push(PROVIDER_KIMI.to_string());
+    }
+    if !minimax_detected {
+        hidden.push(PROVIDER_MINIMAX.to_string());
+    }
+    if !codebuddy_detected {
+        hidden.push(PROVIDER_CODEBUDDY.to_string());
+    }
+    hidden
+}
+
 fn provider_display_name(provider: &str) -> &'static str {
     match provider {
         PROVIDER_CODEX => "Codex",
@@ -3941,6 +3967,52 @@ fn open_release_page() -> Result<(), String> {
     open_external_url(GITHUB_RELEASES_LATEST_URL)
 }
 
+fn provider_install_url(provider: &str, lang: &str) -> &'static str {
+    let is_zh = lang.trim().to_ascii_lowercase().starts_with("zh");
+    match storage::normalize_provider(provider) {
+        PROVIDER_ANTIGRAVITY => "https://antigravity.google/download",
+        PROVIDER_CODEX => "https://developers.openai.com/codex/cli",
+        PROVIDER_CLAUDE => {
+            if is_zh {
+                "https://code.claude.com/docs/zh-CN/quickstart"
+            } else {
+                "https://code.claude.com/docs/en/quickstart"
+            }
+        }
+        PROVIDER_GROK => "https://grok.com/build",
+        PROVIDER_KIMI => {
+            if is_zh {
+                "https://www.kimi.com/code/docs/kimi-code-cli/guides/getting-started"
+            } else {
+                "https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started"
+            }
+        }
+        PROVIDER_MINIMAX => "https://github.com/MiniMax-AI/cli",
+        PROVIDER_CODEBUDDY => {
+            if is_zh {
+                "https://www.codebuddy.cn/docs/cli/quickstart"
+            } else {
+                "https://www.codebuddy.ai/docs/cli/quickstart"
+            }
+        }
+        _ => "https://antigravity.google/download",
+    }
+}
+
+#[tauri::command]
+fn open_provider_install_page(
+    state: State<'_, AppStateHandle>,
+    provider: String,
+    lang: Option<String>,
+) -> Result<(), String> {
+    let effective_lang = lang
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| state.effective_lang());
+    open_external_url(provider_install_url(&provider, effective_lang))
+}
+
 #[tauri::command]
 async fn get_update_status(
     app: AppHandle,
@@ -4283,6 +4355,12 @@ pub fn run() {
             detect_provider_binary(PROVIDER_MINIMAX, &initial_settings).is_some();
         let codebuddy_detected =
             detect_provider_binary(PROVIDER_CODEBUDDY, &initial_settings).is_some();
+        initial_settings.hidden_providers = choose_initial_hidden_providers(
+            grok_detected,
+            kimi_detected,
+            minimax_detected,
+            codebuddy_detected,
+        );
         initial_settings.active_provider = choose_default_provider(
             false,
             &initial_settings.active_provider,
@@ -4295,6 +4373,7 @@ pub fn run() {
             codebuddy_detected,
         )
         .to_string();
+        initial_settings = initial_settings.sanitize();
     }
 
     let mut initial_providers = BTreeMap::new();
@@ -4753,6 +4832,7 @@ pub fn run() {
             open_main_from_toast,
             open_github_repo,
             open_release_page,
+            open_provider_install_page,
             get_update_status,
             check_for_updates,
             download_and_install_update,
@@ -4886,6 +4966,85 @@ mod tests {
             choose_default_provider(true, "codebuddy", true, true, true, true, true, true, false),
             PROVIDER_CODEBUDDY
         );
+    }
+
+    #[test]
+    fn initial_hidden_providers_defaults_to_global_three_plus_detected() {
+        // Fresh machine with nothing installed: hide the 4 secondary CLIs, keep Antigravity/Codex/Claude visible.
+        assert_eq!(
+            choose_initial_hidden_providers(false, false, false, false),
+            vec!["grok", "kimi", "minimax", "codebuddy"]
+        );
+
+        // Machine with Kimi and CodeBuddy already installed: surface those automatically alongside the global 3.
+        assert_eq!(
+            choose_initial_hidden_providers(false, true, false, true),
+            vec!["grok", "minimax"]
+        );
+
+        // Machine with all secondary CLIs installed: nothing hidden by default.
+        assert!(choose_initial_hidden_providers(true, true, true, true).is_empty());
+
+        // Ensure chosen active_provider is never hidden after sanitize().
+        let mut s = AppSettings::default();
+        s.hidden_providers = choose_initial_hidden_providers(false, true, false, false);
+        s.active_provider =
+            choose_default_provider(false, &s.active_provider, false, false, false, false, true, false, false)
+                .to_string();
+        let clean = s.sanitize();
+        assert_eq!(clean.active_provider, PROVIDER_KIMI);
+        assert!(!clean.hidden_providers.contains(&clean.active_provider));
+    }
+
+    #[test]
+    fn provider_install_urls_are_allowlisted_https_and_locale_aware() {
+        assert_eq!(
+            provider_install_url("antigravity", "en"),
+            "https://antigravity.google/download"
+        );
+        assert_eq!(
+            provider_install_url("codex", "zh"),
+            "https://developers.openai.com/codex/cli"
+        );
+        assert_eq!(
+            provider_install_url("claude", "en"),
+            "https://code.claude.com/docs/en/quickstart"
+        );
+        assert_eq!(
+            provider_install_url("claude", "zh-CN"),
+            "https://code.claude.com/docs/zh-CN/quickstart"
+        );
+        assert_eq!(provider_install_url("grok", "en"), "https://grok.com/build");
+        assert_eq!(
+            provider_install_url("kimi", "en"),
+            "https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started"
+        );
+        assert_eq!(
+            provider_install_url("kimi", "zh"),
+            "https://www.kimi.com/code/docs/kimi-code-cli/guides/getting-started"
+        );
+        assert_eq!(
+            provider_install_url("minimax", "zh"),
+            "https://github.com/MiniMax-AI/cli"
+        );
+        assert_eq!(
+            provider_install_url("codebuddy", "en"),
+            "https://www.codebuddy.ai/docs/cli/quickstart"
+        );
+        assert_eq!(
+            provider_install_url("codebuddy", "zh"),
+            "https://www.codebuddy.cn/docs/cli/quickstart"
+        );
+        // Unknown / untrusted provider input always normalizes to allowlisted Antigravity URL
+        assert_eq!(
+            provider_install_url("javascript:alert(1)", "en"),
+            "https://antigravity.google/download"
+        );
+        for &pid in ALL_PROVIDERS {
+            for lang in ["en", "zh"] {
+                assert!(provider_install_url(pid, lang).starts_with("https://"));
+            }
+        }
     }
 
     #[test]

@@ -27,6 +27,7 @@
           <button type="button" class="sidebar-manage-btn hidden" id="btn-manage-providers"></button>
         </div>
 
+        <div class="sidebar-providers-scroll">
         <div class="sidebar-providers" id="provider-pills" role="tablist" aria-label="CLI Providers">
           <div class="sidebar-active-thumb" id="sidebar-active-thumb" aria-hidden="true"></div>
           <button type="button" class="provider-nav-item active" id="prov-antigravity" data-provider="antigravity" role="tab" aria-selected="true">
@@ -168,6 +169,17 @@
               <div class="prov-mini-fill" id="prov-bar-codebuddy" style="width:0%"></div>
             </div>
           </button>
+        </div>
+
+        <button type="button" class="sidebar-add-more-btn hidden" id="btn-add-more-providers">
+          <span class="sidebar-add-more-left">
+            <svg viewBox="0 0 14 14" width="12" height="12" fill="none" aria-hidden="true">
+              <path d="M7 2.8v8.4M2.8 7h8.4" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" />
+            </svg>
+            <span id="sidebar-add-more-label"></span>
+          </span>
+          <span class="sidebar-add-more-icons" id="sidebar-add-more-icons" aria-hidden="true"></span>
+        </button>
         </div>
 
         <div class="sidebar-footer">
@@ -756,7 +768,10 @@
                         <span>agy</span>
                       </span>
                       <input type="text" class="cli-path-input" id="opt-agy-path" spellcheck="false" autocomplete="off" />
-                      <span class="cli-path-detected" id="cli-status-agy"></span>
+                      <div class="cli-path-status-cell">
+                        <span class="cli-path-detected" id="cli-status-agy"></span>
+                        <button type="button" class="cli-install-link hidden" id="cli-install-agy" data-install-provider="antigravity"></button>
+                      </div>
                     </div>
 
                     <div class="cli-path-item">
@@ -766,7 +781,10 @@
                         <span>codex</span>
                       </span>
                       <input type="text" class="cli-path-input" id="opt-codex-path" spellcheck="false" autocomplete="off" />
-                      <span class="cli-path-detected" id="cli-status-codex"></span>
+                      <div class="cli-path-status-cell">
+                        <span class="cli-path-detected" id="cli-status-codex"></span>
+                        <button type="button" class="cli-install-link hidden" id="cli-install-codex" data-install-provider="codex"></button>
+                      </div>
                     </div>
 
                     <div class="cli-path-item">
@@ -776,7 +794,10 @@
                         <span>claude</span>
                       </span>
                       <input type="text" class="cli-path-input" id="opt-claude-path" spellcheck="false" autocomplete="off" />
-                      <span class="cli-path-detected" id="cli-status-claude"></span>
+                      <div class="cli-path-status-cell">
+                        <span class="cli-path-detected" id="cli-status-claude"></span>
+                        <button type="button" class="cli-install-link hidden" id="cli-install-claude" data-install-provider="claude"></button>
+                      </div>
                     </div>
 
                     <div class="cli-path-item">
@@ -786,7 +807,10 @@
                         <span>grok</span>
                       </span>
                       <input type="text" class="cli-path-input" id="opt-grok-path" spellcheck="false" autocomplete="off" />
-                      <span class="cli-path-detected" id="cli-status-grok"></span>
+                      <div class="cli-path-status-cell">
+                        <span class="cli-path-detected" id="cli-status-grok"></span>
+                        <button type="button" class="cli-install-link hidden" id="cli-install-grok" data-install-provider="grok"></button>
+                      </div>
                     </div>
 
                     <div class="cli-path-item">
@@ -796,7 +820,10 @@
                         <span>kimi</span>
                       </span>
                       <input type="text" class="cli-path-input" id="opt-kimi-path" spellcheck="false" autocomplete="off" />
-                      <span class="cli-path-detected" id="cli-status-kimi"></span>
+                      <div class="cli-path-status-cell">
+                        <span class="cli-path-detected" id="cli-status-kimi"></span>
+                        <button type="button" class="cli-install-link hidden" id="cli-install-kimi" data-install-provider="kimi"></button>
+                      </div>
                     </div>
 
                     <div class="cli-path-item">
@@ -806,7 +833,10 @@
                         <span>mmx</span>
                       </span>
                       <input type="text" class="cli-path-input" id="opt-minimax-path" spellcheck="false" autocomplete="off" />
-                      <span class="cli-path-detected" id="cli-status-minimax"></span>
+                      <div class="cli-path-status-cell">
+                        <span class="cli-path-detected" id="cli-status-minimax"></span>
+                        <button type="button" class="cli-install-link hidden" id="cli-install-minimax" data-install-provider="minimax"></button>
+                      </div>
                     </div>
 
                     <div class="cli-path-item">
@@ -816,7 +846,10 @@
                         <span>codebuddy</span>
                       </span>
                       <input type="text" class="cli-path-input" id="opt-codebuddy-path" spellcheck="false" autocomplete="off" />
-                      <span class="cli-path-detected" id="cli-status-codebuddy"></span>
+                      <div class="cli-path-status-cell">
+                        <span class="cli-path-detected" id="cli-status-codebuddy"></span>
+                        <button type="button" class="cli-install-link hidden" id="cli-install-codebuddy" data-install-provider="codebuddy"></button>
+                      </div>
                     </div>
                   </div>
                   <div class="disclosure-actions">
@@ -831,7 +864,7 @@
                     <div class="settings-row-copy">
                       <div class="settings-title-inline">
                         <span class="settings-row-title" id="lbl-updates"></span>
-                        <span class="chip-muted" id="badge-update-version">v0.1.12</span>
+                        <span class="chip-muted" id="badge-update-version">v0.1.13</span>
                       </div>
                       <span class="update-status-text" id="update-status-text"></span>
                     </div>
@@ -907,7 +940,7 @@
                 </svg>
                 <span>GitHub</span>
               </button>
-              <span class="settings-footer-meta" id="settings-footer-meta">v0.1.12 · Zero-OAuth</span>
+              <span class="settings-footer-meta" id="settings-footer-meta">v0.1.13 · Zero-OAuth</span>
             </div>
             <div class="settings-footer-right">
               <button type="button" class="pill-btn-light pill-btn-sm" id="btn-back"></button>

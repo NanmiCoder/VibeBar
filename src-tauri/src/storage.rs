@@ -30,6 +30,15 @@ pub const ALL_PROVIDERS: &[&str] = &[
     PROVIDER_CODEBUDDY,
 ];
 
+/// Core global CLIs shown by default on a fresh install; additional providers are
+/// revealed automatically when detected locally or enabled on demand in Settings.
+#[allow(dead_code)]
+pub const DEFAULT_VISIBLE_PROVIDERS: &[&str] = &[
+    PROVIDER_ANTIGRAVITY,
+    PROVIDER_CODEX,
+    PROVIDER_CLAUDE,
+];
+
 /// Providers that expose percentage-based quota windows and can appear in the menu bar quota strip.
 pub const QUOTA_TRAY_PROVIDERS: &[&str] = &[
     PROVIDER_ANTIGRAVITY,

@@ -45,7 +45,8 @@ function startStaticServer(rootDir) {
  * `window.__TAURI__.core.invoke` and `window.__TAURI__.event.listen` matching
  * VibeBar's exact Rust command signatures.
  */
-function installMockTauriInitScript() {
+function installMockTauriInitScript(mockOptions = {}) {
+  const opts = mockOptions || {};
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const pad = (n) => String(n).padStart(2, "0");
@@ -169,13 +170,21 @@ function installMockTauriInitScript() {
     },
   };
 
+  const missingSet = new Set(Array.isArray(opts.missingProviders) ? opts.missingProviders : []);
+  for (const pid of missingSet) {
+    if (providers[pid]) {
+      providers[pid].snapshot = null;
+      providers[pid].detected_path = null;
+    }
+  }
+
   const settings = {
-    language: "zh",
+    language: opts.language || "zh",
     theme: "light",
     refresh_mode: "random",
     random_refresh_tier: "balanced",
     refresh_interval_minutes: 30,
-    active_provider: "antigravity",
+    active_provider: opts.activeProvider || "antigravity",
     custom_agy_path: null,
     custom_codex_path: null,
     custom_claude_path: null,
@@ -192,7 +201,7 @@ function installMockTauriInitScript() {
     mask_account: false,
     low_quota_alert_enabled: true,
     alert_thresholds: [10, 5],
-    hidden_providers: [],
+    hidden_providers: Array.isArray(opts.hiddenProviders) ? [...opts.hiddenProviders] : [],
     auto_check_updates: true,
     update_proxy_mode: "system",
     update_custom_proxy: null,
@@ -483,13 +492,25 @@ function installMockTauriInitScript() {
     refreshing: false,
     last_error: null,
     cooldown_remaining_secs: null,
-    agy_detected_path: "/usr/local/bin/agy",
+    agy_detected_path: providers.antigravity?.detected_path || null,
     next_refresh_at: new Date(nowMs + 1_200_000).toISOString(),
     refresh_gradient_level: 0,
     launch_at_login: launchAtLogin,
   });
 
   window.__VIBEBAR_E2E_LOG__ = [];
+  window.__VIBEBAR_E2E_INSTALL_PROVIDER__ = (pid) => {
+    if (!providers[pid]) return;
+    providers[pid].detected_path = `/usr/local/bin/${pid === "antigravity" ? "agy" : pid}`;
+    providers[pid].snapshot = makeProviderSnapshot(
+      pid,
+      "AI Ultra",
+      78,
+      84,
+      pid === "antigravity" ? "Gemini 4" : pid,
+      pid === "antigravity" ? ["Gemini 4 Neon (High)"] : [`${pid}-default`],
+    );
+  };
 
   window.__TAURI__ = {
     core: {
@@ -527,7 +548,7 @@ function installMockTauriInitScript() {
             return buildRequestMetricsReport(args.query || {}, false);
           case "get_update_status":
             return {
-              current_version: "0.1.12",
+              current_version: "0.1.13",
               status: "idle",
               latest_version: null,
               release_notes: null,
@@ -593,6 +614,7 @@ function installMockTauriInitScript() {
           case "quit_app":
           case "open_github_repo":
           case "open_release_page":
+          case "open_provider_install_page":
           case "check_for_updates":
           case "download_and_install_update":
           case "copy_png_to_clipboard":
@@ -639,7 +661,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
     if (server) await new Promise((r) => server.close(r));
   });
 
-  async function openPage(relPath, viewport = { width: 984, height: 584 }) {
+  async function openPage(relPath, viewport = { width: 984, height: 584 }, mockOptions = {}) {
     const context = await browser.newContext({ viewport });
     const page = await context.newPage();
     const errors = [];
@@ -656,7 +678,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       }
     });
 
-    await page.addInitScript(installMockTauriInitScript);
+    await page.addInitScript(installMockTauriInitScript, mockOptions);
     await page.goto(`${baseUrl}/${relPath}`, { waitUntil: "networkidle" });
     return { context, page, errors };
   }
@@ -790,6 +812,122 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       await page.waitForFunction(() => document.getElementById("nav-requests-label")?.textContent === "Requests");
 
       assert.deepEqual(errors, [], `Runtime errors detected:\n${errors.join("\n")}`);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("shows default global 3 CLIs with add-more affordance and closed-loop install onboarding", async () => {
+    const { context, page, errors } = await openPage(
+      "index.html",
+      { width: 984, height: 584 },
+      {
+        hiddenProviders: ["grok", "kimi", "minimax", "codebuddy"],
+        missingProviders: ["antigravity", "grok", "kimi", "minimax", "codebuddy"],
+        activeProvider: "antigravity",
+        language: "zh",
+      },
+    );
+    try {
+      await page.waitForSelector("#view-overview:not(.hidden)");
+
+      // 1. Only Antigravity, Codex, Claude Code are visible in the sidebar
+      const visibleProviders = await page.$$eval(
+        "#provider-pills .provider-nav-item:not(.hidden)",
+        (els) => els.map((el) => el.dataset.provider),
+      );
+      assert.deepEqual(visibleProviders, ["antigravity", "codex", "claude"]);
+      assert.equal(await page.textContent("#btn-manage-providers"), "+4 更多");
+      await page.waitForSelector("#btn-add-more-providers:not(.hidden)");
+      assert.equal(
+        await page.locator("#sidebar-add-more-icons .sidebar-add-more-icon").count(),
+        4,
+      );
+
+      // 2. Overview missing-CLI card: copy command, open official install page, re-check feedback
+      await page.waitForSelector("#btn-inline-install");
+      await page.waitForSelector("#btn-inline-recheck");
+      await page.waitForSelector("#btn-inline-settings");
+      const cmdText = await page.locator("#gauge-card .install-cmd-btn").getAttribute("data-copy-cmd");
+      assert.ok(
+        cmdText && cmdText.includes("antigravity.google/cli/install"),
+        `Expected official agy install command, got: ${cmdText}`,
+      );
+      await page.click("#gauge-card .install-cmd-btn");
+      await page.waitForSelector("#gauge-card .install-cmd-btn.copied");
+
+      await page.click("#btn-inline-install");
+      const installCalls1 = await page.evaluate(() =>
+        window.__VIBEBAR_E2E_LOG__.filter((e) => e.cmd === "open_provider_install_page"),
+      );
+      assert.deepEqual(installCalls1[installCalls1.length - 1]?.args, {
+        provider: "antigravity",
+        lang: "zh",
+      });
+
+      // Re-check while still uninstalled shows calm "暂未检测到" feedback
+      await page.click("#btn-inline-recheck");
+      await page.waitForFunction(
+        () => document.getElementById("btn-inline-recheck")?.textContent?.trim() === "暂未检测到",
+      );
+      await assertNoHorizontalOverflow(page, "missing-cli overview (zh)");
+
+      // 3. Models view missing-CLI card also offers Install Guide + Re-check + Settings link
+      await page.click("#nav-models");
+      await page.waitForSelector("#btn-models-install");
+      await page.click("#btn-models-install");
+      const installCalls2 = await page.evaluate(() =>
+        window.__VIBEBAR_E2E_LOG__.filter((e) => e.cmd === "open_provider_install_page"),
+      );
+      assert.equal(installCalls2.length, 2);
+
+      // Click tertiary "Already installed? Set CLI path" -> opens Settings -> CLIs -> CLI Paths expanded
+      await page.click("#btn-models-settings");
+      await page.waitForSelector("#settings-panel-clis:not(.hidden)");
+      const pathsOpen = await page.$eval("#cli-paths-disclosure", (el) => el.open);
+      assert.equal(pathsOpen, true, "Expected CLI Paths disclosure to expand");
+      await page.waitForSelector("#cli-install-agy:not(.hidden)");
+      await page.waitForSelector("#cli-install-codex.hidden", { state: "hidden" });
+      await page.click("#cli-install-agy");
+      const installCalls3 = await page.evaluate(() =>
+        window.__VIBEBAR_E2E_LOG__.filter((e) => e.cmd === "open_provider_install_page"),
+      );
+      assert.equal(installCalls3.length, 3);
+
+      // 4. Add-more flow from sidebar -> enables Kimi on demand
+      await page.click("#prov-antigravity");
+      await page.waitForSelector("#view-models:not(.hidden)");
+      await page.click("#btn-add-more-providers");
+      await page.waitForSelector("#settings-panel-clis:not(.hidden)");
+      await page.click('#provider-vis-chips [data-vis-provider="kimi"]');
+      await page.waitForSelector("#prov-kimi:not(.hidden)");
+      assert.equal(await page.textContent("#btn-manage-providers"), "+3 更多");
+
+      // 5. Simulate installing Antigravity CLI, return to Overview, click Re-check -> live quota gauge!
+      await page.click("#prov-antigravity");
+      await page.click("#nav-overview");
+      await page.waitForSelector("#view-overview:not(.hidden)");
+      await page.waitForSelector("#btn-inline-recheck");
+      await page.evaluate(() => window.__VIBEBAR_E2E_INSTALL_PROVIDER__("antigravity"));
+      await page.click("#btn-inline-recheck");
+      await page.waitForFunction(
+        () => (document.querySelector(".gauge-num")?.textContent || "").includes("78"),
+      );
+
+      // 6. Switch to Kimi (missing) in compact viewport & English to verify no overflow
+      await page.click("#nav-settings");
+      await page.click("#tab-settings-general");
+      await page.click('#language-segmented [data-lang="en"]');
+      await page.click("#prov-kimi");
+      await page.setViewportSize({ width: 720, height: 440 });
+      await page.waitForSelector("#btn-inline-install");
+      assert.equal(
+        (await page.textContent("#btn-inline-install")).trim(),
+        "Install Guide",
+      );
+      await assertNoHorizontalOverflow(page, "missing-cli compact (en)");
+
+      assert.deepEqual(errors, [], `Onboarding E2E errors:\n${errors.join("\n")}`);
     } finally {
       await context.close();
     }
