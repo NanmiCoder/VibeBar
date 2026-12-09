@@ -57,14 +57,18 @@ const MAX_PLAUSIBLE_LATENCY_MS: i64 = 3_600_000;
 /// Stricter upper bound when falling back to sequential line timestamps (no parentUuid / api-request).
 const MAX_SEQUENTIAL_FALLBACK_LATENCY_MS: i64 = 600_000;
 
-/// Exact decode TPS filter thresholds (aligns with industry & cc-switch empirical guardrails).
+/// Exact decode TPS filter thresholds (aligns with industry & empirical guardrails).
 const EXACT_SPEED_MIN_GEN_TOKENS: u64 = 100;
-const EXACT_SPEED_MIN_DECODE_MS: u64 = 100;
-/// Estimated overall TPS thresholds (higher floor because latency includes TTFT).
+const EXACT_SPEED_MIN_DECODE_MS: u64 = 500;
+/// Reject exact decode speed when streaming tail collapses to a tiny fraction of total
+/// latency while producing an implausibly high rate (buffered tool-call / batch flush artifact).
+const EXACT_COLLAPSE_MIN_DECODE_RATIO: f64 = 0.15;
+const EXACT_COLLAPSE_MAX_TPS: f64 = 350.0;
+/// Estimated / end-to-end overall TPS thresholds (higher floor because latency includes TTFT).
 const EST_SPEED_MIN_GEN_TOKENS: u64 = 200;
 const EST_SPEED_MIN_LATENCY_MS: u64 = 1_000;
-/// Reject burst/buffered packets exceeding 10,000 tok/s.
-const SPEED_MAX_TPS: f64 = 10_000.0;
+/// Reject burst/buffered packets exceeding 1,000 tok/s.
+const SPEED_MAX_TPS: f64 = 1_000.0;
 
 pub const PRECISION_EXACT: &str = "exact";
 pub const PRECISION_ESTIMATED: &str = "estimated";
@@ -73,12 +77,12 @@ pub const PRECISION_NONE: &str = "none";
 
 fn expected_parser_version(provider: &str) -> i64 {
     match provider {
-        PROVIDER_ANTIGRAVITY => 2,
+        PROVIDER_ANTIGRAVITY => 3,
         PROVIDER_CODEX => 2,
-        PROVIDER_CLAUDE => 2,
+        PROVIDER_CLAUDE => 3,
         PROVIDER_GROK => 2,
-        PROVIDER_KIMI => 2,
-        PROVIDER_MINIMAX => 2,
+        PROVIDER_KIMI => 3,
+        PROVIDER_MINIMAX => 3,
         PROVIDER_CODEBUDDY => 2,
         _ => 2,
     }
@@ -141,6 +145,7 @@ pub struct RequestMetricsSummary {
     pub exact_ttft_p50_ms: Option<u64>,
     pub estimated_ttft_p50_ms: Option<u64>,
     pub latency_p50_ms: Option<u64>,
+    pub latency_precision: String,
     pub total_output_tokens: u64,
     pub cache_hit_rate: Option<f64>,
 }
@@ -151,6 +156,8 @@ pub struct RequestSpeedBucket {
     pub label: String,
     pub requests: u64,
     pub speed_samples: u64,
+    pub exact_speed_samples: u64,
+    pub estimated_speed_samples: u64,
     pub tps: Option<f64>,
     pub tps_precision: String,
     pub ttft_samples: u64,
@@ -167,13 +174,17 @@ pub struct ModelSpeedSummary {
     pub requests: u64,
     pub output_tokens: u64,
     pub speed_samples: u64,
+    pub exact_speed_samples: u64,
+    pub estimated_speed_samples: u64,
     pub tps: Option<f64>,
+    pub estimated_tps: Option<f64>,
     pub tps_precision: String,
     pub ttft_samples: u64,
     pub ttft_p50_ms: Option<u64>,
     pub ttft_p95_ms: Option<u64>,
     pub ttft_precision: String,
     pub latency_p50_ms: Option<u64>,
+    pub latency_precision: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,6 +203,7 @@ pub struct RequestLogRow {
     pub ttft_ms: Option<u64>,
     pub decode_ms: Option<u64>,
     pub tps: Option<f64>,
+    pub tps_precision: String,
     pub timing_precision: String,
     pub model_calls: u32,
     pub cache_hit_rate: Option<f64>,
@@ -507,7 +519,11 @@ impl RequestMetricsManager {
                 let conn = open_or_recreate_metrics_db(&self.0.db_path)?;
                 match load_file_sync_stamps(&conn) {
                     Ok(stamps) => {
-                        let h = load_synced_horizon(&conn);
+                        let h = if db_has_stale_parser_version(&conn) {
+                            0
+                        } else {
+                            load_synced_horizon(&conn)
+                        };
                         (stamps, h)
                     }
                     Err(err) if is_sqlite_corrupt_msg(&err) => {
@@ -615,6 +631,23 @@ fn load_synced_horizon(conn: &Connection) -> i64 {
     .ok()
     .and_then(|s| s.parse::<i64>().ok())
     .unwrap_or(0)
+}
+
+fn db_has_stale_parser_version(conn: &Connection) -> bool {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT provider, MIN(parser_version) FROM file_sync_state GROUP BY provider",
+    ) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) else {
+        return false;
+    };
+    for row in rows.flatten() {
+        if row.1 < expected_parser_version(&row.0) {
+            return true;
+        }
+    }
+    false
 }
 
 fn open_metrics_db(path: &Path) -> Result<Connection, String> {
@@ -1693,6 +1726,102 @@ struct AgyGenRecord {
     latency_ms: Option<i64>,
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct AgyStepPayloadFlags {
+    has_text: bool,
+    has_thinking_summary: bool,
+    has_tool_call: bool,
+}
+
+fn skip_proto_value(buf: &[u8], offset: usize, wire_type: u64) -> Option<usize> {
+    match wire_type {
+        0 => decode_varint(buf, offset).map(|(_, next)| next),
+        1 => (buf.len().saturating_sub(offset) >= 8).then_some(offset + 8),
+        2 => {
+            let (len, l_next) = decode_varint(buf, offset)?;
+            let len = usize::try_from(len).ok()?;
+            (len <= buf.len().saturating_sub(l_next)).then_some(l_next + len)
+        }
+        5 => (buf.len().saturating_sub(offset) >= 4).then_some(offset + 4),
+        _ => None,
+    }
+}
+
+/// Zero-allocation scan of `steps.step_payload` field 20 (planner response) to detect
+/// whether the step emitted prose text (`f20.1`), a thinking summary (`f20.3`), or tool calls (`f20.7`).
+fn inspect_antigravity_step_payload(blob: &[u8]) -> AgyStepPayloadFlags {
+    let mut flags = AgyStepPayloadFlags::default();
+    let mut offset = 0;
+    while offset < blob.len() {
+        let Some((tag, next)) = decode_varint(blob, offset) else {
+            break;
+        };
+        let field_num = tag >> 3;
+        let wire_type = tag & 7;
+        if field_num == 0 {
+            break;
+        }
+        if field_num == 20 && wire_type == 2 {
+            let Some((len, l_next)) = decode_varint(blob, next) else {
+                break;
+            };
+            let Ok(len) = usize::try_from(len) else {
+                break;
+            };
+            if len > blob.len().saturating_sub(l_next) {
+                break;
+            }
+            let inner = &blob[l_next..l_next + len];
+            let mut ioff = 0;
+            while ioff < inner.len() {
+                let Some((itag, inext)) = decode_varint(inner, ioff) else {
+                    break;
+                };
+                let ifield = itag >> 3;
+                let iwire = itag & 7;
+                if ifield == 0 {
+                    break;
+                }
+                if iwire == 2 {
+                    let Some((ilen, ilnext)) = decode_varint(inner, inext) else {
+                        break;
+                    };
+                    let Ok(ilen) = usize::try_from(ilen) else {
+                        break;
+                    };
+                    if ilen > inner.len().saturating_sub(ilnext) {
+                        break;
+                    }
+                    let slice = &inner[ilnext..ilnext + ilen];
+                    match ifield {
+                        1 if slice.iter().any(|b| !b.is_ascii_whitespace()) => {
+                            flags.has_text = true;
+                        }
+                        3 if slice.iter().any(|b| !b.is_ascii_whitespace()) => {
+                            flags.has_thinking_summary = true;
+                        }
+                        7 => flags.has_tool_call = true,
+                        _ => {}
+                    }
+                    ioff = ilnext + ilen;
+                } else {
+                    let Some(after) = skip_proto_value(inner, inext, iwire) else {
+                        break;
+                    };
+                    ioff = after;
+                }
+            }
+            offset = l_next + len;
+        } else {
+            let Some(after) = skip_proto_value(blob, next, wire_type) else {
+                break;
+            };
+            offset = after;
+        }
+    }
+    flags
+}
+
 fn decode_antigravity_gen_record(blob: &[u8]) -> Option<AgyGenRecord> {
     let root = parse_proto_fields(blob)?;
     let f1 = find_bytes(&root, 1)?;
@@ -1703,12 +1832,15 @@ fn decode_antigravity_gen_record(blob: &[u8]) -> Option<AgyGenRecord> {
     let raw_decode = find_bytes(&inner, 12).and_then(parse_proto_duration_ms);
     // Require both f11 (TTFT) and f12 (streaming decode) so we never conflate a single phase
     // with total request latency or mislabel incomplete records as exact.
+    // When f12 == 0 (single buffered flush), keep exact total latency_ms while clearing
+    // TTFT/decode so speed falls back cleanly to end-to-end throughput.
     let (ttft_ms, decode_ms, latency_ms) = match (raw_ttft, raw_decode) {
         (Some(t), Some(d)) => match t
             .checked_add(d)
             .filter(|&l| (MIN_PLAUSIBLE_LATENCY_MS..=MAX_PLAUSIBLE_LATENCY_MS).contains(&l))
         {
-            Some(total) => (Some(t), Some(d), Some(total)),
+            Some(total) if d > 0 => (Some(t), Some(d), Some(total)),
+            Some(total) => (None, None, Some(total)),
             None => (None, None, None),
         },
         _ => (None, None, None),
@@ -1796,9 +1928,13 @@ fn parse_antigravity_db_conn(
         }
     }
 
-    let mut stmt = match conn
-        .prepare("SELECT idx, metadata FROM steps WHERE step_type=15 AND status=3 ORDER BY idx")
-    {
+    let has_step_payload = sqlite_table_columns(conn, "steps").contains("step_payload");
+    let step_sql = if has_step_payload {
+        "SELECT idx, metadata, step_payload FROM steps WHERE step_type=15 AND status=3 ORDER BY idx"
+    } else {
+        "SELECT idx, metadata, NULL FROM steps WHERE step_type=15 AND status=3 ORDER BY idx"
+    };
+    let mut stmt = match conn.prepare(step_sql) {
         Ok(s) => s,
         Err(e) => {
             if e.to_string().to_ascii_lowercase().contains("no such table") {
@@ -1807,10 +1943,16 @@ fn parse_antigravity_db_conn(
             return Err(e);
         }
     };
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<Vec<u8>>>(1)?)))?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, Option<Vec<u8>>>(1)?,
+            r.get::<_, Option<Vec<u8>>>(2)?,
+        ))
+    })?;
     let mut out = Vec::new();
     for r in rows {
-        let (step_idx, blob_opt) = r?;
+        let (step_idx, blob_opt, payload_opt) = r?;
         let Some(blob) = blob_opt else { continue };
         let Some(meta) = parse_proto_fields(&blob) else {
             continue;
@@ -1871,12 +2013,38 @@ fn parse_antigravity_db_conn(
         let model = gen
             .and_then(|g| g.model.clone())
             .unwrap_or_else(|| "antigravity".to_string());
-        let (latency_ms, ttft_ms, decode_ms, timing_precision) = match gen {
-            Some(g) if g.latency_ms.is_some() && g.ttft_ms.is_some() && g.decode_ms.is_some() => {
+        let (latency_ms, mut ttft_ms, mut decode_ms, timing_precision) = match gen {
+            Some(g) if g.latency_ms.is_some() => {
                 (g.latency_ms, g.ttft_ms, g.decode_ms, PRECISION_EXACT)
             }
             _ => (None, None, None, PRECISION_NONE),
         };
+
+        // Non-Claude models in Antigravity (e.g. Gemini) buffer full functionCall JSON objects
+        // and emit thinking summaries in batches, which collapses f12 (decode_ms) while f11 (TTFT)
+        // absorbs generation time. Keep exact total latency_ms, clear distorted decode_ms (and TTFT
+        // on pure buffered tool-call steps) so speed falls back cleanly to ≈ end-to-end throughput.
+        if timing_precision == PRECISION_EXACT && !model.to_ascii_lowercase().contains("claude") {
+            if let Some(ref payload_bytes) = payload_opt {
+                let flags = inspect_antigravity_step_payload(payload_bytes);
+                let is_pure_buffered_tool =
+                    flags.has_tool_call && !flags.has_text && !flags.has_thinking_summary;
+                let is_short_thinking_summary =
+                    flags.has_thinking_summary && decode_ms.is_some_and(|d| d < 2_000);
+                let is_hidden_reasoning_prose = flags.has_text
+                    && !flags.has_thinking_summary
+                    && reasoning_tokens > 0
+                    && (reasoning_tokens.saturating_mul(2) >= output_tokens
+                        || decode_ms.is_some_and(|d| d < 2_000));
+
+                if is_pure_buffered_tool {
+                    ttft_ms = None;
+                    decode_ms = None;
+                } else if is_short_thinking_summary || is_hidden_reasoning_prose {
+                    decode_ms = None;
+                }
+            }
+        }
 
         out.push(ParsedRequestEvent {
             request_id: format!("agy:{session_uuid}:{step_idx}"),
@@ -2697,10 +2865,12 @@ struct ClaudeChainNode {
     parent: Option<String>,
     timestamp_ms: Option<i64>,
     is_attachment: bool,
+    msg_key: Option<String>,
 }
 
 struct ClaudeMsgAgg {
     request_id: String,
+    canonical_msg_key: Option<String>,
     model: String,
     input_tokens: u64,
     cached_input_tokens: u64,
@@ -2716,14 +2886,34 @@ struct ClaudeMsgAgg {
     end_ms: i64,
 }
 
+fn claude_canonical_msg_key(
+    message_id: Option<&str>,
+    request_ref: Option<&str>,
+) -> Option<String> {
+    message_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|id| format!("claude:{id}"))
+        .or_else(|| {
+            // Domestic/OpenAI-compat gateways sometimes omit message.id; fall back to requestRef
+            // so multi-block chunks from one reply still aggregate into one request.
+            request_ref
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|rref| format!("claude:req:{rref}"))
+        })
+}
+
 fn resolve_claude_chain_start(
     chain: &HashMap<String, ClaudeChainNode>,
     first_parent: Option<&str>,
+    self_msg_key: Option<&str>,
 ) -> Option<i64> {
     let mut cur = first_parent?;
-    for _ in 0..32 {
+    for _ in 0..128 {
         let node = chain.get(cur)?;
-        if !node.is_attachment {
+        let same_msg = self_msg_key.is_some() && node.msg_key.as_deref() == self_msg_key;
+        if !node.is_attachment && !same_msg {
             return node.timestamp_ms;
         }
         cur = node.parent.as_deref()?;
@@ -2817,6 +3007,32 @@ struct ClaudeMetaOnlyLine {
     timestamp: Option<String>,
 }
 
+/// Lightweight metadata struct for assistant chunks without a `usage` object; extracts only
+/// `message.id` and `requestRef` so parent-chain lookup skips intra-message chunks cleanly.
+#[derive(Deserialize)]
+struct ClaudeAssistantIdOnly {
+    #[serde(default)]
+    id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeAssistantMetaOnlyLine {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    uuid: Option<String>,
+    #[serde(rename = "parentUuid", default)]
+    parent_uuid: Option<String>,
+    #[serde(rename = "requestRef", default)]
+    request_ref: Option<String>,
+    #[serde(default)]
+    timestamp: Option<String>,
+    #[serde(default)]
+    message: Option<ClaudeAssistantIdOnly>,
+}
+
 fn parse_claude_reader<R: BufRead>(
     mut reader: R,
     file_tag: &str,
@@ -2843,8 +3059,52 @@ fn parse_claude_reader<R: BufRead>(
         }
 
         // Fast path for non-assistant lines (skips multi-MB tool_result payloads with zero allocs)
-        let maybe_assistant = trimmed.contains("\"assistant\"") && trimmed.contains("\"usage\"");
+        let has_assistant_token = trimmed.contains("\"assistant\"");
+        let maybe_assistant = has_assistant_token && trimmed.contains("\"usage\"");
         if !maybe_assistant {
+            if has_assistant_token {
+                let Ok(meta) = serde_json::from_str::<ClaudeAssistantMetaOnlyLine>(trimmed) else {
+                    continue;
+                };
+                let kind = meta.kind.as_deref().unwrap_or("");
+                let ts_ms = meta.timestamp.as_deref().and_then(parse_rfc3339_ms);
+                if kind == "api-request" {
+                    if let (Some(id), Some(ts)) = (meta.id, ts_ms) {
+                        api_requests.insert(id, ts);
+                    }
+                    if let Some(ts) = ts_ms {
+                        last_boundary_ms = Some(ts);
+                    }
+                    continue;
+                }
+                let node_msg_key = (kind == "assistant")
+                    .then(|| {
+                        claude_canonical_msg_key(
+                            meta.message.as_ref().and_then(|m| m.id.as_deref()),
+                            meta.request_ref.as_deref(),
+                        )
+                    })
+                    .flatten();
+                if let Some(uuid) = meta.uuid {
+                    chain.insert(
+                        uuid,
+                        ClaudeChainNode {
+                            parent: meta.parent_uuid,
+                            timestamp_ms: ts_ms,
+                            is_attachment: kind == "attachment",
+                            msg_key: node_msg_key,
+                        },
+                    );
+                }
+                if matches!(kind, "user" | "system") {
+                    if let Some(ts) = ts_ms {
+                        last_boundary_ms = Some(ts);
+                    }
+                } else if kind == "assistant" {
+                    last_boundary_ms = None;
+                }
+                continue;
+            }
             let Ok(meta) = serde_json::from_str::<ClaudeMetaOnlyLine>(trimmed) else {
                 continue;
             };
@@ -2866,6 +3126,7 @@ fn parse_claude_reader<R: BufRead>(
                         parent: meta.parent_uuid,
                         timestamp_ms: ts_ms,
                         is_attachment: kind == "attachment",
+                        msg_key: None,
                     },
                 );
             }
@@ -2873,10 +3134,6 @@ fn parse_claude_reader<R: BufRead>(
                 if let Some(ts) = ts_ms {
                     last_boundary_ms = Some(ts);
                 }
-            } else if kind == "assistant" {
-                // Assistant chunk without usage breaks the sequential fallback boundary
-                // so a later unrelated assistant reply won't reuse an older user timestamp.
-                last_boundary_ms = None;
             }
             continue;
         }
@@ -2887,6 +3144,14 @@ fn parse_claude_reader<R: BufRead>(
 
         let kind = val.kind.as_deref().unwrap_or("");
         let ts_ms = val.timestamp.as_deref().and_then(parse_rfc3339_ms);
+        let canonical_msg_key = (kind == "assistant")
+            .then(|| {
+                claude_canonical_msg_key(
+                    val.message.as_ref().and_then(|m| m.id.as_deref()),
+                    val.request_ref.as_deref(),
+                )
+            })
+            .flatten();
 
         if let Some(uuid) = val.uuid {
             chain.insert(
@@ -2895,6 +3160,7 @@ fn parse_claude_reader<R: BufRead>(
                     parent: val.parent_uuid.clone(),
                     timestamp_ms: ts_ms,
                     is_attachment: kind == "attachment",
+                    msg_key: canonical_msg_key.clone(),
                 },
             );
         }
@@ -2914,9 +3180,11 @@ fn parse_claude_reader<R: BufRead>(
         }
 
         let Some(message) = val.message else {
+            last_boundary_ms = None;
             continue;
         };
         let Some(usage) = message.usage else {
+            last_boundary_ms = None;
             continue;
         };
         let Some(ts) = ts_ms else {
@@ -2957,29 +3225,14 @@ fn parse_claude_reader<R: BufRead>(
             .saturating_add(cache_create)
             .saturating_add(cache_read)
             .saturating_add(raw_output);
-        if total_tokens == 0 {
+        if total_tokens == 0 && canonical_msg_key.is_none() {
             continue;
         }
 
-        let msg_key = message
-            .id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|id| format!("claude:{id}"))
-            .or_else(|| {
-                // Domestic/OpenAI-compat gateways sometimes omit message.id; fall back to requestRef
-                // so multi-block chunks from one reply still aggregate into one request.
-                val.request_ref
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|rref| format!("claude:req:{rref}"))
-            })
-            .unwrap_or_else(|| {
-                unkeyed_seq += 1;
-                format!("claude:{file_tag}:{unkeyed_seq}:{ts}")
-            });
+        let msg_key = canonical_msg_key.clone().unwrap_or_else(|| {
+            unkeyed_seq += 1;
+            format!("claude:{file_tag}:{unkeyed_seq}:{ts}")
+        });
 
         let chunk_has_stop = message
             .stop_reason
@@ -3012,6 +3265,7 @@ fn parse_claude_reader<R: BufRead>(
             };
             ClaudeMsgAgg {
                 request_id: msg_key,
+                canonical_msg_key,
                 model: model.clone(),
                 input_tokens,
                 cached_input_tokens,
@@ -3056,14 +3310,18 @@ fn parse_claude_reader<R: BufRead>(
         let Some(agg) = by_msg_id.remove(&key) else {
             continue;
         };
-        if agg.end_ms < cutoff_ms {
+        if agg.total_tokens == 0 || agg.end_ms < cutoff_ms {
             continue;
         }
 
         // Only estimate latency/TTFT for completed replies (non-null stop_reason) whose first block
         // was observed; incomplete/cancelled streaming chunks still record tokens with timing = none.
         let (latency_ms, ttft_ms) = if agg.has_stop_reason && agg.starts_at_first_block {
-            let chain_start = resolve_claude_chain_start(&chain, agg.first_parent.as_deref());
+            let chain_start = resolve_claude_chain_start(
+                &chain,
+                agg.first_parent.as_deref(),
+                agg.canonical_msg_key.as_deref(),
+            );
             let api_start = agg
                 .request_ref
                 .as_deref()
@@ -3641,7 +3899,16 @@ fn parse_kimi_reader<R: BufRead>(
                                     if first + stream >= MIN_PLAUSIBLE_LATENCY_MS
                                         && first + stream <= MAX_PLAUSIBLE_LATENCY_MS =>
                                 {
-                                    (Some(first + stream), Some(first), Some(stream), PRECISION_EXACT)
+                                    if stream > 0 {
+                                        (
+                                            Some(first + stream),
+                                            Some(first),
+                                            Some(stream),
+                                            PRECISION_EXACT,
+                                        )
+                                    } else {
+                                        (Some(first), None, None, PRECISION_EXACT)
+                                    }
                                 }
                                 _ => {
                                     let end_ms = st.last_part_ms.or_else(|| {
@@ -4025,6 +4292,7 @@ fn query_minimax_requests_conn(
                 .iter()
                 .filter(|c| {
                     c.created_at_ms >= ts_ms - 5000
+                        && c.created_at_ms <= ts_ms + 5000
                         && match (turn_id.as_deref(), c.turn_id.as_deref()) {
                             (Some(tid), Some(ctid)) => tid == ctid,
                             _ => true,
@@ -4044,13 +4312,24 @@ fn query_minimax_requests_conn(
         let model = minimax_quota::normalize_minimax_model(model_opt.as_deref());
 
         let (latency_ms, ttft_ms, decode_ms, timing_precision) = match req_ms {
-            Some(r) if r.is_finite() && r > 0.0 && r <= MAX_PLAUSIBLE_LATENCY_MS as f64 => {
+            Some(r)
+                if r.is_finite()
+                    && r >= MIN_PLAUSIBLE_LATENCY_MS as f64
+                    && r <= MAX_PLAUSIBLE_LATENCY_MS as f64 =>
+            {
                 let lat = r.round() as i64;
                 match dec_ms {
-                    Some(d) if d.is_finite() && (0.0..=r).contains(&d) => {
+                    Some(d) if d.is_finite() && d > 0.0 && d <= r => {
                         let dec = d.round() as i64;
-                        let ttft = (r - d).round() as i64;
-                        (Some(lat), Some(ttft), Some(dec), PRECISION_EXACT)
+                        if dec > 0 {
+                            let ttft = (r - d).round().max(0.0) as i64;
+                            (Some(lat), Some(ttft), Some(dec), PRECISION_EXACT)
+                        } else {
+                            (Some(lat), None, None, PRECISION_EXACT)
+                        }
+                    }
+                    Some(d) if d.is_finite() && d == 0.0 => {
+                        (Some(lat), None, None, PRECISION_EXACT)
                     }
                     _ => (Some(lat), None, None, PRECISION_ESTIMATED),
                 }
@@ -4244,21 +4523,36 @@ fn compute_speed_sample(
     latency_ms: Option<u64>,
 ) -> Option<(f64, u64, bool)> {
     if timing_precision == PRECISION_EXACT {
-        let dec = decode_ms?;
-        if gen_tokens < EXACT_SPEED_MIN_GEN_TOKENS || dec < EXACT_SPEED_MIN_DECODE_MS {
+        if let Some(dec) = decode_ms {
+            if gen_tokens >= EXACT_SPEED_MIN_GEN_TOKENS && dec >= EXACT_SPEED_MIN_DECODE_MS {
+                let tps = (gen_tokens as f64 * 1000.0) / dec as f64;
+                let collapsed_tail = latency_ms.is_some_and(|lat| {
+                    lat > 0
+                        && (dec as f64 / lat as f64) < EXACT_COLLAPSE_MIN_DECODE_RATIO
+                        && tps > EXACT_COLLAPSE_MAX_TPS
+                });
+                if tps.is_finite() && tps > 0.0 && tps <= SPEED_MAX_TPS && !collapsed_tail {
+                    return Some((tps, dec, true));
+                }
+            }
+        }
+        // Fallback for exact-timed buffered/distorted-decode requests: keep exact latency_ms
+        // on the row, and degrade only speed to end-to-end throughput (`is_exact = false`).
+        let lat = latency_ms?;
+        if gen_tokens < EST_SPEED_MIN_GEN_TOKENS || lat < EST_SPEED_MIN_LATENCY_MS {
             return None;
         }
-        let tps = gen_tokens as f64 / (dec as f64 / 1000.0);
+        let tps = (gen_tokens as f64 * 1000.0) / lat as f64;
         if !tps.is_finite() || tps <= 0.0 || tps > SPEED_MAX_TPS {
             return None;
         }
-        Some((tps, dec, true))
+        Some((tps, lat, false))
     } else if timing_precision == PRECISION_ESTIMATED {
         let lat = latency_ms?;
         if gen_tokens < EST_SPEED_MIN_GEN_TOKENS || lat < EST_SPEED_MIN_LATENCY_MS {
             return None;
         }
-        let tps = gen_tokens as f64 / (lat as f64 / 1000.0);
+        let tps = (gen_tokens as f64 * 1000.0) / lat as f64;
         if !tps.is_finite() || tps <= 0.0 || tps > SPEED_MAX_TPS {
             return None;
         }
@@ -4331,6 +4625,8 @@ struct SpeedAccumulator {
     est_speed_samples: u64,
     exact_ttfts: Vec<u64>,
     est_ttfts: Vec<u64>,
+    exact_latency_samples: u64,
+    est_latency_samples: u64,
     latencies: Vec<u64>,
 }
 
@@ -4359,6 +4655,11 @@ impl SpeedAccumulator {
             if lat > 0 {
                 self.timed_requests += 1;
                 self.latencies.push(lat);
+                if timing_precision == PRECISION_EXACT {
+                    self.exact_latency_samples += 1;
+                } else if timing_precision == PRECISION_ESTIMATED {
+                    self.est_latency_samples += 1;
+                }
             }
         }
         if let Some((_, dur_ms, is_exact)) =
@@ -4401,7 +4702,7 @@ impl SpeedAccumulator {
         if tokens == 0 || ms == 0 {
             return None;
         }
-        let tps = tokens as f64 / (ms as f64 / 1000.0);
+        let tps = (tokens as f64 * 1000.0) / ms as f64;
         (tps.is_finite() && tps > 0.0).then_some(tps)
     }
 
@@ -4430,6 +4731,8 @@ impl SpeedAccumulator {
             (estimated_ttft_p50_ms, percentile_u64(&mut self.est_ttfts, 0.95))
         };
         let latency_p50_ms = percentile_u64(&mut self.latencies, 0.50);
+        let latency_precision =
+            combine_precision(self.exact_latency_samples, self.est_latency_samples);
 
         let cache_hit_rate = if self.cacheable_input > 0 {
             Some((self.cache_read as f64 / self.cacheable_input as f64) * 100.0)
@@ -4456,6 +4759,7 @@ impl SpeedAccumulator {
             exact_ttft_p50_ms,
             estimated_ttft_p50_ms,
             latency_p50_ms,
+            latency_precision,
             total_output_tokens: self.total_output_tokens,
             cache_hit_rate,
         }
@@ -4745,16 +5049,29 @@ fn parse_bucket_window_ms(range: &str, key: &str, range_start: i64) -> Option<(i
     }
 }
 
-const SQL_SPEED_EXPR: &str = "(CASE \
-    WHEN timing_precision = 'exact' AND decode_ms IS NOT NULL AND decode_ms >= 100 \
-         AND (output_tokens + reasoning_tokens) >= 100 \
-         AND ((output_tokens + reasoning_tokens) * 1000.0 / decode_ms) <= 10000.0 \
-      THEN ((output_tokens + reasoning_tokens) * 1000.0 / decode_ms) \
-    WHEN timing_precision = 'estimated' AND latency_ms IS NOT NULL AND latency_ms >= 1000 \
-         AND (output_tokens + reasoning_tokens) >= 200 \
-         AND ((output_tokens + reasoning_tokens) * 1000.0 / latency_ms) <= 10000.0 \
-      THEN ((output_tokens + reasoning_tokens) * 1000.0 / latency_ms) \
-    ELSE NULL END)";
+fn sql_speed_expr() -> String {
+    let gen = "(output_tokens + reasoning_tokens)";
+    let exact_tps = format!("({gen} * 1000.0 / decode_ms)");
+    let est_tps = format!("({gen} * 1000.0 / latency_ms)");
+    let not_collapsed = format!(
+        "(latency_ms IS NULL OR latency_ms <= 0 OR (CAST(decode_ms AS REAL) / latency_ms) >= {EXACT_COLLAPSE_MIN_DECODE_RATIO} OR {exact_tps} <= {EXACT_COLLAPSE_MAX_TPS})"
+    );
+    format!(
+        "(CASE \
+            WHEN timing_precision = '{PRECISION_EXACT}' AND decode_ms IS NOT NULL \
+                 AND decode_ms >= {EXACT_SPEED_MIN_DECODE_MS} \
+                 AND {gen} >= {EXACT_SPEED_MIN_GEN_TOKENS} \
+                 AND {exact_tps} <= {SPEED_MAX_TPS} \
+                 AND {not_collapsed} \
+              THEN {exact_tps} \
+            WHEN timing_precision IN ('{PRECISION_EXACT}', '{PRECISION_ESTIMATED}') \
+                 AND latency_ms IS NOT NULL AND latency_ms >= {EST_SPEED_MIN_LATENCY_MS} \
+                 AND {gen} >= {EST_SPEED_MIN_GEN_TOKENS} \
+                 AND {est_tps} <= {SPEED_MAX_TPS} \
+              THEN {est_tps} \
+            ELSE NULL END)"
+    )
+}
 
 struct RowPageResult {
     total_rows: u64,
@@ -4824,13 +5141,15 @@ fn query_rows_page_from_conn(
         base_params.push(SqlVal::Text(s.to_string()));
     }
 
+    let speed_expr = sql_speed_expr();
+
     if let Some(p) = preset {
         match p {
             "slow_ttft" => {
                 clauses.push("ttft_ms IS NOT NULL AND ttft_ms >= 3000".to_string());
             }
             "slow_speed" => {
-                clauses.push(format!("{SQL_SPEED_EXPR} IS NOT NULL AND {SQL_SPEED_EXPR} < 35.0"));
+                clauses.push(format!("{speed_expr} IS NOT NULL AND {speed_expr} < 35.0"));
             }
             "large_output" => {
                 clauses.push("(output_tokens + reasoning_tokens) >= 4000".to_string());
@@ -4900,8 +5219,8 @@ fn query_rows_page_from_conn(
 
     let order_sql = match sort_by {
         "speed" => format!(
-            "CASE WHEN {SQL_SPEED_EXPR} IS NULL THEN 1 ELSE 0 END ASC, \
-             {SQL_SPEED_EXPR} {dir}, ts_ms DESC, request_id DESC"
+            "CASE WHEN {speed_expr} IS NULL THEN 1 ELSE 0 END ASC, \
+             {speed_expr} {dir}, ts_ms DESC, request_id DESC"
         ),
         "ttft" => format!(
             "CASE WHEN ttft_ms IS NULL OR ttft_ms < 0 THEN 1 ELSE 0 END ASC, \
@@ -4959,8 +5278,13 @@ fn query_rows_page_from_conn(
             let decode_ms = r.get::<_, Option<i64>>(12)?.filter(|&v| v > 0).map(|v| v as u64);
             let timing_precision: String = r.get(13)?;
             let gen = output_tokens.saturating_add(reasoning_tokens);
-            let tps = compute_speed_sample(gen, &timing_precision, decode_ms, latency_ms)
-                .map(|x| x.0);
+            let speed_sample = compute_speed_sample(gen, &timing_precision, decode_ms, latency_ms);
+            let tps = speed_sample.map(|x| x.0);
+            let tps_precision = match speed_sample {
+                Some((_, _, true)) => PRECISION_EXACT.to_string(),
+                Some((_, _, false)) => PRECISION_ESTIMATED.to_string(),
+                None => PRECISION_NONE.to_string(),
+            };
             let denom = input_tokens.saturating_add(cached_input_tokens);
             let cache_hit_rate = if denom > 0 {
                 Some((cached_input_tokens as f64 / denom as f64) * 100.0)
@@ -4982,6 +5306,7 @@ fn query_rows_page_from_conn(
                 ttft_ms,
                 decode_ms,
                 tps,
+                tps_precision,
                 timing_precision,
                 model_calls: r.get::<_, i64>(14)?.max(1) as u32,
                 cache_hit_rate,
@@ -5272,13 +5597,17 @@ fn query_report_from_conn(
                 requests: s.total_requests,
                 output_tokens: s.total_output_tokens,
                 speed_samples: s.speed_samples,
+                exact_speed_samples: s.exact_speed_samples,
+                estimated_speed_samples: s.estimated_speed_samples,
                 tps: s.tps,
+                estimated_tps: s.estimated_tps,
                 tps_precision: s.tps_precision,
                 ttft_samples: s.ttft_samples,
                 ttft_p50_ms: s.ttft_p50_ms,
                 ttft_p95_ms: s.ttft_p95_ms,
                 ttft_precision: s.ttft_precision,
                 latency_p50_ms: s.latency_p50_ms,
+                latency_precision: s.latency_precision,
             }
         })
         .collect();
@@ -5300,6 +5629,8 @@ fn query_report_from_conn(
                 label: w.label,
                 requests: s.total_requests,
                 speed_samples: s.speed_samples,
+                exact_speed_samples: s.exact_speed_samples,
+                estimated_speed_samples: s.estimated_speed_samples,
                 tps: s.tps,
                 tps_precision: s.tps_precision,
                 ttft_samples: s.ttft_samples,
@@ -6646,6 +6977,328 @@ mod tests {
         assert_eq!(rep_claude_only.rows[0].source, PROVIDER_CLAUDE);
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn antigravity_buffered_tool_calls_short_summaries_and_hidden_thinking_degrade_to_e2e() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+             CREATE TABLE steps (
+                idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER,
+                metadata BLOB, step_payload BLOB
+             );",
+        )
+        .unwrap();
+
+        let make_gen = |model: &[u8], ttft_ms: u64, dec_ms: u64| -> Vec<u8> {
+            let mut inner = Vec::new();
+            push_bytes_field(21, model, &mut inner);
+            push_bytes_field(
+                11,
+                &make_duration(ttft_ms / 1000, (ttft_ms % 1000) * 1_000_000),
+                &mut inner,
+            );
+            push_bytes_field(
+                12,
+                &make_duration(dec_ms / 1000, (dec_ms % 1000) * 1_000_000),
+                &mut inner,
+            );
+            let mut blob = Vec::new();
+            push_bytes_field(1, &inner, &mut blob);
+            blob
+        };
+
+        let make_payload = |has_text: bool, has_tsum: bool, has_tool: bool| -> Vec<u8> {
+            let mut f20 = Vec::new();
+            if has_text {
+                push_bytes_field(1, b"Here is the answer.", &mut f20);
+            }
+            if has_tsum {
+                push_bytes_field(3, b"Checking files first.", &mut f20);
+            }
+            if has_tool {
+                push_bytes_field(7, b"edit_file", &mut f20);
+            }
+            let mut root = Vec::new();
+            push_bytes_field(20, &f20, &mut root);
+            root
+        };
+
+        let ts_secs = Utc::now().timestamp() as u64;
+        let insert_step = |idx: i64,
+                           model: &[u8],
+                           ttft_ms: u64,
+                           dec_ms: u64,
+                           vis_out: u64,
+                           thinking: u64,
+                           payload: Vec<u8>| {
+            let gblob = make_gen(model, ttft_ms, dec_ms);
+            conn.execute(
+                "INSERT INTO gen_metadata(idx, data) VALUES (?1, ?2)",
+                params![idx, gblob],
+            )
+            .unwrap();
+            let mut usage_pb = Vec::new();
+            push_varint_field(2, 1000, &mut usage_pb);
+            push_varint_field(9, thinking, &mut usage_pb);
+            push_varint_field(10, vis_out, &mut usage_pb);
+            let mut gen_ref = Vec::new();
+            push_varint_field(3, idx as u64, &mut gen_ref);
+            push_bytes_field(4, b"sess-buf", &mut gen_ref);
+            let mut meta = Vec::new();
+            push_bytes_field(1, &make_duration(ts_secs + idx as u64, 0), &mut meta);
+            push_bytes_field(9, &usage_pb, &mut meta);
+            push_bytes_field(20, &gen_ref, &mut meta);
+            conn.execute(
+                "INSERT INTO steps(idx, step_type, status, metadata, step_payload) VALUES (?1, 15, 3, ?2, ?3)",
+                params![idx, meta, payload],
+            )
+            .unwrap();
+        };
+
+        // 0: Gemini pure buffered tool call (exact screenshot 2139 tok/s bug: 2901 tok, f11=16.0s, f12=1.356s)
+        insert_step(0, b"gemini-4-neon-xhigh", 15_985, 1_356, 2_501, 400, make_payload(false, false, true));
+        // 1: Gemini short-tail thinking summary (< 2000ms) -> decode cleared, TTFT kept
+        insert_step(1, b"gemini-4-neon-xhigh", 5_000, 1_100, 300, 500, make_payload(false, true, true));
+        // 2: Gemini long streaming thinking summary (>= 2000ms) -> stays clean exact decode
+        insert_step(2, b"gemini-4-neon-xhigh", 4_000, 3_500, 400, 300, make_payload(false, true, true));
+        // 3: Gemini hidden reasoning prose (txt=1, tsum=0, reas=500, out=200) -> decode cleared
+        insert_step(3, b"gemini-4-neon-xhigh", 6_000, 1_500, 200, 500, make_payload(true, false, false));
+        // 4: Claude model in Antigravity with pure tool call -> streams tool args, stays exact
+        insert_step(4, b"claude-opus-4-6-thinking", 2_000, 4_000, 600, 0, make_payload(false, false, true));
+        // 5: Zero-decode single flush (f12 = 0) -> keeps exact latency, clears ttft & decode
+        insert_step(5, b"gemini-4-neon-xhigh", 7_000, 0, 500, 200, make_payload(true, false, false));
+
+        let events = parse_antigravity_db_conn(&conn, "sess-buf", 0).unwrap();
+        assert_eq!(events.len(), 6);
+
+        // 0: Pure buffered tool call -> exact latency 17341ms, ttft=None, decode=None -> ≈167.3 tok/s e2e
+        assert_eq!(events[0].timing_precision, PRECISION_EXACT);
+        assert_eq!(events[0].latency_ms, Some(17_341));
+        assert_eq!(events[0].ttft_ms, None);
+        assert_eq!(events[0].decode_ms, None);
+        let s0 = compute_speed_sample(2_901, PRECISION_EXACT, None, Some(17_341)).unwrap();
+        assert!(!s0.2, "pure buffered tool call must degrade speed to e2e (is_exact=false)");
+        assert!((s0.0 - 167.29).abs() < 0.2);
+
+        // 1: Short thinking summary -> ttft kept, decode cleared
+        assert_eq!(events[1].timing_precision, PRECISION_EXACT);
+        assert_eq!(events[1].ttft_ms, Some(5_000));
+        assert_eq!(events[1].decode_ms, None);
+        assert_eq!(events[1].latency_ms, Some(6_100));
+
+        // 2: Clean streaming thinking summary >= 2000ms -> remains exact decode
+        assert_eq!(events[2].timing_precision, PRECISION_EXACT);
+        assert_eq!(events[2].ttft_ms, Some(4_000));
+        assert_eq!(events[2].decode_ms, Some(3_500));
+        let s2 = compute_speed_sample(700, PRECISION_EXACT, Some(3_500), Some(7_500)).unwrap();
+        assert!(s2.2);
+        assert!((s2.0 - 200.0).abs() < 0.1);
+
+        // 3: Hidden reasoning prose -> decode cleared, TTFT kept
+        assert_eq!(events[3].timing_precision, PRECISION_EXACT);
+        assert_eq!(events[3].ttft_ms, Some(6_000));
+        assert_eq!(events[3].decode_ms, None);
+
+        // 4: Claude in Antigravity -> exact preserved
+        assert_eq!(events[4].timing_precision, PRECISION_EXACT);
+        assert_eq!(events[4].ttft_ms, Some(2_000));
+        assert_eq!(events[4].decode_ms, Some(4_000));
+
+        // 5: Zero decode -> latency kept, ttft & decode cleared
+        assert_eq!(events[5].timing_precision, PRECISION_EXACT);
+        assert_eq!(events[5].latency_ms, Some(7_000));
+        assert_eq!(events[5].ttft_ms, None);
+        assert_eq!(events[5].decode_ms, None);
+    }
+
+    #[test]
+    fn claude_parent_chain_skips_zero_token_and_usage_less_same_message_chunks() {
+        let log = concat!(
+            // Cause 1: Zero-token first thinking chunk -> second chunk's parentUuid points to chunk 1
+            r#"{"type":"user","uuid":"u1","timestamp":"2026-12-08T10:00:00.000Z","message":{"role":"user","content":"refactor"}}"#, "\n",
+            r#"{"type":"assistant","uuid":"a1_zero","parentUuid":"u1","timestamp":"2026-12-08T10:02:20.000Z","message":{"id":"m_zero_lead","model":"claude-opus-4-6","stop_reason":null,"content":[{"type":"thinking","thinking":"..."}],"usage":{"input_tokens":0,"output_tokens":0}}}"#, "\n",
+            r#"{"type":"assistant","uuid":"a1_final","parentUuid":"a1_zero","timestamp":"2026-12-08T10:02:20.188Z","message":{"id":"m_zero_lead","model":"claude-opus-4-6","stop_reason":"end_turn","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":500,"output_tokens":21800}}}"#, "\n",
+            // Cause 2: Usage-less first assistant chunk -> second chunk (no apiBlockIndex) points to chunk 1
+            r#"{"type":"user","uuid":"u2","parentUuid":"a1_final","timestamp":"2026-12-08T10:05:00.000Z","message":{"role":"user","content":"next"}}"#, "\n",
+            r#"{"type":"assistant","uuid":"a2_nousage","parentUuid":"u2","timestamp":"2026-12-08T10:05:09.800Z","message":{"id":"m_nousage_lead","model":"claude-sonnet-4-6","content":[{"type":"thinking","thinking":"..."}]}}"#, "\n",
+            r#"{"type":"assistant","uuid":"a2_final","parentUuid":"a2_nousage","timestamp":"2026-12-08T10:05:10.000Z","message":{"id":"m_nousage_lead","model":"claude-sonnet-4-6","stop_reason":"end_turn","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":400,"output_tokens":900}}}"#, "\n",
+            // Orphan zero-token assistant line must NOT be emitted
+            r#"{"type":"assistant","uuid":"a3_orphan","parentUuid":"a2_final","timestamp":"2026-12-08T10:06:00.000Z","message":{"id":"m_orphan_zero","model":"claude-sonnet-4-6","stop_reason":"end_turn","usage":{"input_tokens":0,"output_tokens":0}}}"#, "\n",
+        );
+
+        let events = parse_claude_reader(Cursor::new(log.as_bytes()), "chain", 0);
+        assert_eq!(events.len(), 2);
+
+        // Must measure full 140,188ms from u1 (≈155.5 tok/s), NEVER 188ms (115,957 tok/s)!
+        assert_eq!(events[0].request_id, "claude:m_zero_lead");
+        assert_eq!(events[0].latency_ms, Some(140_188));
+        assert_eq!(events[0].output_tokens, 21_800);
+
+        // Must walk past a2_nousage (same msg_key) to u2 -> 10,000ms (≈90 tok/s), NEVER 200ms!
+        assert_eq!(events[1].request_id, "claude:m_nousage_lead");
+        assert_eq!(events[1].latency_ms, Some(10_000));
+        assert_eq!(events[1].output_tokens, 900);
+    }
+
+    #[test]
+    fn kimi_zero_stream_and_minimax_upper_bound_and_latency_floor() {
+        // Kimi llmStreamDurationMs == 0 preserves exact latency_ms and clears ttft/decode
+        let kimi_log = concat!(
+            r#"{"type":"context.append_loop_event","time":1796644800000,"event":{"type":"step.begin","uuid":"s0","turnId":"t0","step":1}}"#, "\n",
+            r#"{"type":"context.append_loop_event","time":1796644803000,"event":{"type":"step.end","uuid":"s0","messageId":"km_zero","llmFirstTokenLatencyMs":2500,"llmStreamDurationMs":0,"usage":{"inputOther":200,"inputCacheRead":0,"inputCacheCreation":0,"output":400}}}"#, "\n",
+        );
+        let k_events = parse_kimi_reader(Cursor::new(kimi_log.as_bytes()), "main", "sess", 0);
+        assert_eq!(k_events.len(), 1);
+        assert_eq!(k_events[0].timing_precision, PRECISION_EXACT);
+        assert_eq!(k_events[0].latency_ms, Some(2500));
+        assert_eq!(k_events[0].ttft_ms, None);
+        assert_eq!(k_events[0].decode_ms, None);
+
+        // MiniMax: reject candidate > ts_ms + 5000, reject req_ms < 100ms, handle dec_ms == 0
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE local_runtime_token_usage (
+                id INTEGER PRIMARY KEY, session_id TEXT, turn_id TEXT, model TEXT, ts INTEGER,
+                input_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER,
+                cache_read_tokens INTEGER, cache_write_tokens INTEGER
+             );
+             CREATE TABLE local_runtime_message_rows (
+                id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, turn_id TEXT,
+                created_at_ms INTEGER, data_json TEXT
+             );",
+        )
+        .unwrap();
+        let ts = Utc::now().timestamp_millis();
+        // Row 1: only timing candidate is 60s in the future -> must NOT match
+        conn.execute(
+            "INSERT INTO local_runtime_token_usage VALUES (1,'s1',NULL,'MiniMax-M4',?1,100,500,0,0,0)",
+            [ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO local_runtime_message_rows VALUES (1,'s1','assistant',NULL,?1,?2)",
+            params![
+                ts + 60_000,
+                r#"{"model":"MiniMax-M4","usage":{"input_tokens":100,"output_tokens":500,"request_duration_ms":4000,"decode_duration_ms":2000}}"#
+            ],
+        )
+        .unwrap();
+        // Row 2: sub-100ms request_duration_ms -> rejected to PRECISION_NONE
+        conn.execute(
+            "INSERT INTO local_runtime_token_usage VALUES (2,'s2','t2','MiniMax-M4',?1,100,400,0,0,0)",
+            [ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO local_runtime_message_rows VALUES (2,'s2','assistant','t2',?1,?2)",
+            params![
+                ts + 10,
+                r#"{"model":"MiniMax-M4","usage":{"input_tokens":100,"output_tokens":400,"request_duration_ms":45,"decode_duration_ms":20}}"#
+            ],
+        )
+        .unwrap();
+        // Row 3: decode_duration_ms == 0 -> exact latency preserved, ttft/decode cleared
+        conn.execute(
+            "INSERT INTO local_runtime_token_usage VALUES (3,'s3','t3','MiniMax-M4',?1,100,600,0,0,0)",
+            [ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO local_runtime_message_rows VALUES (3,'s3','assistant','t3',?1,?2)",
+            params![
+                ts + 10,
+                r#"{"model":"MiniMax-M4","usage":{"input_tokens":100,"output_tokens":600,"request_duration_ms":3000,"decode_duration_ms":0}}"#
+            ],
+        )
+        .unwrap();
+
+        let mm = query_minimax_requests_conn(&conn, "local_runtime_token_usage", 0).unwrap();
+        assert_eq!(mm.len(), 3);
+        assert_eq!(mm[0].timing_precision, PRECISION_NONE);
+        assert_eq!(mm[0].latency_ms, None);
+        assert_eq!(mm[1].timing_precision, PRECISION_NONE);
+        assert_eq!(mm[1].latency_ms, None);
+        assert_eq!(mm[2].timing_precision, PRECISION_EXACT);
+        assert_eq!(mm[2].latency_ms, Some(3000));
+        assert_eq!(mm[2].ttft_ms, None);
+        assert_eq!(mm[2].decode_ms, None);
+    }
+
+    #[test]
+    fn rust_compute_speed_sample_and_sql_speed_expr_stay_in_exact_parity() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE request_events (
+                request_id TEXT PRIMARY KEY,
+                output_tokens INTEGER NOT NULL,
+                reasoning_tokens INTEGER NOT NULL,
+                latency_ms INTEGER,
+                decode_ms INTEGER,
+                timing_precision TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+
+        type ParityCase<'a> = (&'a str, u64, u64, Option<u64>, Option<u64>, &'a str, Option<bool>);
+        let cases: &[ParityCase<'_>] = &[
+            // id, out, reas, lat, dec, prec, expected_is_exact
+            ("exact_ok", 400, 100, Some(5_000), Some(2_500), PRECISION_EXACT, Some(true)),
+            ("exact_buf_none_dec", 2_500, 400, Some(17_341), None, PRECISION_EXACT, Some(false)),
+            ("exact_short_dec_fallback", 300, 0, Some(4_000), Some(300), PRECISION_EXACT, Some(false)),
+            ("exact_short_dec_too_few_tok", 150, 0, Some(4_000), Some(300), PRECISION_EXACT, None),
+            ("exact_collapsed_tail_fallback", 500, 0, Some(10_000), Some(1_000), PRECISION_EXACT, Some(false)),
+            ("exact_fast_high_ratio_ok", 800, 0, Some(3_000), Some(2_000), PRECISION_EXACT, Some(true)),
+            ("exact_over_max_tps_fallback", 1_200, 0, Some(6_000), Some(1_000), PRECISION_EXACT, Some(false)),
+            ("exact_over_max_even_e2e", 5_000, 0, Some(1_100), Some(100), PRECISION_EXACT, None),
+            ("est_ok", 400, 200, Some(6_000), None, PRECISION_ESTIMATED, Some(false)),
+            ("est_too_few_tok", 150, 0, Some(3_000), None, PRECISION_ESTIMATED, None),
+            ("est_too_fast", 2_000, 0, Some(1_500), None, PRECISION_ESTIMATED, None),
+            ("none_prec", 1_000, 0, Some(5_000), Some(2_000), PRECISION_NONE, None),
+        ];
+
+        for &(id, out, reas, lat, dec, prec, _) in cases {
+            conn.execute(
+                "INSERT INTO request_events VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    id,
+                    out as i64,
+                    reas as i64,
+                    lat.map(|v| v as i64),
+                    dec.map(|v| v as i64),
+                    prec
+                ],
+            )
+            .unwrap();
+        }
+
+        let sql = format!("SELECT request_id, {} FROM request_events", sql_speed_expr());
+        let mut stmt = conn.prepare(&sql).unwrap();
+        let sql_map: HashMap<String, Option<f64>> = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+
+        for &(id, out, reas, lat, dec, prec, exp_exact) in cases {
+            let rust_sample = compute_speed_sample(out + reas, prec, dec, lat);
+            assert_eq!(
+                rust_sample.map(|s| s.2),
+                exp_exact,
+                "case {id} is_exact mismatch"
+            );
+            let rust_tps = rust_sample.map(|s| s.0);
+            let sql_tps = sql_map[id];
+            match (rust_tps, sql_tps) {
+                (Some(a), Some(b)) => assert!(
+                    (a - b).abs() < 1e-9,
+                    "case {id} parity mismatch: rust={a} sql={b}"
+                ),
+                (None, None) => {}
+                (a, b) => panic!("case {id} Some/None parity mismatch: rust={a:?} sql={b:?}"),
+            }
+        }
     }
 
     #[test]

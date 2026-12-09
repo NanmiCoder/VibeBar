@@ -548,7 +548,7 @@
       reqTrendEmpty: "No timed requests in this window",
       reqTableLogs: "Request Log",
       reqTableModels: "By Model",
-      reqLegendHint: "Native = CLI ms timing · ≈ = log timestamp estimate",
+      reqLegendHint: "Native = streaming decode · ≈ = end-to-end (incl. TTFT / buffered)",
       reqColTime: "Time",
       reqColModel: "CLI / Model",
       reqColOutput: "Output",
@@ -589,9 +589,11 @@
       reqNextPage: "Next",
       reqLoadFailed: (e) => `Failed to load request telemetry: ${e}`,
       reqSpeedTipExact: (tps, n) => `Native CLI decode speed: ${tps} tok/s (${n} reqs)`,
-      reqSpeedTipEst: (tps, n) => `Log-estimated throughput (incl. TTFT): ≈${tps} tok/s (${n} reqs)`,
+      reqSpeedTipEst: (tps, n) => `End-to-end throughput (incl. TTFT / buffered): ≈${tps} tok/s (${n} reqs)`,
       reqRowTipExact: (lat, ttft, dec) =>
         `Native CLI timing · Duration ${lat} · TTFT ${ttft} · Decode ${dec}`,
+      reqRowTipExactE2e: (lat, ttft) =>
+        `Native CLI duration ${lat}${ttft ? ` · TTFT ${ttft}` : ""} · Buffered/non-streaming output, speed shown as ≈ end-to-end throughput`,
       reqRowTipEst: (lat, ttft, calls) =>
         `Log-estimated timing · Duration ≈${lat}${ttft ? ` · TTFT ≈${ttft}` : ""}${calls > 1 ? ` · ${calls} calls/turn` : ""}`,
       reqRowTipNone: "Token count recorded · No native timing fields in local log",
@@ -958,7 +960,7 @@
       reqTrendEmpty: "当前周期内暂无有效计时样本",
       reqTableLogs: "请求明细",
       reqTableModels: "模型测速",
-      reqLegendHint: "无 ≈ 为 CLI 原生毫秒计时 · ≈ 为日志时间戳估算",
+      reqLegendHint: "无 ≈ 为流式解码速度 · ≈ 为端到端吞吐（含首字/缓冲）",
       reqColTime: "时间",
       reqColModel: "CLI / 模型",
       reqColOutput: "输出",
@@ -998,9 +1000,11 @@
       reqNextPage: "下一页",
       reqLoadFailed: (e) => `加载请求速度数据失败: ${e}`,
       reqSpeedTipExact: (tps, n) => `CLI 原生精确解码速度：${tps} tok/s（${n} 次）`,
-      reqSpeedTipEst: (tps, n) => `日志估算吞吐（含首字等待）：≈${tps} tok/s（${n} 次）`,
+      reqSpeedTipEst: (tps, n) => `端到端吞吐（含首字/缓冲等待）：≈${tps} tok/s（${n} 次）`,
       reqRowTipExact: (lat, ttft, dec) =>
         `CLI 原生毫秒计时 · 总耗时 ${lat} · 首字 ${ttft} · 解码 ${dec}`,
+      reqRowTipExactE2e: (lat, ttft) =>
+        `CLI 原生耗时 ${lat}${ttft ? ` · 首字 ${ttft}` : ""} · 工具调用/缓冲输出，速度按端到端吞吐（≈）展示`,
       reqRowTipEst: (lat, ttft, calls) =>
         `日志时间戳估算 · 耗时 ≈${lat}${ttft ? ` · 首字 ≈${ttft}` : ""}${calls > 1 ? ` · 单轮 ${calls} 次调用` : ""}`,
       reqRowTipNone: "已记录 Token 消耗 · 该 CLI 本地日志暂未提供耗时字段",
@@ -7067,6 +7071,7 @@
     const ttftTitle = ttftTipParts.join(" · ");
 
     const latP50Str = s ? formatSecFromMs(s.latency_p50_ms) : null;
+    const latApprox = latP50Str && s?.latency_precision === "estimated" ? "≈" : "";
     const hitRateStr =
       s?.cache_hit_rate != null ? `${s.cache_hit_rate.toFixed(1)}%` : "—";
 
@@ -7102,7 +7107,7 @@
         <span class="req-wide-sep" aria-hidden="true"></span>
         <div class="req-wide-stat">
           <span class="req-kpi-label">${escapeHtml(dict.reqKpiLatencyP50)}</span>
-          <span class="req-wide-val">${escapeHtml(latP50Str || "—")}</span>
+          <span class="req-wide-val">${escapeHtml(latP50Str ? `${latApprox}${latP50Str}` : "—")}</span>
         </div>
         <span class="req-wide-sep" aria-hidden="true"></span>
         <div class="req-wide-stat">
@@ -7134,6 +7139,14 @@
     );
     const nonNull = values.filter((v) => v != null);
     const maxVal = nonNull.length ? Math.max(...nonNull) : 0;
+    let scaleMax = maxVal;
+    if (nonNull.length >= 4 && maxVal > 0) {
+      const sorted = [...nonNull].sort((a, b) => a - b);
+      const p90 = sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.9))];
+      if (p90 > 0 && maxVal > p90 * 2.0) {
+        scaleMax = p90 * 1.6;
+      }
+    }
 
     const headHtml = `
       <div class="req-trend-head">
@@ -7174,7 +7187,7 @@
       const isSelected = !!activeBucket && b.key === activeBucket;
       const stateCls = activeBucket ? (isSelected ? " is-active" : " is-dim") : "";
       if (val != null) {
-        const h = Math.max(4, (val / maxVal) * plotH);
+        const h = Math.max(4, Math.min(plotH, (val / scaleMax) * plotH));
         const y = svgH - padBot - h;
         const isExact =
           metric === "tps"
@@ -7286,17 +7299,30 @@
     const ttftStr = formatSecFromMs(r.ttft_ms);
     const latStr = formatSecFromMs(r.latency_ms);
     const decStr = formatSecFromMs(r.decode_ms);
-    const isEst = r.timing_precision === "estimated";
-    const approxSpan = isEst ? `<span class="req-approx">≈</span>` : "";
+    const isTimingEst = r.timing_precision === "estimated";
+    const tpsPrec = r.tps_precision || (r.tps != null ? r.timing_precision : "none");
+    const isSpeedEst = tpsPrec === "estimated";
+    const timingApproxSpan = isTimingEst ? `<span class="req-approx">≈</span>` : "";
+    const speedApproxSpan = isSpeedEst ? `<span class="req-approx">≈</span>` : "";
+    const isExactE2e = r.timing_precision === "exact" && (isSpeedEst || !decStr);
     const hitStr = r.cache_hit_rate != null ? `${r.cache_hit_rate.toFixed(1)}%` : "—";
     const rowTip =
       r.timing_precision === "exact"
-        ? dict.reqRowTipExact(latStr || "—", ttftStr || "—", decStr || "—")
+        ? isExactE2e
+          ? dict.reqRowTipExactE2e(latStr || "—", ttftStr)
+          : dict.reqRowTipExact(latStr || "—", ttftStr || "—", decStr || "—")
         : r.timing_precision === "estimated"
           ? dict.reqRowTipEst(latStr || "—", ttftStr, r.model_calls || 1)
           : dict.reqRowTipNone;
-    const speedCls =
-      r.tps != null && r.tps >= 120 ? "fast" : r.tps != null && r.tps >= 60 ? "" : "accent";
+    const speedCls = isSpeedEst
+      ? r.tps != null && r.tps >= 60
+        ? ""
+        : "accent"
+      : r.tps != null && r.tps >= 120
+        ? "fast"
+        : r.tps != null && r.tps >= 60
+          ? ""
+          : "accent";
     const outTip =
       r.reasoning_tokens > 0
         ? `${formatTokens(r.output_tokens)} + ${formatTokens(r.reasoning_tokens)} think`
@@ -7314,14 +7340,14 @@
         <td class="num" title="${escapeHtml(outTip)}">${escapeHtml(formatTokens(genOut))}</td>
         <td class="num" title="${escapeHtml(rowTip)}">${
           tpsStr
-            ? `<span class="req-speed-val ${speedCls}">${approxSpan}${escapeHtml(tpsStr)}</span><span class="req-unit-sub">tok/s</span>`
+            ? `<span class="req-speed-val ${speedCls}">${speedApproxSpan}${escapeHtml(tpsStr)}</span><span class="req-unit-sub">tok/s</span>`
             : `<span class="req-cell-muted">—</span>`
         }</td>
         <td class="num" title="${escapeHtml(rowTip)}">${
-          ttftStr ? `${approxSpan}${escapeHtml(ttftStr)}` : `<span class="req-cell-muted">—</span>`
+          ttftStr ? `${timingApproxSpan}${escapeHtml(ttftStr)}` : `<span class="req-cell-muted">—</span>`
         }</td>
         <td class="num" title="${escapeHtml(rowTip)}">${
-          latStr ? `${approxSpan}${escapeHtml(latStr)}` : `<span class="req-cell-muted">—</span>`
+          latStr ? `${timingApproxSpan}${escapeHtml(latStr)}` : `<span class="req-cell-muted">—</span>`
         }</td>
         <td class="num ${r.cache_hit_rate == null ? "req-cell-muted" : ""}">${escapeHtml(hitStr)}</td>
       </tr>
@@ -7391,10 +7417,31 @@
           const ttftP50 = formatSecFromMs(m.ttft_p50_ms);
           const ttftP95 = formatSecFromMs(m.ttft_p95_ms);
           const latP50 = formatSecFromMs(m.latency_p50_ms);
-          const tpsApprox = tpsStr && m.tps_precision === "estimated" ? `<span class="req-approx">≈</span>` : "";
+          const isModelSpeedEst = m.tps_precision === "estimated";
+          const tpsApprox = tpsStr && isModelSpeedEst ? `<span class="req-approx">≈</span>` : "";
           const ttftApprox = ttftP50 && m.ttft_precision === "estimated" ? `<span class="req-approx">≈</span>` : "";
-          const speedCls =
-            m.tps != null && m.tps >= 120 ? "fast" : m.tps != null && m.tps >= 60 ? "" : "accent";
+          const latApprox = latP50 && m.latency_precision === "estimated" ? `<span class="req-approx">≈</span>` : "";
+          const speedCls = isModelSpeedEst
+            ? m.tps != null && m.tps >= 60
+              ? ""
+              : "accent"
+            : m.tps != null && m.tps >= 120
+              ? "fast"
+              : m.tps != null && m.tps >= 60
+                ? ""
+                : "accent";
+          const speedTipParts = [];
+          if (tpsStr && !isModelSpeedEst) {
+            const exactN = m.exact_speed_samples ?? m.speed_samples ?? 0;
+            speedTipParts.push(dict.reqSpeedTipExact(tpsStr, exactN));
+          }
+          if (isModelSpeedEst && tpsStr) {
+            const estN = m.estimated_speed_samples ?? m.speed_samples ?? 0;
+            speedTipParts.push(dict.reqSpeedTipEst(tpsStr, estN));
+          } else if (m.estimated_tps != null && (m.estimated_speed_samples || 0) > 0) {
+            speedTipParts.push(dict.reqSpeedTipEst(formatTpsNum(m.estimated_tps), m.estimated_speed_samples));
+          }
+          const speedTitle = speedTipParts.join(" · ");
           return `
             <tr class="req-model-row-clickable" data-pick-model="${escapeHtml(m.model)}" data-pick-provider="${escapeHtml(m.provider || "")}" data-pick-source="${escapeHtml(m.source || "")}" style="cursor:pointer">
               <td>
@@ -7405,14 +7452,14 @@
               </td>
               <td class="num">${escapeHtml(String(m.requests))}</td>
               <td class="num">${escapeHtml(formatTokens(m.output_tokens))}</td>
-              <td class="num">${
+              <td class="num"${speedTitle ? ` title="${escapeHtml(speedTitle)}"` : ""}>${
                 tpsStr
                   ? `<span class="req-speed-val ${speedCls}">${tpsApprox}${escapeHtml(tpsStr)}</span><span class="req-unit-sub">tok/s</span>`
                   : `<span class="req-cell-muted">—</span>`
               }</td>
               <td class="num">${ttftP50 ? `${ttftApprox}${escapeHtml(ttftP50)}` : `<span class="req-cell-muted">—</span>`}</td>
               <td class="num">${ttftP95 ? `${ttftApprox}${escapeHtml(ttftP95)}` : `<span class="req-cell-muted">—</span>`}</td>
-              <td class="num">${latP50 ? escapeHtml(latP50) : `<span class="req-cell-muted">—</span>`}</td>
+              <td class="num">${latP50 ? `${latApprox}${escapeHtml(latP50)}` : `<span class="req-cell-muted">—</span>`}</td>
             </tr>
           `;
         })

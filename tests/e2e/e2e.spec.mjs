@@ -313,27 +313,31 @@ function installMockTauriInitScript(mockOptions = {}) {
       : isCodex
         ? "gpt-5.4-codex"
         : "Gemini 4 Neon (High)";
-    const ttft = isSlow ? 4200 : 780;
-    const tps = isSlow ? 22.4 : 118.6;
-    const out = idx % 7 === 0 ? 4800 : 620;
+    const isBufferedTool = idx === 1;
+    const ttft = isBufferedTool ? null : isSlow ? 4200 : 780;
+    const tps = isBufferedTool ? 167.3 : isSlow ? 22.4 : 118.6;
+    const out = isBufferedTool ? 2901 : idx % 7 === 0 ? 4800 : 620;
     const input = isSlow ? 850 : 120;
     const cached = isSlow ? 150 : 980;
+    const timingPrecision = provider === "antigravity" || isBufferedTool ? "exact" : "estimated";
+    const tpsPrecision = isBufferedTool ? "estimated" : timingPrecision;
     return {
       request_id: `req-${String(1000 - idx).padStart(4, "0")}`,
-      provider,
-      source: provider,
-      model,
+      provider: isBufferedTool ? "antigravity" : provider,
+      source: isBufferedTool ? "antigravity" : provider,
+      model: isBufferedTool ? "Gemini 4 Neon (XHigh)" : model,
       ts_ms: ts,
       input_tokens: input,
       cached_input_tokens: cached,
       output_tokens: out,
       reasoning_tokens: 40,
       total_tokens: input + cached + out + 40,
-      latency_ms: Math.round(ttft + (out / tps) * 1000),
+      latency_ms: isBufferedTool ? 17341 : Math.round(ttft + (out / tps) * 1000),
       ttft_ms: ttft,
-      decode_ms: Math.round((out / tps) * 1000),
+      decode_ms: isBufferedTool ? null : Math.round((out / tps) * 1000),
       tps,
-      timing_precision: provider === "antigravity" ? "exact" : "estimated",
+      tps_precision: tpsPrecision,
+      timing_precision: timingPrecision,
       model_calls: 1,
       cache_hit_rate: cached / (input + cached),
     };
@@ -362,7 +366,10 @@ function installMockTauriInitScript(mockOptions = {}) {
     const summarizeBucket = (key, label) => {
       const items = filtered.filter((r) => bucketKeyOf(r.ts_ms) === key);
       const tpsAvg = items.length ? items.reduce((a, r) => a + r.tps, 0) / items.length : null;
-      const ttftAvg = items.length ? Math.round(items.reduce((a, r) => a + r.ttft_ms, 0) / items.length) : null;
+      const ttftItems = items.filter((r) => r.ttft_ms != null);
+      const ttftAvg = ttftItems.length
+        ? Math.round(ttftItems.reduce((a, r) => a + r.ttft_ms, 0) / ttftItems.length)
+        : null;
       return {
         key,
         label,
@@ -384,7 +391,7 @@ function installMockTauriInitScript(mockOptions = {}) {
       filtered = filtered.filter((r) => bucketKeyOf(r.ts_ms) === bucketKey);
     }
     if (preset === "slow_ttft") {
-      filtered = filtered.filter((r) => r.ttft_ms >= 3000);
+      filtered = filtered.filter((r) => r.ttft_ms != null && r.ttft_ms >= 3000);
     } else if (preset === "slow_speed") {
       filtered = filtered.filter((r) => r.tps <= 25);
     } else if (preset === "large_output") {
@@ -729,6 +736,27 @@ describe("VibeBar UI Headless Chromium E2E", () => {
 
       const initialRowCount = await page.locator(".req-table tbody tr").count();
       assert.equal(initialRowCount, 50, "Expected initial page of 50 request rows");
+
+      // Verify Option A buffered tool-call row (idx=1): ≈ on speed ONLY, no .fast badge, exact duration without ≈, — for TTFT
+      const bufferedCheck = await page.evaluate(() => {
+        const row = document.querySelectorAll(".req-table tbody tr")[1];
+        if (!row) return null;
+        const cells = row.querySelectorAll("td");
+        const speedEl = cells[3]?.querySelector(".req-speed-val");
+        return {
+          speedText: speedEl?.textContent || "",
+          speedHasFast: !!speedEl?.classList.contains("fast"),
+          ttftText: (cells[4]?.textContent || "").trim(),
+          latText: (cells[5]?.textContent || "").trim(),
+          latHasApprox: !!cells[5]?.querySelector(".req-approx"),
+        };
+      });
+      assert.ok(bufferedCheck, "Expected buffered tool-call row at index 1");
+      assert.ok(bufferedCheck.speedText.includes("≈"), `Expected ≈ on buffered speed, got ${bufferedCheck.speedText}`);
+      assert.equal(bufferedCheck.speedHasFast, false, "Buffered e2e speed must not use green .fast highlight");
+      assert.equal(bufferedCheck.ttftText, "—", "Pure buffered tool-call row should show — for TTFT");
+      assert.equal(bufferedCheck.latHasApprox, false, "Exact native duration must NOT show ≈");
+      assert.ok(bufferedCheck.latText.includes("17.3s"), `Expected exact duration 17.3s, got ${bufferedCheck.latText}`);
 
       // Load more via keyset cursor
       await page.click(".req-page-btn");
