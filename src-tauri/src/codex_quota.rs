@@ -3349,6 +3349,10 @@ HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\Cur
         let new_path = bin_root.join("0.115.0").join("codex.exe");
 
         let working_script = r#"#!/bin/sh
+IFS= read -r _ || true
+IFS= read -r _ || true
+IFS= read -r _ || true
+IFS= read -r _ || true
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"codex/0.115.0 (Windows)"}}'
 printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"requiresOpenaiAuth":true,"account":{"type":"chatgpt","email":"store@example.com","planType":"pro"}}}'
 printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":15,"windowDurationMins":300,"resetsAt":2000000000},"secondary":{"usedPercent":25,"windowDurationMins":10080,"resetsAt":2000500000}}}}}'

@@ -4847,8 +4847,10 @@ mod tests {
                 .get(PROVIDER_CLAUDE)
                 .unwrap()
                 .entries
-                .get(&claude_orig.to_string_lossy().into_owned())
-                .unwrap();
+                .iter()
+                .find(|(k, _)| Path::new(k).file_name().and_then(|n| n.to_str()) == Some("zzz-orig.jsonl"))
+                .map(|(_, v)| v)
+                .expect("expected zzz-orig.jsonl in Claude index section");
             assert!(
                 matches!(claude_entry.payload, IndexedPayload::Claude { .. }),
                 "aged Claude parent sharing msg_id with lexicographically earlier recent fork must be deferred"
@@ -4859,8 +4861,10 @@ mod tests {
                 .get(PROVIDER_COMMANDCODE)
                 .unwrap()
                 .entries
-                .get(&cc_orig.to_string_lossy().into_owned())
-                .unwrap();
+                .iter()
+                .find(|(k, _)| Path::new(k).file_name().and_then(|n| n.to_str()) == Some("zzz-old.jsonl"))
+                .map(|(_, v)| v)
+                .expect("expected zzz-old.jsonl in Command Code index section");
             assert!(
                 matches!(cc_entry.payload, IndexedPayload::CommandCode { .. }),
                 "Command Code entries must stay uncompacted to preserve post-25d /fork dedup keys"
