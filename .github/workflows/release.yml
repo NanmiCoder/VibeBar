@@ -175,8 +175,13 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Install cargo-binstall
+      - name: Install cargo-binstall (macOS/Linux)
+        if: runner.os != 'Windows'
         uses: taiki-e/install-action@cargo-binstall
+
+      - name: Install cargo-binstall (Windows)
+        if: runner.os == 'Windows'
+        uses: cargo-bins/cargo-binstall@v1.29.0
 
       - name: Install Tauri CLI
         run: cargo binstall -y tauri-cli@^2
