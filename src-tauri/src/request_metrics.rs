@@ -31,15 +31,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::claude_quota;
 use crate::codebuddy_quota;
 use crate::codex_quota;
+use crate::commandcode_quota;
 use crate::grok_quota;
 use crate::kimi_quota;
 use crate::minimax_quota;
+use crate::qoder_quota;
 use crate::storage::{
     self, ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEBUDDY, PROVIDER_CODEX,
-    PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX,
+    PROVIDER_COMMANDCODE, PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX, PROVIDER_QODER,
+    PROVIDER_TRAE,
 };
 use crate::token_index::ScanRoots;
 use crate::token_usage;
+use crate::trae_quota;
 
 pub const REQUEST_METRICS_DB_FILENAME: &str = "request-metrics-v1.sqlite";
 const RETENTION_DAYS: i64 = 35;
@@ -96,6 +100,9 @@ fn expected_parser_version(provider: &str) -> i64 {
         PROVIDER_KIMI => 3,
         PROVIDER_MINIMAX => 3,
         PROVIDER_CODEBUDDY => 2,
+        PROVIDER_QODER => 2,
+        PROVIDER_TRAE => 1,
+        PROVIDER_COMMANDCODE => 2,
         _ => 2,
     }
 }
@@ -372,7 +379,7 @@ impl Drop for InFlightGuard<'_> {
 
 struct RequestMetricsInner {
     db_path: PathBuf,
-    roots: ScanRoots,
+    roots_override: Option<ScanRoots>,
     gate: Mutex<SyncGate>,
     cond: Condvar,
     db_rwlock: RwLock<()>,
@@ -383,20 +390,31 @@ pub struct RequestMetricsManager(Arc<RequestMetricsInner>);
 
 impl RequestMetricsManager {
     pub fn new_default() -> Self {
-        Self::with_config(
-            storage::app_data_dir().join(REQUEST_METRICS_DB_FILENAME),
-            ScanRoots::from_env(),
-        )
-    }
-
-    pub fn with_config(db_path: PathBuf, roots: ScanRoots) -> Self {
         Self(Arc::new(RequestMetricsInner {
-            db_path,
-            roots,
+            db_path: storage::app_data_dir().join(REQUEST_METRICS_DB_FILENAME),
+            roots_override: None,
             gate: Mutex::new(SyncGate::default()),
             cond: Condvar::new(),
             db_rwlock: RwLock::new(()),
         }))
+    }
+
+    #[cfg(test)]
+    pub fn with_config(db_path: PathBuf, roots: ScanRoots) -> Self {
+        Self(Arc::new(RequestMetricsInner {
+            db_path,
+            roots_override: Some(roots),
+            gate: Mutex::new(SyncGate::default()),
+            cond: Condvar::new(),
+            db_rwlock: RwLock::new(()),
+        }))
+    }
+
+    fn current_roots(&self) -> ScanRoots {
+        self.0
+            .roots_override
+            .clone()
+            .unwrap_or_else(ScanRoots::from_env)
     }
 
     /// Background startup warmup: fast 2-day scan first so default 24H/Today views populate
@@ -577,8 +595,9 @@ impl RequestMetricsManager {
             // Stage 2: 100% LOCK-FREE filesystem stat + 4-worker parallel log parsing scoped to
             // `target_horizon` so cold 24H scans touch ~15x fewer files than full 35D scans.
             // Readers (`query_cached` / `rows_only`) never stall while logs are parsed!
+            let roots = self.current_roots();
             let (cutoff_ms, stale_file_keys, batches) =
-                prepare_sync_batches(&existing, &self.0.roots, target_horizon);
+                prepare_sync_batches(&existing, &roots, target_horizon);
             if batches.is_empty() && stale_file_keys.is_empty() && db_horizon >= next_horizon {
                 return Ok(());
             }
@@ -593,7 +612,7 @@ impl RequestMetricsManager {
                     remove_metrics_db_files(&self.0.db_path);
                     let mut fresh = open_metrics_db(&self.0.db_path)?;
                     let (c2, s2, b2) =
-                        prepare_sync_batches(&HashMap::new(), &self.0.roots, target_horizon);
+                        prepare_sync_batches(&HashMap::new(), &roots, target_horizon);
                     achieved_horizon = target_horizon;
                     commit_sync_batches(&mut fresh, c2, &s2, b2, target_horizon)
                 }
@@ -779,6 +798,45 @@ fn stat_file(path: &Path) -> Option<(i64, i64, i64)> {
     Some((dur.as_secs() as i64, dur.subsec_nanos() as i64, meta.len() as i64))
 }
 
+fn qoder_migration_entry_fingerprint_i64(fp: Option<(i64, u64, u64)>) -> i64 {
+    let Some((imported_at_ms, emitted_lines, is_final)) = fp else {
+        return 0;
+    };
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for bytes in [
+        imported_at_ms.to_le_bytes(),
+        emitted_lines.to_le_bytes(),
+        is_final.to_le_bytes(),
+    ] {
+        for b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    if hash == 0 { 1 } else { hash as i64 }
+}
+
+fn build_stamp_with_aux_aggregate(
+    primary: &Path,
+    aux_mtime_secs: i64,
+    aux_fingerprint: i64,
+    parser_version: i64,
+    scan_now_secs: i64,
+) -> Option<FileSyncStamp> {
+    let (mtime_secs, mtime_nanos, byte_len) = stat_file(primary)?;
+    let newest_mtime = mtime_secs.max(aux_mtime_secs);
+    let hot = scan_now_secs.saturating_sub(newest_mtime) <= HOT_FILE_GRACE_SECS as i64;
+    Some(FileSyncStamp {
+        parser_version,
+        mtime_secs,
+        mtime_nanos,
+        byte_len,
+        aux_mtime_secs,
+        aux_byte_len: aux_fingerprint,
+        hot_on_last_scan: hot,
+    })
+}
+
 fn build_stamp(
     primary: &Path,
     aux: Option<&Path>,
@@ -855,6 +913,22 @@ enum ParseJob {
         table_name: &'static str,
     },
     Codebuddy {
+        file_key: String,
+        stamp: FileSyncStamp,
+        path: PathBuf,
+    },
+    Qoder {
+        file_key: String,
+        stamp: FileSyncStamp,
+        path: PathBuf,
+        ledger: Arc<qoder_quota::QoderMigrationLedger>,
+    },
+    Trae {
+        file_key: String,
+        stamp: FileSyncStamp,
+        path: PathBuf,
+    },
+    CommandCode {
         file_key: String,
         stamp: FileSyncStamp,
         path: PathBuf,
@@ -1070,6 +1144,93 @@ fn prepare_sync_batches(
         }
     }
 
+    // 8. Qoder & Qoder CN
+    if !roots.qoder_projects_dirs.is_empty() {
+        let ver = expected_parser_version(PROVIDER_QODER);
+        let candidates =
+            qoder_quota::collect_qoder_jsonl_candidates(&roots.qoder_projects_dirs, cutoff_sys);
+        if !candidates.is_empty() {
+            let migration_dbs = roots.effective_qoder_migration_dbs();
+            match qoder_quota::QoderMigrationLedger::try_load(&migration_dbs) {
+                Ok(loaded_ledger) => {
+                    let ledger = Arc::new(loaded_ledger);
+                    for path in candidates {
+                        let file_key = format!("qoder:{}", path.to_string_lossy());
+                        let aux_mig_fp =
+                            qoder_migration_entry_fingerprint_i64(ledger.entry_fingerprint(&path));
+                        if let Some(stamp) = build_stamp_with_aux_aggregate(
+                            &path,
+                            0,
+                            aux_mig_fp,
+                            ver,
+                            scan_now_secs,
+                        ) {
+                            seen_file_keys.insert(file_key.clone());
+                            if !stamp_unchanged(existing.get(&file_key), &stamp) {
+                                jobs.push(ParseJob::Qoder {
+                                    file_key,
+                                    stamp,
+                                    path,
+                                    ledger: Arc::clone(&ledger),
+                                });
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    // Transient SQLite lock/busy error on `sessionMigration.sqlite`:
+                    // preserve existing Qoder rows (prevent stale pruning) and skip re-parsing
+                    // until the ledger is readable again.
+                    for key in existing.keys() {
+                        if key.starts_with("qoder:") {
+                            seen_file_keys.insert(key.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 9. TRAE CLI (codex-rs rollout format)
+    if !roots.trae_dirs.is_empty() {
+        let ver = expected_parser_version(PROVIDER_TRAE);
+        for path in trae_quota::collect_trae_rollout_candidates(&roots.trae_dirs, cutoff_sys) {
+            let file_key = format!("trae:{}", path.to_string_lossy());
+            if let Some(stamp) = build_stamp(&path, None, ver, scan_now_secs) {
+                seen_file_keys.insert(file_key.clone());
+                if !stamp_unchanged(existing.get(&file_key), &stamp) {
+                    jobs.push(ParseJob::Trae {
+                        file_key,
+                        stamp,
+                        path,
+                    });
+                }
+            }
+        }
+    }
+
+    // 10. Command Code
+    let mut commandcode_candidates: Vec<(String, FileSyncStamp, PathBuf, bool)> = Vec::new();
+    let mut any_existing_commandcode_modified = false;
+    if !roots.commandcode_projects_dirs.is_empty() {
+        let ver = expected_parser_version(PROVIDER_COMMANDCODE);
+        for path in commandcode_quota::collect_commandcode_jsonl_candidates(
+            &roots.commandcode_projects_dirs,
+            cutoff_sys,
+        ) {
+            let file_key = format!("commandcode:{}", path.to_string_lossy());
+            if let Some(stamp) = build_stamp(&path, None, ver, scan_now_secs) {
+                seen_file_keys.insert(file_key.clone());
+                let prev = existing.get(&file_key);
+                let dirty = !stamp_unchanged(prev, &stamp);
+                if dirty && prev.is_some() {
+                    any_existing_commandcode_modified = true;
+                }
+                commandcode_candidates.push((file_key, stamp, path, dirty));
+            }
+        }
+    }
+
     // When running a short-horizon scan (< RETENTION_DAYS), only prune missing files whose last
     // observed mtime fell inside the collector window so older 3..35d indexed files stay intact.
     let stale_file_keys: Vec<String> = existing
@@ -1086,6 +1247,24 @@ fn prepare_sync_batches(
         })
         .map(|(k, _)| k.clone())
         .collect();
+
+    // Command Code `/fork` copies share `(id, timestamp)` across sibling session files. If an
+    // existing Command Code session was modified (e.g. `/rewind`) or deleted, rescan sibling
+    // sessions in the same transaction so surviving forked turns are never orphaned when the
+    // original owner's `file_key` rows are cleared.
+    let any_commandcode_deleted = stale_file_keys
+        .iter()
+        .any(|k| k.starts_with("commandcode:"));
+    let rescan_all_commandcode = any_existing_commandcode_modified || any_commandcode_deleted;
+    for (file_key, stamp, path, dirty) in commandcode_candidates {
+        if dirty || rescan_all_commandcode {
+            jobs.push(ParseJob::CommandCode {
+                file_key,
+                stamp,
+                path,
+            });
+        }
+    }
 
     if jobs.is_empty() && stale_file_keys.is_empty() {
         return (cutoff_ms, stale_file_keys, Vec::new());
@@ -1362,12 +1541,19 @@ fn commit_sync_batches(
             )
             .map_err(|e| format!("Failed preparing upsert_stamp: {e}"))?;
 
-        for batch in batches {
+        // Pass 1: clear old rows for every rescanned file BEFORE upserting any new rows so a
+        // later batch's delete cannot erase a shared request_id re-emitted by an earlier batch
+        // (e.g. Command Code `/fork` + `/rewind` or Claude/Grok forked sessions).
+        for batch in &batches {
             if batch.commit_stamp {
                 delete_events_for_file
                     .execute([&batch.file_key])
                     .map_err(|e| format!("Failed clearing rescanned file events: {e}"))?;
             }
+        }
+
+        // Pass 2: upsert freshly parsed events and commit sync stamps atomically.
+        for batch in batches {
             for ev in batch.events {
                 if ev.ts_ms < cutoff_ms {
                     continue;
@@ -1540,6 +1726,49 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
             ParsedFileBatch {
                 file_key,
                 provider: PROVIDER_CODEBUDDY,
+                stamp,
+                events,
+                commit_stamp: true,
+            }
+        }
+        ParseJob::Qoder {
+            file_key,
+            stamp,
+            path,
+            ledger,
+        } => {
+            let events = parse_qoder_requests(&path, cutoff_ms, &ledger);
+            ParsedFileBatch {
+                file_key,
+                provider: PROVIDER_QODER,
+                stamp,
+                events,
+                commit_stamp: true,
+            }
+        }
+        ParseJob::Trae {
+            file_key,
+            stamp,
+            path,
+        } => {
+            let events = parse_trae_requests(&path, cutoff_ms);
+            ParsedFileBatch {
+                file_key,
+                provider: PROVIDER_TRAE,
+                stamp,
+                events,
+                commit_stamp: true,
+            }
+        }
+        ParseJob::CommandCode {
+            file_key,
+            stamp,
+            path,
+        } => {
+            let events = parse_commandcode_requests(&path, cutoff_ms);
+            ParsedFileBatch {
+                file_key,
+                provider: PROVIDER_COMMANDCODE,
                 stamp,
                 events,
                 commit_stamp: true,
@@ -4526,6 +4755,105 @@ fn parse_codebuddy_requests(path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestEve
     };
     let tag = stable_hash_hex(&path.to_string_lossy());
     parse_codebuddy_reader(BufReader::with_capacity(64 * 1024, file), &tag, cutoff_ms)
+}
+
+// ============================================================================
+// 8. Qoder & Qoder CN (reuses qoder_quota parser & migration ledger)
+// ============================================================================
+
+fn parse_qoder_requests(
+    path: &Path,
+    cutoff_ms: i64,
+    ledger: &qoder_quota::QoderMigrationLedger,
+) -> Vec<ParsedRequestEvent> {
+    let tag = stable_hash_hex(&path.to_string_lossy());
+    let parsed = qoder_quota::parse_qoder_jsonl_file_with_ts(path, None, Some(cutoff_ms), ledger);
+    let mut seq = 0u64;
+    parsed
+        .into_iter()
+        .map(|(msg_id, ts_ms, rec)| {
+            seq += 1;
+            let request_id = match msg_id {
+                Some(mid) => format!("qoder:msg:{mid}"),
+                None => format!("qoder:{tag}:seq{seq}:{ts_ms}"),
+            };
+            ParsedRequestEvent {
+                request_id,
+                provider: PROVIDER_QODER,
+                source: PROVIDER_QODER,
+                model: rec.model,
+                ts_ms,
+                input_tokens: rec.input_tokens,
+                cached_input_tokens: rec.cached_input_tokens,
+                output_tokens: rec.output_tokens,
+                reasoning_tokens: rec.reasoning_tokens,
+                total_tokens: rec.total_tokens,
+                latency_ms: None,
+                ttft_ms: None,
+                decode_ms: None,
+                timing_precision: PRECISION_NONE,
+                model_calls: 1,
+            }
+        })
+        .collect()
+}
+
+// ============================================================================
+// 9. TRAE CLI (reuses codex-rs rollout timing & token parser)
+// ============================================================================
+
+fn parse_trae_requests(path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestEvent> {
+    let mut events = parse_codex_requests(path, cutoff_ms);
+    for ev in &mut events {
+        ev.provider = PROVIDER_TRAE;
+        ev.source = PROVIDER_TRAE;
+        if let Some(rest) = ev.request_id.strip_prefix("codex:") {
+            ev.request_id = format!("trae:{rest}");
+        } else {
+            ev.request_id = format!("trae:{}", ev.request_id);
+        }
+        if ev.model == "codex" || ev.model == "codex-unknown" {
+            ev.model = trae_quota::TRAE_DEFAULT_MODEL.to_string();
+        }
+    }
+    events
+}
+
+// ============================================================================
+// 10. Command Code (reuses commandcode_quota v3 active-branch parser)
+// ============================================================================
+
+fn parse_commandcode_requests(path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestEvent> {
+    let tag = stable_hash_hex(&path.to_string_lossy());
+    let parsed = commandcode_quota::parse_commandcode_jsonl_file_with_ts(path, None, Some(cutoff_ms));
+    let mut seq = 0u64;
+    parsed
+        .into_iter()
+        .map(|(dedup_id, ts_ms, rec)| {
+            seq += 1;
+            let request_id = match dedup_id {
+                Some(id) => format!("commandcode:entry:{id}"),
+                None => format!("commandcode:{tag}:seq{seq}:{ts_ms}"),
+            };
+            ParsedRequestEvent {
+                request_id,
+                provider: PROVIDER_COMMANDCODE,
+                source: PROVIDER_COMMANDCODE,
+                model: rec.model,
+                ts_ms,
+                input_tokens: rec.input_tokens,
+                cached_input_tokens: rec.cached_input_tokens,
+                output_tokens: rec.output_tokens,
+                reasoning_tokens: rec.reasoning_tokens,
+                total_tokens: rec.total_tokens,
+                latency_ms: None,
+                ttft_ms: None,
+                decode_ms: None,
+                timing_precision: PRECISION_NONE,
+                model_calls: 1,
+            }
+        })
+        .collect()
 }
 
 // ============================================================================
@@ -7857,6 +8185,456 @@ mod tests {
         assert!((rep_preset.summary.tps.unwrap() - 20.0).abs() < 0.1);
 
         drop(conn);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn qoder_trae_commandcode_request_metrics_end_to_end() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vibebar_req_qtc_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let db_path = tmp.join("metrics.sqlite");
+
+        let now = Utc::now();
+        let ts0 = (now - ChronoDuration::seconds(10)).to_rfc3339();
+        let ts1 = (now - ChronoDuration::seconds(8)).to_rfc3339();
+        let ts2 = (now - ChronoDuration::seconds(4)).to_rfc3339();
+        let old_ts = (now - ChronoDuration::hours(2)).to_rfc3339();
+        let imported_at_ms = (now - ChronoDuration::hours(1)).timestamp_millis();
+
+        // 1. Qoder CN native + Qoder migrated Codex session (imported line skipped)
+        let qoder_cn_file = home.join(".qoder-cn/projects/p1/sess-cn.jsonl");
+        fs::create_dir_all(qoder_cn_file.parent().unwrap()).unwrap();
+        fs::write(
+            &qoder_cn_file,
+            format!(
+                r#"{{"type":"assistant","uuid":"q1","timestamp":"{ts2}","message":{{"id":"qm_1","role":"assistant","model":"qoder-cn/qwen3-coder-plus","content":[{{"type":"text","text":"ok"}}],"usage":{{"input_tokens":1000,"cache_creation_input_tokens":200,"cache_read_input_tokens":800,"output_tokens":400}}}}}}"#,
+                ts2 = ts2
+            ),
+        )
+        .unwrap();
+
+        let qoder_mig_file = home.join(".qoder/projects/p2/mig-sess.jsonl");
+        fs::create_dir_all(qoder_mig_file.parent().unwrap()).unwrap();
+        fs::write(
+            &qoder_mig_file,
+            format!(
+                concat!(
+                    r#"{{"type":"assistant","uuid":"imp-a","timestamp":"{old_ts}","message":{{"id":"imp_1","role":"assistant","model":"gpt-5","content":[{{"type":"text","text":"skip"}}],"usage":{{"input_tokens":80000,"output_tokens":5000}}}}}}"#,
+                    "\n"
+                ),
+                old_ts = old_ts
+            ),
+        )
+        .unwrap();
+        let mig_db = home.join("Library/Application Support/com.qoder.app.stable/sessionMigration.sqlite");
+        fs::create_dir_all(mig_db.parent().unwrap()).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&mig_db).unwrap();
+            conn.execute(
+                "CREATE TABLE migration_ledger (
+                    source_product TEXT NOT NULL,
+                    source_ref TEXT NOT NULL,
+                    target_session_id TEXT NOT NULL,
+                    target_jsonl_path TEXT NOT NULL,
+                    imported_at INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    emitted_line_count INTEGER NOT NULL DEFAULT 0
+                )",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO migration_ledger VALUES ('codex', 'src-1', 'mig-sess', ?1, ?2, 'imported', 1)",
+                rusqlite::params![qoder_mig_file.to_string_lossy().as_ref(), imported_at_ms],
+            )
+            .unwrap();
+        }
+
+        // 2. TRAE CLI rollout reusing Codex timing parser (user -> assistant -> token_count)
+        let trae_file = home.join(".trae/cli/sessions/2026/12/09/rollout-2026-12-09-trae.jsonl");
+        fs::create_dir_all(trae_file.parent().unwrap()).unwrap();
+        fs::write(
+            &trae_file,
+            format!(
+                concat!(
+                    r#"{{"timestamp":"{ts0}","type":"turn_context","payload":{{"model":"doubao-seed-code"}}}}"#,
+                    "\n",
+                    r#"{{"timestamp":"{ts0}","type":"event_msg","payload":{{"type":"user_message","message":"hello"}}}}"#,
+                    "\n",
+                    r#"{{"timestamp":"{ts1}","type":"response_item","payload":{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"first token"}}]}}}}"#,
+                    "\n",
+                    r#"{{"timestamp":"{ts2}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":3000,"cached_input_tokens":1000,"output_tokens":600,"reasoning_output_tokens":100,"total_tokens":3600}},"last_token_usage":{{"input_tokens":3000,"cached_input_tokens":1000,"output_tokens":600,"reasoning_output_tokens":100,"total_tokens":3600}}}}}}}}"#,
+                    "\n"
+                ),
+                ts0 = ts0,
+                ts1 = ts1,
+                ts2 = ts2
+            ),
+        )
+        .unwrap();
+
+        // 3. Command Code v3 transcript + sidecar exclusion
+        let cc_ts_ms = (now - ChronoDuration::seconds(5)).timestamp_millis();
+        let cc_file = home.join(".commandcode/projects/p3/sess-cc.jsonl");
+        fs::create_dir_all(cc_file.parent().unwrap()).unwrap();
+        let cc_body = format!(
+            concat!(
+                r#"{{"type":"session","version":3,"id":"sess-cc"}}"#,
+                "\n",
+                r#"{{"type":"model_change","id":"m1","parentId":null,"model":"anthropic/claude-sonnet-4-5"}}"#,
+                "\n",
+                r#"{{"type":"message","id":"a1","parentId":"m1","timestamp":{ts_ms},"message":{{"role":"assistant","content":"hi"}},"usage":{{"inputTokens":1000,"cacheReadTokens":600,"cacheWriteTokens":100,"outputTokens":250}}}}"#,
+                "\n"
+            ),
+            ts_ms = cc_ts_ms
+        );
+        fs::write(&cc_file, &cc_body).unwrap();
+        fs::write(
+            home.join(".commandcode/projects/p3/sess-cc.checkpoints.jsonl"),
+            &cc_body,
+        )
+        .unwrap();
+
+        let mgr = RequestMetricsManager::with_config(db_path.clone(), ScanRoots::under_home(&home));
+        let rep_all = mgr
+            .query(&RequestMetricsQuery {
+                provider: Some("all".into()),
+                range: Some("7d".into()),
+                page: Some(0),
+                page_size: Some(20),
+                force: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rep_all.summary.total_requests, 3);
+        assert_eq!(rep_all.summary.total_output_tokens, 400 + 600 + 250);
+        let all_row_tokens: u64 = rep_all.rows.iter().map(|r| r.total_tokens).sum();
+        assert_eq!(all_row_tokens, 2400 + 3600 + 1250);
+
+        let rep_qoder = mgr
+            .query(&RequestMetricsQuery {
+                provider: Some("qoder".into()),
+                range: Some("7d".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rep_qoder.summary.total_requests, 1);
+        assert_eq!(rep_qoder.summary.total_output_tokens, 400);
+        assert_eq!(rep_qoder.rows[0].total_tokens, 2400);
+
+        let rep_trae = mgr
+            .query(&RequestMetricsQuery {
+                provider: Some("trae".into()),
+                range: Some("7d".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rep_trae.summary.total_requests, 1);
+        assert_eq!(rep_trae.summary.total_output_tokens, 600);
+        assert_eq!(rep_trae.rows.len(), 1);
+        assert_eq!(rep_trae.rows[0].total_tokens, 3600);
+        assert!(
+            rep_trae.rows[0].latency_ms.is_some(),
+            "TRAE CLI should inherit Codex timing extraction"
+        );
+
+        let rep_cc = mgr
+            .query(&RequestMetricsQuery {
+                provider: Some("commandcode".into()),
+                range: Some("7d".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rep_cc.summary.total_requests, 1);
+        assert_eq!(rep_cc.summary.total_output_tokens, 250);
+        assert_eq!(rep_cc.rows[0].total_tokens, 1250);
+
+        // Hidden provider filtering excludes hidden CLIs from All scope.
+        let rep_hidden = mgr
+            .query(&RequestMetricsQuery {
+                provider: Some("all".into()),
+                hidden_providers: vec!["qoder".into(), "commandcode".into()],
+                range: Some("7d".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rep_hidden.summary.total_requests, 1);
+        assert_eq!(rep_hidden.summary.total_output_tokens, 600);
+        assert_eq!(rep_hidden.rows[0].total_tokens, 3600);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn commandcode_fork_survives_rewind_of_original_session_in_request_metrics() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vibebar_req_cc_fork_rewind_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        let proj = home.join(".commandcode/projects/proj-cc");
+        fs::create_dir_all(&proj).unwrap();
+        let db_path = tmp.join("metrics.sqlite");
+
+        let now = Utc::now();
+        let ts1 = (now - ChronoDuration::seconds(30)).timestamp_millis();
+        let ts2 = (now - ChronoDuration::seconds(20)).timestamp_millis();
+        let ts3 = (now - ChronoDuration::seconds(10)).timestamp_millis();
+        let ts4 = (now - ChronoDuration::seconds(5)).timestamp_millis();
+
+        let orig = proj.join("orig.jsonl");
+        let fork = proj.join("fork.jsonl");
+
+        // Phase 1: orig has e2 -> e3; fork copies e2 -> e3 and adds e5.
+        let orig_v1 = format!(
+            concat!(
+                r#"{{"type":"session","version":3,"id":"orig"}}"#,
+                "\n",
+                r#"{{"type":"model_change","id":"m1","parentId":null,"model":"anthropic/claude-sonnet-4-5"}}"#,
+                "\n",
+                r#"{{"type":"message","id":"e2","parentId":"m1","timestamp":{ts1},"message":{{"role":"assistant","content":"ok"}},"usage":{{"inputTokens":1000,"outputTokens":200,"cacheReadTokens":0,"cacheWriteTokens":0}}}}"#,
+                "\n",
+                r#"{{"type":"message","id":"e3","parentId":"e2","timestamp":{ts2},"message":{{"role":"assistant","content":"shared"}},"usage":{{"inputTokens":1500,"outputTokens":300,"cacheReadTokens":0,"cacheWriteTokens":0}}}}"#,
+                "\n"
+            ),
+            ts1 = ts1,
+            ts2 = ts2
+        );
+        let fork_body = format!(
+            concat!(
+                r#"{{"type":"session","version":3,"id":"fork"}}"#,
+                "\n",
+                r#"{{"type":"model_change","id":"m1","parentId":null,"model":"anthropic/claude-sonnet-4-5"}}"#,
+                "\n",
+                r#"{{"type":"message","id":"e2","parentId":"m1","timestamp":{ts1},"message":{{"role":"assistant","content":"ok"}},"usage":{{"inputTokens":1000,"outputTokens":200,"cacheReadTokens":0,"cacheWriteTokens":0}}}}"#,
+                "\n",
+                r#"{{"type":"message","id":"e3","parentId":"e2","timestamp":{ts2},"message":{{"role":"assistant","content":"shared"}},"usage":{{"inputTokens":1500,"outputTokens":300,"cacheReadTokens":0,"cacheWriteTokens":0}}}}"#,
+                "\n",
+                r#"{{"type":"message","id":"e5","parentId":"e3","timestamp":{ts3},"message":{{"role":"assistant","content":"forked"}},"usage":{{"inputTokens":900,"outputTokens":100,"cacheReadTokens":0,"cacheWriteTokens":0}}}}"#,
+                "\n"
+            ),
+            ts1 = ts1,
+            ts2 = ts2,
+            ts3 = ts3
+        );
+        fs::write(&orig, &orig_v1).unwrap();
+        fs::write(&fork, &fork_body).unwrap();
+        // Backdate both files so neither is hot on first scan.
+        let backdate = SystemTime::now() - Duration::from_secs(60);
+        for p in [&orig, &fork] {
+            if let Ok(f) = fs::File::options().write(true).open(p) {
+                let _ = f.set_modified(backdate);
+            }
+        }
+
+        let mgr = RequestMetricsManager::with_config(db_path.clone(), ScanRoots::under_home(&home));
+        let rep1 = mgr
+            .query(&RequestMetricsQuery {
+                provider: Some("commandcode".into()),
+                range: Some("7d".into()),
+                force: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rep1.summary.total_requests, 3, "e2, e3 (deduped), e5");
+
+        // Phase 2: user /rewinds orig.jsonl back to e2 and creates e4 (dropping e3 from orig).
+        // fork.jsonl is untouched, yet e3 MUST remain alive in SQLite!
+        let orig_v2 = format!(
+            concat!(
+                "{orig_v1}",
+                r#"{{"type":"message","id":"e4","parentId":"e2","timestamp":{ts4},"message":{{"role":"assistant","content":"rewound branch"}},"usage":{{"inputTokens":700,"outputTokens":150,"cacheReadTokens":0,"cacheWriteTokens":0}}}}"#,
+                "\n"
+            ),
+            orig_v1 = orig_v1,
+            ts4 = ts4
+        );
+        fs::write(&orig, &orig_v2).unwrap();
+        mgr.mark_stale();
+
+        let rep2 = mgr
+            .query(&RequestMetricsQuery {
+                provider: Some("commandcode".into()),
+                range: Some("7d".into()),
+                force: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            rep2.summary.total_requests, 4,
+            "e2, e3 (surviving in untouched fork.jsonl), e4, e5 must all be present"
+        );
+        assert_eq!(
+            rep2.summary.total_output_tokens,
+            200 + 300 + 100 + 150,
+            "e3 output tokens must not be lost when orig.jsonl rewinds past e3"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn qoder_migration_db_runtime_creation_multi_db_and_wal_invalidate_cache() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vibebar_req_qoder_mig_wal_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let home = tmp.join("home");
+        let db_path = tmp.join("metrics.sqlite");
+
+        let now = Utc::now();
+        let ts = (now - ChronoDuration::seconds(60)).to_rfc3339();
+        let imported_at_ms = now.timestamp_millis();
+
+        let global_file = home.join(".qoder/projects/p1/imp-global.jsonl");
+        let cn_file = home.join(".qoder-cn/projects/p2/imp-cn.jsonl");
+        for f in [&global_file, &cn_file] {
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(
+                f,
+                format!(
+                    r#"{{"type":"assistant","uuid":"u1","timestamp":"{ts}","message":{{"id":"m_{name}","role":"assistant","model":"gpt-5","content":[{{"type":"text","text":"imported"}}],"usage":{{"input_tokens":5000,"output_tokens":500}}}}}}"#,
+                    ts = ts,
+                    name = f.file_stem().unwrap().to_string_lossy()
+                ),
+            )
+            .unwrap();
+            let backdate = SystemTime::now() - Duration::from_secs(60);
+            if let Ok(file) = fs::File::options().write(true).open(f) {
+                let _ = file.set_modified(backdate);
+            }
+        }
+
+        // Manager constructed BEFORE any sessionMigration.sqlite exists!
+        let mgr = RequestMetricsManager::with_config(db_path.clone(), ScanRoots::under_home(&home));
+        let rep0 = mgr
+            .query(&RequestMetricsQuery {
+                provider: Some("qoder".into()),
+                range: Some("7d".into()),
+                force: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rep0.summary.total_requests, 2);
+
+        // Step 1: Global DB created at runtime -> must be discovered and skip imp-global.jsonl.
+        let global_db =
+            home.join("Library/Application Support/com.qoder.app.stable/sessionMigration.sqlite");
+        fs::create_dir_all(global_db.parent().unwrap()).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&global_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE migration_ledger (
+                    source_product TEXT NOT NULL,
+                    source_ref TEXT NOT NULL,
+                    target_session_id TEXT NOT NULL,
+                    target_jsonl_path TEXT NOT NULL,
+                    imported_at INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    emitted_line_count INTEGER NOT NULL DEFAULT 0
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO migration_ledger VALUES ('codex','s1','imp-global',?1,?2,'imported',1)",
+                rusqlite::params![global_file.to_string_lossy().as_ref(), imported_at_ms],
+            )
+            .unwrap();
+        }
+        let backdate = SystemTime::now() - Duration::from_secs(60);
+        if let Ok(f) = fs::File::options().write(true).open(&global_db) {
+            let _ = f.set_modified(backdate);
+        }
+
+        mgr.mark_stale();
+        let rep1 = mgr
+            .query(&RequestMetricsQuery {
+                provider: Some("qoder".into()),
+                range: Some("7d".into()),
+                force: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            rep1.summary.total_requests, 1,
+            "runtime-created Global migration DB must invalidate cache and drop imp-global"
+        );
+
+        // Step 2: Second DB (CN) created in WAL mode; keep an open reader so a subsequent insert
+        // stays in `-wal` without checkpointing the main `.sqlite` file!
+        let cn_db =
+            home.join("Library/Application Support/com.qodercn.app.stable/sessionMigration.sqlite");
+        fs::create_dir_all(cn_db.parent().unwrap()).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&cn_db).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE migration_ledger (
+                     source_product TEXT NOT NULL,
+                     source_ref TEXT NOT NULL,
+                     target_session_id TEXT NOT NULL,
+                     target_jsonl_path TEXT NOT NULL,
+                     imported_at INTEGER NOT NULL,
+                     status TEXT NOT NULL,
+                     emitted_line_count INTEGER NOT NULL DEFAULT 0
+                 );
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+            .unwrap();
+        }
+        if let Ok(f) = fs::File::options().write(true).open(&cn_db) {
+            let _ = f.set_modified(backdate);
+        }
+        // Sync once with empty CN DB so its base stamp is recorded.
+        mgr.mark_stale();
+        let rep_empty_cn = mgr
+            .query(&RequestMetricsQuery {
+                provider: Some("qoder".into()),
+                range: Some("7d".into()),
+                force: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rep_empty_cn.summary.total_requests, 1);
+
+        // Hold an active WAL snapshot reader and write a new migration row into `-wal` only.
+        let wal_pin = rusqlite::Connection::open(&cn_db).unwrap();
+        wal_pin.execute_batch("BEGIN DEFERRED; SELECT COUNT(*) FROM migration_ledger;").unwrap();
+        let writer = rusqlite::Connection::open(&cn_db).unwrap();
+        writer.execute_batch("PRAGMA wal_autocheckpoint = 0;").unwrap();
+        writer
+            .execute(
+                "INSERT INTO migration_ledger VALUES ('codex','s2','imp-cn',?1,?2,'imported',1)",
+                rusqlite::params![cn_file.to_string_lossy().as_ref(), imported_at_ms],
+            )
+            .unwrap();
+
+        mgr.mark_stale();
+        let rep2 = mgr
+            .query(&RequestMetricsQuery {
+                provider: Some("qoder".into()),
+                range: Some("7d".into()),
+                force: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            rep2.summary.total_requests, 0,
+            "second migration DB (CN) uncheckpointed -wal write must invalidate cache and skip imp-cn"
+        );
+
+        drop(writer);
+        drop(wal_pin);
         let _ = fs::remove_dir_all(&tmp);
     }
 

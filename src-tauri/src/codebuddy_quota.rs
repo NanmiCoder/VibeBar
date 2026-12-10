@@ -46,7 +46,7 @@ pub struct CodebuddyUsageRecord {
     pub turns: u64,
 }
 
-fn expand_tilde(raw: &str) -> PathBuf {
+pub(crate) fn expand_tilde(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if trimmed == "~" {
         if let Some(home) = dirs::home_dir() {
@@ -63,7 +63,7 @@ fn expand_tilde(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
-fn is_executable_file(path: &Path) -> bool {
+pub(crate) fn is_executable_file(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }
@@ -88,7 +88,7 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-fn find_in_path(binary_name: &str) -> Option<PathBuf> {
+pub(crate) fn find_in_path(binary_name: &str) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
     for dir in env::split_paths(&path_var) {
         #[cfg(windows)]
@@ -145,7 +145,7 @@ fn sorted_version_bin_dirs(base_dir: &Path, sub_components: &[&str]) -> Vec<Path
     dirs.into_iter().map(|(_, _, p)| p).collect()
 }
 
-fn candidate_install_dirs() -> Vec<PathBuf> {
+pub(crate) fn candidate_install_dirs() -> Vec<PathBuf> {
     let mut dirs_out = Vec::new();
     #[cfg(not(windows))]
     {
@@ -298,7 +298,11 @@ fn force_kill_probe_child(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-fn probe_codebuddy_version(binary: &Path, timeout: Duration) -> Option<String> {
+pub(crate) fn probe_cli_raw_version_output_with_env(
+    binary: &Path,
+    timeout: Duration,
+    extra_envs: &[(&str, &str)],
+) -> Option<String> {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
@@ -346,6 +350,9 @@ fn probe_codebuddy_version(binary: &Path, timeout: Duration) -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    for (k, v) in extra_envs {
+        cmd.env(k, v);
+    }
 
     let mut child = cmd.spawn().ok()?;
     let stdout_pipe = child.stdout.take();
@@ -386,11 +393,11 @@ fn probe_codebuddy_version(binary: &Path, timeout: Duration) -> Option<String> {
                 if !st.success() {
                     return None;
                 }
-                let raw = buf
-                    .lock()
-                    .map(|g| String::from_utf8_lossy(&g).into_owned())
-                    .unwrap_or_default();
-                return parse_codebuddy_version(&raw);
+                return Some(
+                    buf.lock()
+                        .map(|g| String::from_utf8_lossy(&g).into_owned())
+                        .unwrap_or_default(),
+                );
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
@@ -408,6 +415,19 @@ fn probe_codebuddy_version(binary: &Path, timeout: Duration) -> Option<String> {
             }
         }
     }
+}
+
+pub(crate) fn probe_cli_version_with_env(
+    binary: &Path,
+    timeout: Duration,
+    extra_envs: &[(&str, &str)],
+) -> Option<String> {
+    probe_cli_raw_version_output_with_env(binary, timeout, extra_envs)
+        .and_then(|raw| parse_codebuddy_version(&raw))
+}
+
+fn probe_codebuddy_version(binary: &Path, timeout: Duration) -> Option<String> {
+    probe_cli_version_with_env(binary, timeout, &[])
 }
 
 pub fn parse_codebuddy_version(raw: &str) -> Option<String> {

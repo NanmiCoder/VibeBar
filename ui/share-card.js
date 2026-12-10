@@ -7,6 +7,20 @@
     '-apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Helvetica Neue", sans-serif';
   const FONT_MONO = '"SF Mono", ui-monospace, Menlo, Consolas, monospace';
 
+  const GITHUB_REPO_DISPLAY = "github.com/NanmiCoder/VibeBar";
+  const GITHUB_OCTOCAT_PATH_D =
+    "M8 1.2a6.8 6.8 0 0 0-2.15 13.25c.34.06.47-.15.47-.33v-1.27c-1.91.42-2.31-.81-2.31-.81-.31-.8-.76-1.01-.76-1.01-.62-.43.05-.42.05-.42.69.05 1.05.71 1.05.71.61 1.05 1.6.75 1.99.57.06-.44.24-.75.43-.92-1.52-.17-3.13-.76-3.13-3.4 0-.75.27-1.36.71-1.84-.07-.17-.31-.87.07-1.82 0 0 .58-.19 1.89.7a6.5 6.5 0 0 1 3.44 0c1.31-.89 1.89-.7 1.89-.7.38.95.14 1.65.07 1.82.44.48.71 1.09.71 1.84 0 2.65-1.61 3.23-3.14 3.4.25.21.47.63.47 1.28v1.9c0 .18.12.4.47.33A6.8 6.8 0 0 0 8 1.2Z";
+  let cachedGithubPath2D = null;
+
+  function getGithubOctocatPath() {
+    if (cachedGithubPath2D) return cachedGithubPath2D;
+    if (typeof Path2D === "function") {
+      cachedGithubPath2D = new Path2D(GITHUB_OCTOCAT_PATH_D);
+      return cachedGithubPath2D;
+    }
+    return null;
+  }
+
   const ALL_AGENT_IDS = [
     "antigravity",
     "codex",
@@ -15,6 +29,9 @@
     "kimi",
     "minimax",
     "codebuddy",
+    "qoder",
+    "trae",
+    "commandcode",
   ];
 
   const THEMES = {
@@ -61,8 +78,17 @@
         kimi: "#1783FF",
         minimax: "#E2167E",
         codebuddy: "#00BC90",
+        qoder: "#22C55E",
+        trae: "#10B981",
+        commandcode: "#334155",
       },
-      watermarkAlpha: 0.56,
+      watermarkAlpha: 0.9,
+      footerPillBg: "#F3F5F8",
+      footerPillBorder: "rgba(20, 21, 24, 0.11)",
+      footerIcon: "#1F2328",
+      footerUrl: "#24292F",
+      footerBrand: "#2B303A",
+      footerMutedDot: "rgba(20, 21, 24, 0.34)",
     },
     obsidian: {
       isDark: true,
@@ -113,8 +139,17 @@
         kimi: "#38BDF8",
         minimax: "#F43F8E",
         codebuddy: "#10D9A8",
+        qoder: "#2ADB5C",
+        trae: "#32F08C",
+        commandcode: "#E2E8F0",
       },
-      watermarkAlpha: 0.52,
+      watermarkAlpha: 0.92,
+      footerPillBg: "rgba(255, 255, 255, 0.068)",
+      footerPillBorder: "rgba(255, 255, 255, 0.14)",
+      footerIcon: "#F1F5F9",
+      footerUrl: "#E2E8F0",
+      footerBrand: "#E2E8F0",
+      footerMutedDot: "rgba(248, 250, 252, 0.36)",
     },
   };
 
@@ -142,6 +177,9 @@
     kimi: { name: "Kimi Code", short: "Kimi", icon: "./icons/kimi-color.svg" },
     minimax: { name: "MiniMax", short: "MiniMax", icon: "./icons/minimax-color.svg" },
     codebuddy: { name: "CodeBuddy", short: "Buddy", icon: "./icons/codebuddy-color.svg" },
+    qoder: { name: "Qoder", short: "Qoder", icon: "./icons/qoder-color.svg" },
+    trae: { name: "TRAE CLI", short: "TRAE", icon: "./icons/trae-color.svg" },
+    commandcode: { name: "Command Code", short: "Cmd", icon: "./icons/commandcode-color.svg" },
   };
 
   const SOURCE_SHORT = {
@@ -153,6 +191,9 @@
     kimi: "Kimi",
     minimax: "MiniMax",
     codebuddy: "Buddy",
+    qoder: "Qoder",
+    trae: "TRAE",
+    commandcode: "Cmd",
   };
 
   const iconCache = new Map();
@@ -282,6 +323,9 @@
     if (scope === "kimi") return addTotals(emptyTotals(), dayPoint.kimi);
     if (scope === "minimax") return addTotals(emptyTotals(), dayPoint.minimax);
     if (scope === "codebuddy") return addTotals(emptyTotals(), dayPoint.codebuddy);
+    if (scope === "qoder") return addTotals(emptyTotals(), dayPoint.qoder);
+    if (scope === "trae") return addTotals(emptyTotals(), dayPoint.trae);
+    if (scope === "commandcode") return addTotals(emptyTotals(), dayPoint.commandcode);
     return addTotals(emptyTotals(), dayPoint.totals);
   }
 
@@ -310,7 +354,12 @@
 
   function extractTopModels(report, scope, range, totalScopeTokens) {
     if (!report) return [];
-    const raw = range === "90d" ? report.models_90d : report.models_30d;
+    const raw =
+      range === "180d"
+        ? report.models_180d
+        : range === "90d"
+          ? report.models_90d
+          : report.models_30d;
     if (!Array.isArray(raw) || !raw.length) return [];
 
     const filtered = raw.filter((row) => {
@@ -346,7 +395,8 @@
 
   function buildShareModel(report, scope, range) {
     const is30d = range === "30d";
-    const cols = is30d ? 10 : 13;
+    const is180d = range === "180d";
+    const cols = is30d ? 10 : is180d ? 26 : 13;
     const rows = is30d ? 3 : 7;
     const todayDate = (report && parseIsoDate(report.today)) || new Date();
     const todayNorm = new Date(
@@ -375,6 +425,9 @@
       kimi: 0,
       minimax: 0,
       codebuddy: 0,
+      qoder: 0,
+      trae: 0,
+      commandcode: 0,
     };
 
     const cells = [];
@@ -404,6 +457,9 @@
           agentTotals.kimi += Number(pt.kimi?.total_tokens) || 0;
           agentTotals.minimax += Number(pt.minimax?.total_tokens) || 0;
           agentTotals.codebuddy += Number(pt.codebuddy?.total_tokens) || 0;
+          agentTotals.qoder += Number(pt.qoder?.total_tokens) || 0;
+          agentTotals.trae += Number(pt.trae?.total_tokens) || 0;
+          agentTotals.commandcode += Number(pt.commandcode?.total_tokens) || 0;
         }
 
         const val = dayTot.total_tokens;
@@ -443,6 +499,9 @@
             agentTotals.kimi += Number(pt.kimi?.total_tokens) || 0;
             agentTotals.minimax += Number(pt.minimax?.total_tokens) || 0;
             agentTotals.codebuddy += Number(pt.codebuddy?.total_tokens) || 0;
+            agentTotals.qoder += Number(pt.qoder?.total_tokens) || 0;
+            agentTotals.trae += Number(pt.trae?.total_tokens) || 0;
+            agentTotals.commandcode += Number(pt.commandcode?.total_tokens) || 0;
           }
 
           const val = dayTot.total_tokens;
@@ -493,6 +552,9 @@
       { id: "kimi", tokens: agentTotals.kimi },
       { id: "minimax", tokens: agentTotals.minimax },
       { id: "codebuddy", tokens: agentTotals.codebuddy },
+      { id: "qoder", tokens: agentTotals.qoder },
+      { id: "trae", tokens: agentTotals.trae },
+      { id: "commandcode", tokens: agentTotals.commandcode },
     ]
       .filter((a) => a.tokens > 0)
       .sort((a, b) => b.tokens - a.tokens);
@@ -586,20 +648,26 @@
       }
       return `${MONTHS_EN_UPPER[sm]} ${sd} – ${MONTHS_EN_UPPER[em]} ${ed} · 30D`;
     }
+    const rangeTag = range === "180d" ? (lang === "zh" ? "180天" : "180D") : lang === "zh" ? "90天" : "90D";
     if (lang === "zh") {
       const sStr = `${sy}.${String(sm + 1).padStart(2, "0")}`;
       const eStr = `${ey}.${String(em + 1).padStart(2, "0")}`;
-      return `${sStr} – ${eStr} · 90天`;
+      return `${sStr} – ${eStr} · ${rangeTag}`;
     }
-    return `${MONTHS_EN_UPPER[sm]} ${sy} – ${MONTHS_EN_UPPER[em]} ${ey} · 90D`;
+    return `${MONTHS_EN_UPPER[sm]} ${sy} – ${MONTHS_EN_UPPER[em]} ${ey} · ${rangeTag}`;
   }
 
-  function formatShortDate(date, lang) {
+  function formatShortDate(date, lang, refYear) {
     if (!date) return "--";
+    const crossYear = typeof refYear === "number" && date.getFullYear() !== refYear;
     if (lang === "zh") {
-      return `${date.getMonth() + 1}月${date.getDate()}日`;
+      return crossYear
+        ? `${date.getFullYear()}.${date.getMonth() + 1}.${date.getDate()}`
+        : `${date.getMonth() + 1}月${date.getDate()}日`;
     }
-    return `${MONTHS_EN[date.getMonth()]} ${date.getDate()}`;
+    return crossYear
+      ? `${MONTHS_EN[date.getMonth()]} ${date.getDate()}, '${String(date.getFullYear()).slice(-2)}`
+      : `${MONTHS_EN[date.getMonth()]} ${date.getDate()}`;
   }
 
   function formatSharePct(pct) {
@@ -1587,6 +1655,11 @@
       cellGap = 5;
       cellR = 4.5;
       gridY = trayY + 41;
+    } else if (range === "180d") {
+      cellSize = 9.5;
+      cellGap = 2.2;
+      cellR = 2.1;
+      gridY = trayY + 35;
     } else {
       cellSize = 10.5;
       cellGap = 2.5;
@@ -1683,7 +1756,9 @@
     const peakValStr = model.peakCell
       ? formatTokensCompact(model.peakCell.tokens, lang)
       : "--";
-    const peakDateStr = model.peakCell ? formatShortDate(model.peakCell.date, lang) : "";
+    const peakDateStr = model.peakCell
+      ? formatShortDate(model.peakCell.date, lang, model.endDate?.getFullYear())
+      : "";
     const avgValStr =
       model.activeDays > 0 ? formatTokensCompact(model.activeAvg, lang) : "--";
     const avgUnitStr = model.activeDays > 0 ? (isZh ? "/天" : "/d") : "";
@@ -1752,19 +1827,58 @@
       }
     });
 
-    // 8. Whisper-Quiet Bottom-Right GitHub URL + VibeBar Maker's Stamp
-    ctx.save();
-    ctx.globalAlpha = th.watermarkAlpha;
+    // 8. Clear Bottom Footer: Left GitHub Logo + Repo URL Pill, Right VibeBar Maker's Stamp
+    const wmLeft = 64;
     const wmRight = 896;
     const wmCy = 553;
-    ctx.font = `600 12px ${FONT_SANS}`;
-    ctx.fillStyle = th.ink1;
+
+    // 8a. Bottom-Left: GitHub Octocat (Path2D, CSP-safe & 2x crisp) + Repo URL Pill
+    ctx.save();
+    const ghIconSize = 13.5;
+    const ghPadL = 10;
+    const ghPadR = 11;
+    const ghGap = 7;
+    ctx.font = `600 11.5px ${FONT_MONO}`;
+    const ghUrlW = ctx.measureText(GITHUB_REPO_DISPLAY).width;
+    const ghPillH = 24;
+    const ghPillW = Math.ceil(ghPadL + ghIconSize + ghGap + ghUrlW + ghPadR);
+    const ghPillY = wmCy - ghPillH / 2;
+
+    roundRectPath(ctx, wmLeft, ghPillY, ghPillW, ghPillH, ghPillH / 2);
+    ctx.fillStyle = th.footerPillBg;
+    ctx.fill();
+    ctx.strokeStyle = th.footerPillBorder;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const ghPath = getGithubOctocatPath();
+    const ghIconX = wmLeft + ghPadL;
+    const ghIconY = wmCy - ghIconSize / 2;
+    if (ghPath) {
+      ctx.save();
+      ctx.translate(ghIconX, ghIconY);
+      ctx.scale(ghIconSize / 16, ghIconSize / 16);
+      ctx.fillStyle = th.footerIcon;
+      ctx.fill(ghPath);
+      ctx.restore();
+    }
+
+    ctx.fillStyle = th.footerUrl;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(GITHUB_REPO_DISPLAY, ghIconX + ghIconSize + ghGap, wmCy + 0.5);
+    ctx.restore();
+
+    // 8b. Bottom-Right: Crisp VibeBar Maker's Stamp
+    ctx.save();
+    ctx.font = `700 12.5px ${FONT_SANS}`;
+    ctx.fillStyle = th.footerBrand;
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
     ctx.fillText("VibeBar", wmRight, wmCy + 0.5);
     const wordW = ctx.measureText("VibeBar").width;
 
-    const markSize = 14;
+    const markSize = 15;
     const markX = wmRight - wordW - 6 - markSize;
     const markY = wmCy - markSize / 2;
     const s = markSize / 24;
@@ -1776,25 +1890,13 @@
 
     ctx.beginPath();
     ctx.arc(markX + 15.8 * s, markY + 14.5 * s, 2.7 * s, 0, Math.PI * 2);
-    ctx.fillStyle = th.ink1;
+    ctx.fillStyle = th.footerBrand;
     ctx.fill();
 
-    ctx.save();
-    ctx.globalAlpha = th.watermarkAlpha * 0.34;
     ctx.beginPath();
     ctx.arc(markX + 15.2 * s, markY + 7.8 * s, 1.7 * s, 0, Math.PI * 2);
-    ctx.fillStyle = th.ink1;
+    ctx.fillStyle = th.footerMutedDot;
     ctx.fill();
-    ctx.restore();
-
-    ctx.save();
-    ctx.globalAlpha = th.watermarkAlpha * 0.82;
-    ctx.font = `500 10.5px ${FONT_MONO}`;
-    ctx.fillStyle = th.ink2;
-    ctx.textAlign = "right";
-    ctx.textBaseline = "middle";
-    ctx.fillText("github.com/NanmiCoder/VibeBar  ·", markX - 8, wmCy + 0.5);
-    ctx.restore();
     ctx.restore();
 
     ctx.restore();

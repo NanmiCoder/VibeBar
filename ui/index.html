@@ -169,6 +169,66 @@
               <div class="prov-mini-fill" id="prov-bar-codebuddy" style="width:0%"></div>
             </div>
           </button>
+
+          <button type="button" class="provider-nav-item" id="prov-qoder" data-provider="qoder" role="tab" aria-selected="false">
+            <span class="prov-hide-btn" data-hide-provider="qoder" role="button" tabindex="-1" aria-label="Hide Qoder">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
+            <div class="prov-nav-top">
+              <span class="prov-logo-well">
+                <img class="prov-logo" src="./icons/qoder-color.svg" width="17" height="17" alt="" />
+                <span class="prov-dot" id="prov-dot-qoder"></span>
+              </span>
+              <div class="prov-nav-meta">
+                <span class="prov-name">Qoder</span>
+                <span class="prov-sub" id="prov-sub-qoder">--</span>
+              </div>
+              <span class="prov-pct hidden" id="prov-pct-qoder"></span>
+            </div>
+            <div class="prov-mini-track" aria-hidden="true">
+              <div class="prov-mini-fill" id="prov-bar-qoder" style="width:0%"></div>
+            </div>
+          </button>
+
+          <button type="button" class="provider-nav-item" id="prov-trae" data-provider="trae" role="tab" aria-selected="false">
+            <span class="prov-hide-btn" data-hide-provider="trae" role="button" tabindex="-1" aria-label="Hide TRAE CLI">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
+            <div class="prov-nav-top">
+              <span class="prov-logo-well">
+                <img class="prov-logo" src="./icons/trae-color.svg" width="17" height="17" alt="" />
+                <span class="prov-dot" id="prov-dot-trae"></span>
+              </span>
+              <div class="prov-nav-meta">
+                <span class="prov-name">TRAE CLI</span>
+                <span class="prov-sub" id="prov-sub-trae">--</span>
+              </div>
+              <span class="prov-pct hidden" id="prov-pct-trae"></span>
+            </div>
+            <div class="prov-mini-track" aria-hidden="true">
+              <div class="prov-mini-fill" id="prov-bar-trae" style="width:0%"></div>
+            </div>
+          </button>
+
+          <button type="button" class="provider-nav-item" id="prov-commandcode" data-provider="commandcode" role="tab" aria-selected="false">
+            <span class="prov-hide-btn" data-hide-provider="commandcode" role="button" tabindex="-1" aria-label="Hide Command Code">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
+            <div class="prov-nav-top">
+              <span class="prov-logo-well">
+                <img class="prov-logo" src="./icons/commandcode-color.svg" width="17" height="17" alt="" />
+                <span class="prov-dot" id="prov-dot-commandcode"></span>
+              </span>
+              <div class="prov-nav-meta">
+                <span class="prov-name">Command Code</span>
+                <span class="prov-sub" id="prov-sub-commandcode">--</span>
+              </div>
+              <span class="prov-pct hidden" id="prov-pct-commandcode"></span>
+            </div>
+            <div class="prov-mini-track" aria-hidden="true">
+              <div class="prov-mini-fill" id="prov-bar-commandcode" style="width:0%"></div>
+            </div>
+          </button>
         </div>
 
         <button type="button" class="sidebar-add-more-btn hidden" id="btn-add-more-providers">
@@ -359,12 +419,25 @@
                 <img class="share-mini-icon" src="./icons/codebuddy-color.svg" width="13" height="13" alt="" />
                 <span class="share-seg-label">Buddy</span>
               </button>
+              <button type="button" class="share-seg-btn" data-share-scope="qoder" title="Qoder" aria-label="Qoder" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-qoder" src="./icons/qoder-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">Qoder</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-share-scope="trae" title="TRAE CLI" aria-label="TRAE CLI" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-trae" src="./icons/trae-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">TRAE</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-share-scope="commandcode" title="Command Code" aria-label="Command Code" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-commandcode" src="./icons/commandcode-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">Cmd</span>
+              </button>
             </div>
 
             <div class="share-seg share-seg-range" id="share-range-seg" role="radiogroup" aria-label="Time Window">
               <span class="seg-thumb seg-thumb-light" id="share-range-thumb" aria-hidden="true"></span>
               <button type="button" class="share-seg-btn share-range-btn active" data-share-range="30d" id="share-range-30d" role="radio" aria-checked="true"></button>
               <button type="button" class="share-seg-btn share-range-btn" data-share-range="90d" id="share-range-90d" role="radio" aria-checked="false"></button>
+              <button type="button" class="share-seg-btn share-range-btn" data-share-range="180d" id="share-range-180d" role="radio" aria-checked="false"></button>
             </div>
 
             <div class="share-theme-toggle" id="share-theme-toggle" role="radiogroup" aria-label="Card Theme">
@@ -397,6 +470,8 @@
           </div>
         </div>
 
+        <div class="retention-hint-bar share-retention-bar hidden" id="share-retention-bar" role="note"></div>
+
         <div class="share-stage" id="share-stage" data-card-theme="alabaster">
           <div class="share-swr-bar hidden" id="share-swr-bar" aria-hidden="true"></div>
           <div class="share-swr-chip hidden" id="share-swr-chip" role="status">
@@ -410,7 +485,7 @@
               <div class="share-scan-copy">
                 <div class="share-scan-top">
                   <span class="share-scan-title" id="share-scan-title"></span>
-                  <span class="share-scan-count" id="share-scan-count">0/7</span>
+                  <span class="share-scan-count" id="share-scan-count">0/10</span>
                 </div>
                 <div class="share-scan-track" aria-hidden="true">
                   <div class="share-scan-fill" id="share-scan-fill" style="width: 8%"></div>
@@ -457,6 +532,18 @@
               <button type="button" class="share-seg-btn" data-req-scope="codebuddy" title="CodeBuddy" aria-label="CodeBuddy" role="radio" aria-checked="false">
                 <img class="share-mini-icon" src="./icons/codebuddy-color.svg" width="13" height="13" alt="" />
                 <span class="share-seg-label">Buddy</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-req-scope="qoder" title="Qoder" aria-label="Qoder" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-qoder" src="./icons/qoder-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">Qoder</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-req-scope="trae" title="TRAE CLI" aria-label="TRAE CLI" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-trae" src="./icons/trae-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">TRAE</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-req-scope="commandcode" title="Command Code" aria-label="Command Code" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-commandcode" src="./icons/commandcode-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">Cmd</span>
               </button>
             </div>
 
@@ -725,7 +812,7 @@
                 <div class="settings-row settings-card-header-row">
                   <div class="settings-title-inline">
                     <span class="settings-row-title" id="lbl-visible-providers"></span>
-                    <span class="settings-count-pill" id="badge-visible-count">7/7</span>
+                    <span class="settings-count-pill" id="badge-visible-count">10/10</span>
                   </div>
                   <button type="button" class="pill-btn-ghost pill-btn-sm" id="btn-hide-uninstalled"></button>
                 </div>
@@ -764,6 +851,21 @@
                     <button type="button" class="prov-vis-chip active" data-vis-provider="codebuddy" aria-pressed="true">
                       <img class="cli-mini-logo" src="./icons/codebuddy-color.svg" width="13" height="13" alt="" />
                       <span>CodeBuddy</span>
+                      <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
+                    <button type="button" class="prov-vis-chip active" data-vis-provider="qoder" aria-pressed="true">
+                      <img class="cli-mini-logo" src="./icons/qoder-color.svg" width="13" height="13" alt="" />
+                      <span>Qoder</span>
+                      <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
+                    <button type="button" class="prov-vis-chip active" data-vis-provider="trae" aria-pressed="true">
+                      <img class="cli-mini-logo" src="./icons/trae-color.svg" width="13" height="13" alt="" />
+                      <span>TRAE CLI</span>
+                      <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
+                    <button type="button" class="prov-vis-chip active" data-vis-provider="commandcode" aria-pressed="true">
+                      <img class="cli-mini-logo" src="./icons/commandcode-color.svg" width="13" height="13" alt="" />
+                      <span>Command Code</span>
                       <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
                     </button>
                   </div>
@@ -872,6 +974,45 @@
                         <button type="button" class="cli-install-link hidden" id="cli-install-codebuddy" data-install-provider="codebuddy"></button>
                       </div>
                     </div>
+
+                    <div class="cli-path-item">
+                      <span class="cli-path-name">
+                        <img class="cli-mini-logo" src="./icons/qoder-color.svg" width="13" height="13" alt="" />
+                        <span class="prov-dot" id="cli-dot-qoder"></span>
+                        <span>qodercli</span>
+                      </span>
+                      <input type="text" class="cli-path-input" id="opt-qoder-path" spellcheck="false" autocomplete="off" />
+                      <div class="cli-path-status-cell">
+                        <span class="cli-path-detected" id="cli-status-qoder"></span>
+                        <button type="button" class="cli-install-link hidden" id="cli-install-qoder" data-install-provider="qoder"></button>
+                      </div>
+                    </div>
+
+                    <div class="cli-path-item">
+                      <span class="cli-path-name">
+                        <img class="cli-mini-logo" src="./icons/trae-color.svg" width="13" height="13" alt="" />
+                        <span class="prov-dot" id="cli-dot-trae"></span>
+                        <span>traecli</span>
+                      </span>
+                      <input type="text" class="cli-path-input" id="opt-trae-path" spellcheck="false" autocomplete="off" />
+                      <div class="cli-path-status-cell">
+                        <span class="cli-path-detected" id="cli-status-trae"></span>
+                        <button type="button" class="cli-install-link hidden" id="cli-install-trae" data-install-provider="trae"></button>
+                      </div>
+                    </div>
+
+                    <div class="cli-path-item">
+                      <span class="cli-path-name">
+                        <img class="cli-mini-logo" src="./icons/commandcode-color.svg" width="13" height="13" alt="" />
+                        <span class="prov-dot" id="cli-dot-commandcode"></span>
+                        <span>command-code</span>
+                      </span>
+                      <input type="text" class="cli-path-input" id="opt-commandcode-path" spellcheck="false" autocomplete="off" />
+                      <div class="cli-path-status-cell">
+                        <span class="cli-path-detected" id="cli-status-commandcode"></span>
+                        <button type="button" class="cli-install-link hidden" id="cli-install-commandcode" data-install-provider="commandcode"></button>
+                      </div>
+                    </div>
                   </div>
                   <div class="disclosure-actions">
                     <button type="button" class="pill-btn-dark pill-btn-sm" id="btn-save-paths"></button>
@@ -938,6 +1079,21 @@
                 </details>
               </div>
 
+              <div class="settings-group" id="settings-retention-group">
+                <div class="settings-row">
+                  <div class="settings-row-copy">
+                    <div class="settings-title-inline">
+                      <span class="settings-row-title" id="lbl-cli-retention"></span>
+                      <span class="retention-summary-pill hidden" id="badge-cli-retention"></span>
+                    </div>
+                    <span class="settings-row-sub" id="sub-cli-retention"></span>
+                  </div>
+                  <div class="settings-row-control">
+                    <button type="button" class="pill-btn-light pill-btn-sm" id="btn-open-retention-guide"></button>
+                  </div>
+                </div>
+              </div>
+
               <div class="trust-callout" id="trust-callout">
                 <span class="trust-icon" aria-hidden="true">
                   <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
@@ -976,6 +1132,27 @@
         <span class="status-left" id="status-text"></span>
         <span class="status-right" id="updated-time">--</span>
       </footer>
+      </div>
+    </div>
+
+    <!-- Pure Read-Only CLI Session Retention (>30D) Guide Modal -->
+    <div class="retention-modal-backdrop hidden" id="retention-guide-modal" role="dialog" aria-modal="true" aria-labelledby="retention-modal-title">
+      <div class="retention-modal-sheet">
+        <div class="retention-modal-head">
+          <div class="retention-modal-head-copy">
+            <h2 class="retention-modal-title" id="retention-modal-title"></h2>
+            <p class="retention-modal-sub" id="retention-modal-sub"></p>
+          </div>
+          <div class="retention-modal-head-actions">
+            <button type="button" class="pill-btn-light pill-btn-sm" id="btn-retention-recheck"></button>
+            <button type="button" class="circle-btn retention-modal-close" id="btn-retention-close" aria-label="Close">
+              <svg viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true">
+                <path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="retention-modal-body" id="retention-modal-body"></div>
       </div>
     </div>
 

@@ -68,16 +68,587 @@ fn search_in_path(binary_names: &[&str]) -> Option<PathBuf> {
     None
 }
 
-fn expand_tilde(raw: &str) -> PathBuf {
-    let rest = raw
+fn is_non_empty_executable_file(path: &Path) -> bool {
+    is_executable_file(path)
+        && fs::metadata(path)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+}
+
+fn strip_surrounding_quotes(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 {
+        let bytes = trimmed.as_bytes();
+        if (bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
+            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\'')
+        {
+            return trimmed[1..trimmed.len() - 1].trim();
+        }
+    }
+    trimmed
+}
+
+fn expand_percent_env_vars<F>(raw: &str, mut env_lookup: F) -> String
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    if !raw.contains('%') {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + 1..];
+        let Some(end) = after_start.find('%') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let var_name = &after_start[..end];
+        let valid_name = !var_name.is_empty()
+            && var_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'(' | b')'));
+        if valid_name {
+            if let Some(val) = env_lookup(var_name)
+                .or_else(|| env_lookup(&var_name.to_ascii_uppercase()))
+                .filter(|v| !v.is_empty())
+            {
+                out.push_str(&val);
+                rest = &after_start[end + 1..];
+                continue;
+            }
+        }
+        out.push('%');
+        out.push_str(var_name);
+        rest = &after_start[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn expand_custom_path_with_env<F>(raw: &str, env_lookup: F) -> PathBuf
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let unquoted = strip_surrounding_quotes(raw);
+    let expanded_env = expand_percent_env_vars(unquoted, env_lookup);
+    let rest = expanded_env
         .strip_prefix("~/")
-        .or_else(|| raw.strip_prefix("~\\"));
+        .or_else(|| expanded_env.strip_prefix("~\\"));
     if let Some(sub) = rest {
         if let Some(home) = dirs::home_dir() {
             return home.join(sub);
         }
     }
-    PathBuf::from(raw)
+    PathBuf::from(expanded_env)
+}
+
+fn expand_custom_path(raw: &str) -> PathBuf {
+    expand_custom_path_with_env(raw, |key| env::var(key).ok())
+}
+
+fn normalized_path_segments_lower(raw: &str) -> Vec<String> {
+    strip_surrounding_quotes(raw)
+        .split(['/', '\\'])
+        .filter(|seg| !seg.is_empty())
+        .map(|seg| seg.to_ascii_lowercase())
+        .collect()
+}
+
+/// Detect Windows Store App Execution Alias paths like
+/// `%LOCALAPPDATA%\Microsoft\WindowsApps\codex.exe` (which sit on default `PATH`).
+fn is_windows_app_execution_alias_path(raw: &str) -> bool {
+    let segs = normalized_path_segments_lower(raw);
+    segs.windows(3)
+        .any(|w| w[0] == "microsoft" && w[1] == "windowsapps" && w[2] == "codex.exe")
+}
+
+/// Detect whether a path points into Microsoft Store / Codex Desktop managed CLI locations
+/// whose version directory changes on app updates, e.g.:
+/// - `%LOCALAPPDATA%\OpenAI\Codex\bin\<version-or-hash>\codex.exe`
+/// - `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\<version-or-hash>\codex.exe`
+/// - `%LOCALAPPDATA%\Packages\OpenAI.Codex_<id>\LocalCache\Local\OpenAI\Codex\bin\<ver>\codex.exe`
+/// - `%ProgramFiles%\WindowsApps\OpenAI.Codex_<ver>_<arch>__<id>\app\resources\codex.exe`
+/// - `%LOCALAPPDATA%\Microsoft\WindowsApps\codex.exe` (MSIX AppExecutionAlias)
+fn is_windows_codex_store_managed_path(raw: &str) -> bool {
+    let segs = normalized_path_segments_lower(raw);
+    if segs.windows(3).any(|w| w == ["openai", "codex", "bin"]) {
+        return true;
+    }
+    if segs
+        .windows(2)
+        .any(|w| (w[0] == "windowsapps" || w[0] == "packages") && w[1].starts_with("openai.codex_"))
+    {
+        return true;
+    }
+    is_windows_app_execution_alias_path(raw)
+}
+
+/// If `path` lies inside a `.../OpenAI/Codex/bin/...` directory tree, return that `.../bin` root.
+fn store_bin_root_from_path(path: &Path) -> Option<PathBuf> {
+    let components: Vec<std::path::Component<'_>> = path.components().collect();
+    if components.len() < 3 {
+        return None;
+    }
+    for idx in 0..=components.len() - 3 {
+        let a = components[idx].as_os_str().to_string_lossy();
+        let b = components[idx + 1].as_os_str().to_string_lossy();
+        let c = components[idx + 2].as_os_str().to_string_lossy();
+        if a.eq_ignore_ascii_case("openai")
+            && b.eq_ignore_ascii_case("codex")
+            && c.eq_ignore_ascii_case("bin")
+        {
+            let mut root = PathBuf::new();
+            for comp in &components[..=idx + 2] {
+                root.push(comp.as_os_str());
+            }
+            return Some(root);
+        }
+    }
+    None
+}
+
+/// If `path` lies under `.../<parent_lower>/<child_prefix_lower>*`, return the `.../<parent_lower>` dir.
+fn parent_dir_before_prefixed_segment(
+    path: &Path,
+    parent_lower: &str,
+    child_prefix_lower: &str,
+) -> Option<PathBuf> {
+    let components: Vec<std::path::Component<'_>> = path.components().collect();
+    if components.len() < 2 {
+        return None;
+    }
+    for idx in 0..=components.len() - 2 {
+        let parent = components[idx].as_os_str().to_string_lossy();
+        let child = components[idx + 1].as_os_str().to_string_lossy();
+        if parent.eq_ignore_ascii_case(parent_lower)
+            && child.to_ascii_lowercase().starts_with(child_prefix_lower)
+        {
+            let mut root = PathBuf::new();
+            for comp in &components[..=idx] {
+                root.push(comp.as_os_str());
+            }
+            return Some(root);
+        }
+    }
+    None
+}
+
+/// Extract a dotted numeric version tuple (e.g. `"0.115.0"`, `"v0.115.0"`, `"codex-0.115.0-x64"`,
+/// `"OpenAI.Codex_26.311.1420.0_x64__2p2nqsd0c76g0"` -> `Some(vec![26, 311, 1420, 0])`).
+/// Intentionally returns `None` for non-dotted hex hashes so hashes never outrank newer mtimes.
+fn parse_dotted_semver(text: &str) -> Option<Vec<u64>> {
+    for raw_token in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '.') {
+        let token = raw_token.trim_matches('.');
+        if token.is_empty() {
+            continue;
+        }
+        let candidate = match token.as_bytes() {
+            [b'v' | b'V', next, ..] if next.is_ascii_digit() => &token[1..],
+            _ => token,
+        };
+        if !candidate.contains('.') {
+            continue;
+        }
+        let mut nums = Vec::new();
+        let mut all_valid = true;
+        for part in candidate.split('.') {
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                all_valid = false;
+                break;
+            }
+            match part.parse::<u64>() {
+                Ok(n) => nums.push(n),
+                Err(_) => {
+                    all_valid = false;
+                    break;
+                }
+            }
+        }
+        if all_valid && nums.len() >= 2 {
+            return Some(nums);
+        }
+    }
+    None
+}
+
+/// Parse matching `OpenAI.Codex_*` subkey paths from `reg query ...\Packages /f "OpenAI.Codex_" /k`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_windows_reg_matching_package_keys(output: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if !lower.starts_with("hkey_current_user\\") && !lower.starts_with("hkcu\\") {
+            continue;
+        }
+        let last_seg = trimmed.rsplit('\\').next().unwrap_or("");
+        if last_seg.to_ascii_lowercase().starts_with("openai.codex_")
+            && !keys.iter().any(|k: &String| k.eq_ignore_ascii_case(trimmed))
+        {
+            keys.push(trimmed.to_string());
+        }
+    }
+    keys
+}
+
+/// Parse the `PackageRootFolder` value from `reg query <subkey> /v PackageRootFolder`
+/// while preserving spaces in paths such as `C:\Program Files\WindowsApps\OpenAI.Codex_...`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_windows_reg_package_root_folder(output: &str) -> Option<PathBuf> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if !lower.starts_with("packagerootfolder") {
+            continue;
+        }
+        for reg_type in ["REG_EXPAND_SZ", "REG_SZ"] {
+            if let Some(pos) = trimmed.find(reg_type) {
+                let value = trimmed[pos + reg_type.len()..].trim();
+                if !value.is_empty() {
+                    return Some(PathBuf::from(value));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Query current-user readable HKCU AppModel package registry for `OpenAI.Codex_*`
+/// `PackageRootFolder` paths so non-admin Windows users can resolve Tier 1 bundled
+/// `app\resources\codex.exe` without listing ACL-protected `C:\Program Files\WindowsApps`.
+#[cfg(windows)]
+fn query_hkcu_codex_package_root_dirs(bypass_cache: bool) -> Vec<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    use std::sync::{Mutex, OnceLock};
+
+    const CACHE_TTL: Duration = Duration::from_secs(5);
+    const PACKAGES_KEY: &str =
+        r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<PathBuf>)>>> = OnceLock::new();
+
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    if !bypass_cache {
+        if let Ok(guard) = lock.lock() {
+            if let Some((fetched_at, ref dirs)) = *guard {
+                if fetched_at.elapsed() < CACHE_TTL {
+                    return dirs.clone();
+                }
+            }
+        }
+    }
+
+    let mut roots = Vec::new();
+    let list_out = Command::new("reg")
+        .args(["query", PACKAGES_KEY, "/f", "OpenAI.Codex_", "/k"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+
+    if let Ok(out) = list_out {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for subkey in parse_windows_reg_matching_package_keys(&text) {
+                let val_out = Command::new("reg")
+                    .args(["query", &subkey, "/v", "PackageRootFolder"])
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+                if let Ok(vout) = val_out {
+                    if vout.status.success() {
+                        let vtext = String::from_utf8_lossy(&vout.stdout);
+                        if let Some(pkg_root) = parse_windows_reg_package_root_folder(&vtext) {
+                            push_unique_path(&mut roots, pkg_root);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some((Instant::now(), roots.clone()));
+    }
+    roots
+}
+
+#[cfg(not(windows))]
+fn query_hkcu_codex_package_root_dirs(_bypass_cache: bool) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+#[derive(Debug, Default, Clone)]
+struct WindowsStoreSearchRoots {
+    local_app_data: Option<PathBuf>,
+    program_files: Option<PathBuf>,
+    extra_bin_roots: Vec<PathBuf>,
+    extra_packages_roots: Vec<PathBuf>,
+    extra_windows_apps_roots: Vec<PathBuf>,
+    /// Direct MSIX package root directories (e.g. from HKCU AppModel `PackageRootFolder`).
+    package_root_dirs: Vec<PathBuf>,
+}
+
+impl WindowsStoreSearchRoots {
+    fn from_system_env() -> Self {
+        #[cfg(windows)]
+        {
+            Self {
+                local_app_data: env::var_os("LOCALAPPDATA").map(PathBuf::from),
+                program_files: env::var_os("ProgramFiles")
+                    .or_else(|| env::var_os("PROGRAMFILES"))
+                    .map(PathBuf::from),
+                extra_bin_roots: Vec::new(),
+                extra_packages_roots: Vec::new(),
+                extra_windows_apps_roots: Vec::new(),
+                package_root_dirs: Vec::new(),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Self::default()
+        }
+    }
+
+    fn with_hkcu_package_roots(mut self, bypass_cache: bool) -> Self {
+        for dir in query_hkcu_codex_package_root_dirs(bypass_cache) {
+            push_unique_path(&mut self.package_root_dirs, dir);
+        }
+        self
+    }
+
+    fn with_path_hints(mut self, hint_paths: &[&Path]) -> Self {
+        for &p in hint_paths {
+            if let Some(bin_root) = store_bin_root_from_path(p) {
+                if !self.extra_bin_roots.contains(&bin_root) {
+                    self.extra_bin_roots.push(bin_root);
+                }
+            }
+            if let Some(pkg_root) = parent_dir_before_prefixed_segment(p, "packages", "openai.codex_")
+            {
+                if !self.extra_packages_roots.contains(&pkg_root) {
+                    self.extra_packages_roots.push(pkg_root);
+                }
+            }
+            if let Some(wa_root) =
+                parent_dir_before_prefixed_segment(p, "windowsapps", "openai.codex_")
+            {
+                if !self.extra_windows_apps_roots.contains(&wa_root) {
+                    self.extra_windows_apps_roots.push(wa_root);
+                }
+            }
+        }
+        self
+    }
+}
+
+fn push_unique_path(list: &mut Vec<PathBuf>, path: PathBuf) {
+    let key = path.to_string_lossy().to_ascii_lowercase();
+    if !list
+        .iter()
+        .any(|existing| existing.to_string_lossy().to_ascii_lowercase() == key)
+    {
+        list.push(path);
+    }
+}
+
+fn path_mtime_or_epoch(path: &Path) -> SystemTime {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+fn collect_codex_exe_under_bin_root<F>(
+    bin_root: &Path,
+    is_valid_binary: &F,
+    out: &mut Vec<(SystemTime, Option<Vec<u64>>, SystemTime, String, PathBuf)>,
+) where
+    F: Fn(&Path) -> bool,
+{
+    fn visit<F>(
+        dir: &Path,
+        depth: usize,
+        semver_hint: Option<Vec<u64>>,
+        is_valid_binary: &F,
+        out: &mut Vec<(SystemTime, Option<Vec<u64>>, SystemTime, String, PathBuf)>,
+    ) where
+        F: Fn(&Path) -> bool,
+    {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if depth < 2 {
+                    let next_semver = semver_hint.clone().or_else(|| parse_dotted_semver(&name));
+                    visit(&path, depth + 1, next_semver, is_valid_binary, out);
+                }
+            } else if name.eq_ignore_ascii_case("codex.exe") && is_valid_binary(&path) {
+                let file_mtime = path_mtime_or_epoch(&path);
+                let dir_mtime = path_mtime_or_epoch(dir);
+                let path_key = path.to_string_lossy().to_ascii_lowercase();
+                out.push((file_mtime, semver_hint.clone(), dir_mtime, path_key, path));
+            }
+        }
+    }
+
+    if bin_root.is_dir() {
+        visit(bin_root, 0, None, is_valid_binary, out);
+    }
+}
+
+/// Collect Microsoft Store / Codex Desktop `codex.exe` candidates in two ranked tiers:
+/// - Tier 0: User-writable staged CLI binaries under `OpenAI\Codex\bin\[<ver-dir>\]codex.exe`,
+///   `Programs\OpenAI\Codex\bin\...`, and `Packages\OpenAI.Codex_*\LocalCache\Local\OpenAI\Codex\bin\...`.
+/// - Tier 1: Last-resort `WindowsApps\OpenAI.Codex_*\app\resources\codex.exe` (never `app\Codex.exe` GUI).
+fn collect_windows_store_codex_candidates_tiered<F>(
+    roots: &WindowsStoreSearchRoots,
+    is_valid_binary: F,
+) -> (Vec<PathBuf>, Vec<PathBuf>)
+where
+    F: Fn(&Path) -> bool,
+{
+    let mut bin_roots: Vec<PathBuf> = Vec::new();
+    for extra in &roots.extra_bin_roots {
+        push_unique_path(&mut bin_roots, extra.clone());
+    }
+    if let Some(ref local) = roots.local_app_data {
+        push_unique_path(&mut bin_roots, local.join("OpenAI").join("Codex").join("bin"));
+        push_unique_path(
+            &mut bin_roots,
+            local.join("Programs").join("OpenAI").join("Codex").join("bin"),
+        );
+    }
+
+    let mut packages_roots: Vec<PathBuf> = Vec::new();
+    for extra in &roots.extra_packages_roots {
+        push_unique_path(&mut packages_roots, extra.clone());
+    }
+    if let Some(ref local) = roots.local_app_data {
+        push_unique_path(&mut packages_roots, local.join("Packages"));
+    }
+    for pkg_root in &packages_roots {
+        if let Ok(entries) = fs::read_dir(pkg_root) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if !name.starts_with("openai.codex_") {
+                    continue;
+                }
+                let base = entry.path();
+                push_unique_path(
+                    &mut bin_roots,
+                    base.join("LocalCache")
+                        .join("Local")
+                        .join("OpenAI")
+                        .join("Codex")
+                        .join("bin"),
+                );
+                push_unique_path(
+                    &mut bin_roots,
+                    base.join("LocalState")
+                        .join("OpenAI")
+                        .join("Codex")
+                        .join("bin"),
+                );
+            }
+        }
+    }
+
+    let mut tier0_scored: Vec<(SystemTime, Option<Vec<u64>>, SystemTime, String, PathBuf)> =
+        Vec::new();
+    for bin_root in &bin_roots {
+        collect_codex_exe_under_bin_root(bin_root, &is_valid_binary, &mut tier0_scored);
+    }
+    // Prefer newest binary mtime first (handles hash-named update dirs reliably), breaking
+    // ties by dotted semver (e.g. 0.10.0 > 0.9.0), parent dir mtime, and deterministic path order.
+    tier0_scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| b.3.cmp(&a.3))
+    });
+    let mut tier0: Vec<PathBuf> = Vec::new();
+    for (_, _, _, _, path) in tier0_scored {
+        push_unique_path(&mut tier0, path);
+    }
+
+    let mut pkg_dirs: Vec<PathBuf> = Vec::new();
+    for direct in &roots.package_root_dirs {
+        push_unique_path(&mut pkg_dirs, direct.clone());
+    }
+
+    let mut windows_apps_roots: Vec<PathBuf> = Vec::new();
+    for extra in &roots.extra_windows_apps_roots {
+        push_unique_path(&mut windows_apps_roots, extra.clone());
+    }
+    if let Some(ref pf) = roots.program_files {
+        push_unique_path(&mut windows_apps_roots, pf.join("WindowsApps"));
+    }
+
+    for wa_root in &windows_apps_roots {
+        let Ok(entries) = fs::read_dir(wa_root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.to_ascii_lowercase().starts_with("openai.codex_") {
+                push_unique_path(&mut pkg_dirs, entry.path());
+            }
+        }
+    }
+
+    let mut tier1_scored: Vec<(Option<Vec<u64>>, SystemTime, String, PathBuf)> = Vec::new();
+    for pkg_dir in pkg_dirs {
+        let pkg_name = pkg_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !pkg_name.to_ascii_lowercase().starts_with("openai.codex_") {
+            continue;
+        }
+        let pkg_semver = parse_dotted_semver(&pkg_name);
+        // Strictly inspect bundled CLI resource paths only — never `app\Codex.exe` (Electron GUI).
+        for rel in [
+            ["app", "resources", "codex.exe"].as_slice(),
+            ["resources", "codex.exe"].as_slice(),
+        ] {
+            let mut candidate = pkg_dir.clone();
+            for seg in rel {
+                candidate.push(seg);
+            }
+            if is_valid_binary(&candidate) {
+                let mtime = path_mtime_or_epoch(&candidate);
+                let key = candidate.to_string_lossy().to_ascii_lowercase();
+                tier1_scored.push((pkg_semver.clone(), mtime, key, candidate));
+            }
+        }
+    }
+    tier1_scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+    });
+    let mut tier1: Vec<PathBuf> = Vec::new();
+    for (_, _, _, path) in tier1_scored {
+        push_unique_path(&mut tier1, path);
+    }
+
+    (tier0, tier1)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedCodexBinary {
+    path: PathBuf,
+    is_store_managed: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
+    recovered_from_stale_store_path: bool,
 }
 
 #[cfg(not(windows))]
@@ -105,12 +676,56 @@ fn nvm_node_bin_dirs(home: &Path) -> Vec<PathBuf> {
     dirs.into_iter().map(|(_, _, p)| p).collect()
 }
 
-/// Locate the unmodified official `codex` CLI binary across macOS, Linux, and Windows.
-pub fn find_codex_binary(custom_path: Option<&str>) -> Result<PathBuf, String> {
+fn resolve_codex_binary_with_roots(
+    custom_path: Option<&str>,
+    roots: &WindowsStoreSearchRoots,
+) -> Result<ResolvedCodexBinary, String> {
     if let Some(explicit) = custom_path.map(str::trim).filter(|s| !s.is_empty()) {
-        let expanded = expand_tilde(explicit);
-        if is_executable_file(&expanded) {
-            return Ok(expanded);
+        let expanded = expand_custom_path(explicit);
+        let is_store = is_windows_codex_store_managed_path(explicit)
+            || is_windows_codex_store_managed_path(&expanded.to_string_lossy());
+        let valid_explicit = if is_store {
+            is_non_empty_executable_file(&expanded)
+        } else {
+            is_executable_file(&expanded)
+        };
+        if valid_explicit {
+            return Ok(ResolvedCodexBinary {
+                path: expanded,
+                is_store_managed: is_store,
+                recovered_from_stale_store_path: false,
+            });
+        }
+        if is_store {
+            let recovery_roots = roots.clone().with_path_hints(&[expanded.as_path()]);
+            let (tier0, tier1) = collect_windows_store_codex_candidates_tiered(
+                &recovery_roots,
+                is_non_empty_executable_file,
+            );
+            if let Some(recovered) = tier0.into_iter().chain(tier1).next() {
+                return Ok(ResolvedCodexBinary {
+                    path: recovered,
+                    is_store_managed: true,
+                    recovered_from_stale_store_path: true,
+                });
+            }
+            // Tier 0 & readable directory scan missed: query HKCU AppModel registry (non-admin safe).
+            let reg_roots = recovery_roots.with_hkcu_package_roots(true);
+            let (reg_tier0, reg_tier1) = collect_windows_store_codex_candidates_tiered(
+                &reg_roots,
+                is_non_empty_executable_file,
+            );
+            if let Some(recovered) = reg_tier0.into_iter().chain(reg_tier1).next() {
+                return Ok(ResolvedCodexBinary {
+                    path: recovered,
+                    is_store_managed: true,
+                    recovered_from_stale_store_path: true,
+                });
+            }
+            return Err(format!(
+                "Saved Microsoft Store `codex` path no longer exists ({}), and no updated Store `codex.exe` was found. Clear the custom path in Settings or reopen Codex.",
+                expanded.display()
+            ));
         }
         return Err(format!(
             "Custom `codex` path is not executable: {}",
@@ -124,24 +739,54 @@ pub fn find_codex_binary(custom_path: Option<&str>) -> Result<PathBuf, String> {
     let names = &["codex"];
 
     if let Some(found) = search_in_path(names) {
-        return Ok(found);
+        let found_str = found.to_string_lossy();
+        if is_windows_app_execution_alias_path(&found_str) {
+            // Prefer directly runnable staged Store CLI under `%LOCALAPPDATA%\OpenAI\Codex\bin`
+            // over MSIX AppExecutionAlias when present; otherwise keep alias tagged as Store-managed
+            // so `fetch_live_quota` can still fall back on launch error.
+            let (tier0, _) =
+                collect_windows_store_codex_candidates_tiered(roots, is_non_empty_executable_file);
+            if let Some(staged) = tier0.into_iter().next() {
+                return Ok(ResolvedCodexBinary {
+                    path: staged,
+                    is_store_managed: true,
+                    recovered_from_stale_store_path: false,
+                });
+            }
+            return Ok(ResolvedCodexBinary {
+                path: found,
+                is_store_managed: true,
+                recovered_from_stale_store_path: false,
+            });
+        }
+        let is_store = is_windows_codex_store_managed_path(&found_str);
+        return Ok(ResolvedCodexBinary {
+            path: found,
+            is_store_managed: is_store,
+            recovered_from_stale_store_path: false,
+        });
     }
 
-    let mut fallbacks: Vec<PathBuf> = Vec::new();
+    let mut fallbacks: Vec<(PathBuf, bool)> = Vec::new();
 
     #[cfg(not(windows))]
     {
-        fallbacks.push(PathBuf::from("/opt/homebrew/bin/codex"));
-        fallbacks.push(PathBuf::from("/usr/local/bin/codex"));
+        fallbacks.push((PathBuf::from("/opt/homebrew/bin/codex"), false));
+        fallbacks.push((PathBuf::from("/usr/local/bin/codex"), false));
         if let Some(home) = dirs::home_dir() {
-            fallbacks.push(home.join(".local").join("bin").join("codex"));
-            fallbacks.push(home.join(".npm-global").join("bin").join("codex"));
-            fallbacks.push(home.join(".volta").join("bin").join("codex"));
-            fallbacks.push(home.join(".bun").join("bin").join("codex"));
-            fallbacks.push(home.join(".cargo").join("bin").join("codex"));
+            fallbacks.push((home.join(".local").join("bin").join("codex"), false));
+            fallbacks.push((home.join(".npm-global").join("bin").join("codex"), false));
+            fallbacks.push((home.join(".volta").join("bin").join("codex"), false));
+            fallbacks.push((home.join(".bun").join("bin").join("codex"), false));
+            fallbacks.push((home.join(".cargo").join("bin").join("codex"), false));
             for nvm_bin in nvm_node_bin_dirs(&home) {
-                fallbacks.push(nvm_bin.join("codex"));
+                fallbacks.push((nvm_bin.join("codex"), false));
             }
+        }
+        let (tier0, tier1) =
+            collect_windows_store_codex_candidates_tiered(roots, is_non_empty_executable_file);
+        for candidate in tier0.into_iter().chain(tier1) {
+            fallbacks.push((candidate, true));
         }
     }
 
@@ -149,29 +794,59 @@ pub fn find_codex_binary(custom_path: Option<&str>) -> Result<PathBuf, String> {
     {
         if let Ok(app_data) = env::var("APPDATA") {
             let npm = PathBuf::from(&app_data).join("npm");
-            fallbacks.push(npm.join("codex.cmd"));
-            fallbacks.push(npm.join("codex.exe"));
-            fallbacks.push(npm.join("codex.bat"));
+            fallbacks.push((npm.join("codex.cmd"), false));
+            fallbacks.push((npm.join("codex.exe"), false));
+            fallbacks.push((npm.join("codex.bat"), false));
+        }
+        let (store_staged, store_windows_apps) =
+            collect_windows_store_codex_candidates_tiered(roots, is_non_empty_executable_file);
+        for candidate in store_staged {
+            fallbacks.push((candidate, true));
         }
         if let Ok(local_app_data) = env::var("LOCALAPPDATA") {
             let base = PathBuf::from(&local_app_data);
-            fallbacks.push(base.join("Programs").join("codex").join("codex.exe"));
-            fallbacks.push(base.join("Codex").join("codex.exe"));
-            fallbacks.push(base.join("pnpm").join("codex.cmd"));
-            fallbacks.push(base.join("Volta").join("bin").join("codex.exe"));
+            fallbacks.push((base.join("Programs").join("codex").join("codex.exe"), false));
+            fallbacks.push((base.join("Codex").join("codex.exe"), false));
+            fallbacks.push((base.join("pnpm").join("codex.cmd"), false));
+            fallbacks.push((base.join("Volta").join("bin").join("codex.exe"), false));
         }
         if let Some(home) = dirs::home_dir() {
-            fallbacks.push(home.join(".local").join("bin").join("codex.exe"));
-            fallbacks.push(home.join(".local").join("bin").join("codex.cmd"));
-            fallbacks.push(home.join(".npm-global").join("codex.cmd"));
-            fallbacks.push(home.join(".volta").join("bin").join("codex.exe"));
-            fallbacks.push(home.join(".bun").join("bin").join("codex.exe"));
+            fallbacks.push((home.join(".local").join("bin").join("codex.exe"), false));
+            fallbacks.push((home.join(".local").join("bin").join("codex.cmd"), false));
+            fallbacks.push((home.join(".npm-global").join("codex.cmd"), false));
+            fallbacks.push((home.join(".volta").join("bin").join("codex.exe"), false));
+            fallbacks.push((home.join(".bun").join("bin").join("codex.exe"), false));
+        }
+        for candidate in store_windows_apps {
+            fallbacks.push((candidate, true));
         }
     }
 
-    for candidate in fallbacks {
+    for (candidate, is_store) in fallbacks {
         if is_executable_file(&candidate) {
-            return Ok(candidate);
+            return Ok(ResolvedCodexBinary {
+                path: candidate,
+                is_store_managed: is_store,
+                recovered_from_stale_store_path: false,
+            });
+        }
+    }
+
+    // Last-resort non-admin Windows Tier 1: query HKCU AppModel registry only when all
+    // filesystem checks (including Tier 0 staged bins) missed.
+    #[cfg(windows)]
+    {
+        let reg_roots = roots.clone().with_hkcu_package_roots(false);
+        let (_, reg_windows_apps) =
+            collect_windows_store_codex_candidates_tiered(&reg_roots, is_non_empty_executable_file);
+        for candidate in reg_windows_apps {
+            if is_executable_file(&candidate) {
+                return Ok(ResolvedCodexBinary {
+                    path: candidate,
+                    is_store_managed: true,
+                    recovered_from_stale_store_path: false,
+                });
+            }
         }
     }
 
@@ -179,6 +854,16 @@ pub fn find_codex_binary(custom_path: Option<&str>) -> Result<PathBuf, String> {
         "Official `codex` CLI not found. Install Codex CLI or set the binary path in Settings."
             .to_string(),
     )
+}
+
+fn resolve_codex_binary(custom_path: Option<&str>) -> Result<ResolvedCodexBinary, String> {
+    let roots = WindowsStoreSearchRoots::from_system_env();
+    resolve_codex_binary_with_roots(custom_path, &roots)
+}
+
+/// Locate the unmodified official `codex` CLI binary across macOS, Linux, and Windows.
+pub fn find_codex_binary(custom_path: Option<&str>) -> Result<PathBuf, String> {
+    resolve_codex_binary(custom_path).map(|resolved| resolved.path)
 }
 
 /// Build an augmented `PATH` so `#!/usr/bin/env node` inside `codex.js` reliably
@@ -853,13 +1538,33 @@ fn read_rpc_line<R: BufRead>(
     }
 }
 
-/// Launch the unmodified official `codex` binary in JSON-RPC stdio mode (`codex app-server --stdio`),
-/// query `account/read` and `account/rateLimits/read`, and shut down cleanly without any PTY or HTTP.
-pub fn fetch_live_quota(
-    custom_path: Option<&str>,
+fn should_retry_store_codex_error(err: &str) -> bool {
+    err.starts_with("Failed to launch official `codex` CLI:")
+        || err.starts_with("Codex CLI exited before accepting JSON-RPC request:")
+        || err.starts_with("Codex CLI exited before returning quota data")
+        || err.starts_with("Failed writing JSON-RPC request to `codex`:")
+        || err.starts_with("Failed flushing JSON-RPC request to `codex`:")
+}
+
+fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.to_string_lossy()
+        .eq_ignore_ascii_case(&b.to_string_lossy())
+    {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn fetch_live_quota_with_binary(
+    codex_path: &Path,
     timeout: Duration,
 ) -> Result<QuotaSnapshot, String> {
-    let codex_path = find_codex_binary(custom_path)?;
     let codex_display = codex_path.to_string_lossy().into_owned();
     let sandbox_dir = dirs::config_dir()
         .unwrap_or_else(env::temp_dir)
@@ -867,7 +1572,7 @@ pub fn fetch_live_quota(
         .join("pty-sandbox");
     let _ = fs::create_dir_all(&sandbox_dir);
 
-    let mut cmd = build_codex_command(&codex_path, &sandbox_dir);
+    let mut cmd = build_codex_command(codex_path, &sandbox_dir);
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed to launch official `codex` CLI: {e}"))?;
@@ -981,6 +1686,50 @@ pub fn fetch_live_quota(
     };
 
     parse_rpc_responses(init_resp.as_ref(), &acct, &limits, &codex_display, Utc::now())
+}
+
+/// Launch the unmodified official `codex` binary in JSON-RPC stdio mode (`codex app-server --stdio`),
+/// query `account/read` and `account/rateLimits/read`, and shut down cleanly without any PTY or HTTP.
+///
+/// When a saved Microsoft Store / Codex Desktop path fails to launch (e.g. Store updated the versioned
+/// binary directory in-flight), re-detect the current Store binary and retry once.
+pub fn fetch_live_quota(
+    custom_path: Option<&str>,
+    timeout: Duration,
+) -> Result<QuotaSnapshot, String> {
+    let resolved = resolve_codex_binary(custom_path)?;
+    match fetch_live_quota_with_binary(&resolved.path, timeout) {
+        Ok(snapshot) => Ok(snapshot),
+        Err(first_err)
+            if resolved.is_store_managed && should_retry_store_codex_error(&first_err) =>
+        {
+            let expanded_custom = custom_path
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(expand_custom_path);
+            let mut hints: Vec<&Path> = vec![resolved.path.as_path()];
+            if let Some(ref cp) = expanded_custom {
+                hints.push(cp.as_path());
+            }
+            let retry_roots = WindowsStoreSearchRoots::from_system_env()
+                .with_path_hints(&hints)
+                .with_hkcu_package_roots(true);
+            let (tier0, tier1) = collect_windows_store_codex_candidates_tiered(
+                &retry_roots,
+                is_non_empty_executable_file,
+            );
+            let retry_candidate = tier0
+                .into_iter()
+                .chain(tier1)
+                .find(|candidate| !paths_refer_to_same_file(candidate, &resolved.path));
+            if let Some(next_path) = retry_candidate {
+                fetch_live_quota_with_binary(&next_path, timeout)
+            } else {
+                Err(first_err)
+            }
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn val_u64(obj: &Value, key: &str) -> u64 {
@@ -1170,11 +1919,20 @@ fn non_empty_str<'a>(val: Option<&'a Value>) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+#[cfg(test)]
 fn parse_session_reader_tagged<R: BufRead>(
-    mut reader: R,
+    reader: R,
     cutoff_date: NaiveDate,
 ) -> Vec<(Option<String>, ProviderTokenRecord)> {
-    let mut current_model = DEFAULT_MODEL_NAME.to_string();
+    parse_session_reader_tagged_with_default_model(reader, cutoff_date, DEFAULT_MODEL_NAME)
+}
+
+fn parse_session_reader_tagged_with_default_model<R: BufRead>(
+    mut reader: R,
+    cutoff_date: NaiveDate,
+    default_model: &str,
+) -> Vec<(Option<String>, ProviderTokenRecord)> {
+    let mut current_model = default_model.to_string();
     let mut meta_thread_id: Option<String> = None;
     let mut total_high_water: Option<RawUsageTuple> = None;
     let mut last_signature_by_source: HashMap<
@@ -1577,18 +2335,32 @@ pub(crate) fn parse_codex_rollout_file(
     path: &Path,
     cutoff_date: NaiveDate,
 ) -> Vec<(Option<String>, ProviderTokenRecord)> {
+    parse_codex_rollout_file_with_default_model(path, cutoff_date, DEFAULT_MODEL_NAME)
+}
+
+pub(crate) fn parse_codex_rollout_file_with_default_model(
+    path: &Path,
+    cutoff_date: NaiveDate,
+    default_model: &str,
+) -> Vec<(Option<String>, ProviderTokenRecord)> {
     let Ok(file) = File::open(path) else {
         return Vec::new();
     };
     if is_zstd_rollout_file(path) {
         match zstd::stream::read::Decoder::new(file) {
-            Ok(decoder) => {
-                parse_session_reader_tagged(BufReader::with_capacity(64 * 1024, decoder), cutoff_date)
-            }
+            Ok(decoder) => parse_session_reader_tagged_with_default_model(
+                BufReader::with_capacity(64 * 1024, decoder),
+                cutoff_date,
+                default_model,
+            ),
             Err(_) => Vec::new(),
         }
     } else {
-        parse_session_reader_tagged(BufReader::with_capacity(64 * 1024, file), cutoff_date)
+        parse_session_reader_tagged_with_default_model(
+            BufReader::with_capacity(64 * 1024, file),
+            cutoff_date,
+            default_model,
+        )
     }
 }
 
@@ -2301,6 +3073,315 @@ mod tests {
         let (inp, cached, outp, reas, tot) = normalize_raw_usage(&mismatched).unwrap();
         assert_eq!(inp + cached + outp + reas, tot);
         assert_eq!(tot, 1200);
+    }
+
+    #[test]
+    fn windows_store_codex_path_classification_and_env_expansion() {
+        assert!(is_windows_codex_store_managed_path(
+            r"%LOCALAPPDATA%\OpenAI\Codex\bin\0.114.0\codex.exe"
+        ));
+        assert!(is_windows_codex_store_managed_path(
+            r#""C:\Users\Alice\AppData\Local\OpenAI\Codex\bin\win32-x64-9a8b7c\codex.exe""#
+        ));
+        assert!(is_windows_codex_store_managed_path(
+            r"C:\Users\Alice\AppData\Local\Programs\OpenAI\Codex\bin\0.115.0\codex.exe"
+        ));
+        assert!(is_windows_codex_store_managed_path(
+            r"C:\Users\Alice\AppData\Local\Packages\OpenAI.Codex_2p2nqsd0c76g0\LocalCache\Local\OpenAI\Codex\bin\0.115.0\codex.exe"
+        ));
+        assert!(is_windows_codex_store_managed_path(
+            r"C:\Program Files\WindowsApps\OpenAI.Codex_26.311.1420.0_x64__2p2nqsd0c76g0\app\resources\codex.exe"
+        ));
+        assert!(is_windows_app_execution_alias_path(
+            r"C:\Users\Alice\AppData\Local\Microsoft\WindowsApps\codex.exe"
+        ));
+        assert!(is_windows_codex_store_managed_path(
+            r"%LOCALAPPDATA%\Microsoft\WindowsApps\codex.exe"
+        ));
+        // Non-store custom paths must NOT be classified as Store-managed.
+        assert!(!is_windows_codex_store_managed_path(
+            r"C:\Users\Alice\AppData\Roaming\npm\codex.cmd"
+        ));
+        assert!(!is_windows_codex_store_managed_path(
+            r"C:\Tools\codex\codex.exe"
+        ));
+        assert!(!is_windows_codex_store_managed_path("/nonexistent/custom/codex"));
+
+        // HKCU AppModel registry parsers handle matching OpenAI.Codex_* keys and spaced paths.
+        let reg_list_out = r#"
+HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\OpenAI.Codex_26.311.1420.0_x64__2p2nqsd0c76g0
+HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\Other.App_1.0.0.0_x64__abc
+
+End of search: 2 match(es) found.
+"#;
+        assert_eq!(
+            parse_windows_reg_matching_package_keys(reg_list_out),
+            vec![
+                r"HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\OpenAI.Codex_26.311.1420.0_x64__2p2nqsd0c76g0"
+                    .to_string()
+            ]
+        );
+        let reg_val_out = r#"
+HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\OpenAI.Codex_26.311.1420.0_x64__2p2nqsd0c76g0
+    PackageRootFolder    REG_SZ    C:\Program Files\WindowsApps\OpenAI.Codex_26.311.1420.0_x64__2p2nqsd0c76g0
+"#;
+        assert_eq!(
+            parse_windows_reg_package_root_folder(reg_val_out),
+            Some(PathBuf::from(
+                r"C:\Program Files\WindowsApps\OpenAI.Codex_26.311.1420.0_x64__2p2nqsd0c76g0"
+            ))
+        );
+
+        // Strip accidental Windows "Copy as path" quotes and expand %LOCALAPPDATA%.
+        let expanded = expand_custom_path_with_env(
+            r#"  "%LOCALAPPDATA%\OpenAI\Codex\bin\0.115.0\codex.exe"  "#,
+            |k| match k {
+                "LOCALAPPDATA" => Some(r"C:\Users\Alice\AppData\Local".to_string()),
+                _ => None,
+            },
+        );
+        assert_eq!(
+            expanded,
+            PathBuf::from(r"C:\Users\Alice\AppData\Local\OpenAI\Codex\bin\0.115.0\codex.exe")
+        );
+
+        // Dotted semver extraction handles versions without misparsing hex hashes.
+        assert_eq!(parse_dotted_semver("0.115.0"), Some(vec![0, 115, 0]));
+        assert_eq!(parse_dotted_semver("v0.10.2"), Some(vec![0, 10, 2]));
+        assert_eq!(parse_dotted_semver("codex-0.115.0-x64"), Some(vec![0, 115, 0]));
+        assert_eq!(
+            parse_dotted_semver("OpenAI.Codex_26.311.1420.0_x64__2p2nqsd0c76g0"),
+            Some(vec![26, 311, 1420, 0])
+        );
+        assert_eq!(parse_dotted_semver("9f8e7d6c5b4a"), None);
+        assert_eq!(parse_dotted_semver("win32-x64-01234567"), None);
+    }
+
+    #[test]
+    fn discovers_and_ranks_microsoft_store_codex_candidates() {
+        let base = env::temp_dir().join(format!(
+            "vibebar-codex-store-discover-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let local_app = base.join("LocalAppData");
+        let prog_files = base.join("ProgramFiles");
+
+        let write_dummy_exe = |p: &Path, body: &[u8]| {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+
+        // Case 1: Empty 0-byte placeholder and old version vs newer version under OpenAI/Codex/bin.
+        let v_old = local_app
+            .join("OpenAI")
+            .join("Codex")
+            .join("bin")
+            .join("0.9.0")
+            .join("codex.exe");
+        let v_new = local_app
+            .join("OpenAI")
+            .join("Codex")
+            .join("bin")
+            .join("0.10.0")
+            .join("codex.exe");
+        let v_empty = local_app
+            .join("OpenAI")
+            .join("Codex")
+            .join("bin")
+            .join("9.9.9")
+            .join("codex.exe");
+        write_dummy_exe(&v_old, b"old-codex");
+        thread::sleep(Duration::from_millis(25));
+        write_dummy_exe(&v_new, b"new-codex");
+        write_dummy_exe(&v_empty, b"");
+
+        // Also populate WindowsApps with BOTH Electron GUI `app/Codex.exe` (must be ignored!)
+        // and bundled CLI `app/resources/codex.exe` (must stay in Tier 1 behind Tier 0 staged bin).
+        let wa_pkg = prog_files
+            .join("WindowsApps")
+            .join("OpenAI.Codex_26.311.1420.0_x64__2p2nqsd0c76g0");
+        let wa_gui = wa_pkg.join("app").join("Codex.exe");
+        let wa_cli = wa_pkg.join("app").join("resources").join("codex.exe");
+        write_dummy_exe(&wa_gui, b"electron-gui");
+        write_dummy_exe(&wa_cli, b"store-cli");
+
+        let roots = WindowsStoreSearchRoots {
+            local_app_data: Some(local_app.clone()),
+            program_files: Some(prog_files.clone()),
+            ..WindowsStoreSearchRoots::default()
+        };
+
+        let (tier0, tier1) =
+            collect_windows_store_codex_candidates_tiered(&roots, is_non_empty_executable_file);
+        assert_eq!(tier0.first(), Some(&v_new));
+        assert!(tier0.contains(&v_old));
+        assert!(!tier0.contains(&v_empty), "0-byte stub must be skipped");
+        assert_eq!(tier1, vec![wa_cli.clone()]);
+        assert!(!tier1.contains(&wa_gui), "WindowsApps GUI exe must never be matched");
+
+        // Case 2: Hash-named directory created later beats older semver directory via newer mtime.
+        thread::sleep(Duration::from_millis(25));
+        let v_hash = local_app
+            .join("OpenAI")
+            .join("Codex")
+            .join("bin")
+            .join("0001abcd")
+            .join("codex.exe");
+        write_dummy_exe(&v_hash, b"newest-hash-codex");
+        let (tier0_hash, _) =
+            collect_windows_store_codex_candidates_tiered(&roots, is_non_empty_executable_file);
+        assert_eq!(tier0_hash.first(), Some(&v_hash));
+
+        // Case 3: MSIX Packages LocalCache layout is also discovered when primary bin dir is absent.
+        let pkg_base = base.join("LocalAppDataPkgOnly");
+        let pkg_cli = pkg_base
+            .join("Packages")
+            .join("OpenAI.Codex_2p2nqsd0c76g0")
+            .join("LocalCache")
+            .join("Local")
+            .join("OpenAI")
+            .join("Codex")
+            .join("bin")
+            .join("0.115.0")
+            .join("codex.exe");
+        write_dummy_exe(&pkg_cli, b"pkg-codex");
+        let pkg_roots = WindowsStoreSearchRoots {
+            local_app_data: Some(pkg_base),
+            ..WindowsStoreSearchRoots::default()
+        };
+        let (pkg_tier0, _) =
+            collect_windows_store_codex_candidates_tiered(&pkg_roots, is_non_empty_executable_file);
+        assert_eq!(pkg_tier0, vec![pkg_cli]);
+
+        // Case 4: Direct `package_root_dirs` (from HKCU AppModel registry on non-admin Windows)
+        // resolves bundled CLI without requiring `read_dir("ProgramFiles/WindowsApps")`.
+        let reg_only_roots = WindowsStoreSearchRoots {
+            package_root_dirs: vec![wa_pkg.clone()],
+            ..WindowsStoreSearchRoots::default()
+        };
+        let (reg_tier0, reg_tier1) = collect_windows_store_codex_candidates_tiered(
+            &reg_only_roots,
+            is_non_empty_executable_file,
+        );
+        assert!(reg_tier0.is_empty());
+        assert_eq!(reg_tier1, vec![wa_cli]);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn recovers_stale_store_custom_path_but_rejects_invalid_non_store_path() {
+        let base = env::temp_dir().join(format!(
+            "vibebar-codex-stale-store-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let local_app = base.join("LocalAppData");
+        let old_deleted = local_app
+            .join("OpenAI")
+            .join("Codex")
+            .join("bin")
+            .join("0.112.0")
+            .join("codex.exe");
+        let current_exe = local_app
+            .join("OpenAI")
+            .join("Codex")
+            .join("bin")
+            .join("0.115.0")
+            .join("codex.exe");
+        fs::create_dir_all(current_exe.parent().unwrap()).unwrap();
+        fs::write(&current_exe, b"codex-new").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&current_exe, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        // Even with empty system roots, path hint from stale Store path locates sibling new version.
+        let empty_roots = WindowsStoreSearchRoots::default();
+        let resolved =
+            resolve_codex_binary_with_roots(Some(&old_deleted.to_string_lossy()), &empty_roots)
+                .expect("stale Store custom path should auto-recover to current version");
+        assert_eq!(resolved.path, current_exe);
+        assert!(resolved.is_store_managed);
+        assert!(resolved.recovered_from_stale_store_path);
+
+        // Non-store invalid custom path still returns an explicit error (no silent fallback).
+        let bad_custom = base.join("custom-tools").join("missing-codex.exe");
+        let err = resolve_codex_binary_with_roots(
+            Some(&bad_custom.to_string_lossy()),
+            &WindowsStoreSearchRoots {
+                local_app_data: Some(local_app.clone()),
+                ..WindowsStoreSearchRoots::default()
+            },
+        )
+        .expect_err("non-store invalid custom path must still fail");
+        assert!(err.contains("Custom `codex` path is not executable"));
+
+        // If ALL Store versions are removed, stale Store path returns a clear actionable error.
+        let _ = fs::remove_file(&current_exe);
+        let missing_store_err =
+            resolve_codex_binary_with_roots(Some(&old_deleted.to_string_lossy()), &empty_roots)
+                .expect_err("deleted Store path with no replacement should fail");
+        assert!(missing_store_err.contains("Microsoft Store"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fetch_live_quota_recovers_from_deleted_or_broken_store_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = env::temp_dir().join(format!(
+            "vibebar-codex-fetch-retry-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let bin_root = base.join("OpenAI").join("Codex").join("bin");
+        let old_path = bin_root.join("0.112.0").join("codex.exe");
+        let new_path = bin_root.join("0.115.0").join("codex.exe");
+
+        let working_script = r#"#!/bin/sh
+IFS= read -r _ || true
+IFS= read -r _ || true
+IFS= read -r _ || true
+IFS= read -r _ || true
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"userAgent":"codex/0.115.0 (Windows)"}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"requiresOpenaiAuth":true,"account":{"type":"chatgpt","email":"store@example.com","planType":"pro"}}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"rateLimitsByLimitId":{"codex":{"limitId":"codex","primary":{"usedPercent":15,"windowDurationMins":300,"resetsAt":2000000000},"secondary":{"usedPercent":25,"windowDurationMins":10080,"resetsAt":2000500000}}}}}'
+"#;
+        fs::create_dir_all(new_path.parent().unwrap()).unwrap();
+        fs::write(&new_path, working_script).unwrap();
+        fs::set_permissions(&new_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Scenario A: Saved old Store path was deleted by update -> resolves new sibling and succeeds.
+        let snap_a = fetch_live_quota(Some(&old_path.to_string_lossy()), Duration::from_secs(5))
+            .expect("fetch_live_quota should recover from deleted Store path");
+        assert_eq!(snap_a.provider, "codex");
+        assert_eq!(snap_a.cli_version.as_deref(), Some("0.115.0"));
+        assert_eq!(snap_a.account.as_deref(), Some("store@example.com"));
+        assert_eq!(snap_a.agy_binary, new_path.to_string_lossy());
+        assert_eq!(snap_a.groups.len(), 1);
+        assert_eq!(snap_a.groups[0].weekly.as_ref().unwrap().remaining_percent, 75.0);
+
+        // Scenario B: Saved old Store path still exists as a broken stub -> retries once with new version.
+        fs::create_dir_all(old_path.parent().unwrap()).unwrap();
+        fs::write(&old_path, "#!/bin/sh\necho 'stale binary error' >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&old_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let snap_b = fetch_live_quota(Some(&old_path.to_string_lossy()), Duration::from_secs(5))
+            .expect("fetch_live_quota should retry once with detected Store sibling on early exit");
+        assert_eq!(snap_b.agy_binary, new_path.to_string_lossy());
+        assert_eq!(snap_b.cli_version.as_deref(), Some("0.115.0"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
