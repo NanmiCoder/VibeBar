@@ -529,8 +529,14 @@
       reqRange24h: "24H",
       reqRange7d: "7D",
       reqRange30d: "30D",
+      reqModeE2e: "End-to-End",
+      reqModeDecode: "Decode",
+      reqModeE2eTip: "Total output (incl. thinking) ÷ total latency (incl. TTFT). Directly comparable across all CLIs.",
+      reqModeDecodeTip: "Pure native streaming decode speed (excludes TTFT, tool buffers & short <4s Gemini thinking).",
       reqAllModels: "All Models",
       reqKpiSpeed: "Response Speed",
+      reqKpiSpeedE2e: "End-to-End",
+      reqKpiSpeedDecode: "Stream Decode",
       reqKpiTtft: "TTFT (P50)",
       reqKpiRequests: "Requests",
       reqKpiLatencyP50: "P50 Latency",
@@ -540,7 +546,18 @@
       reqPrecEstimated: "Log Est.",
       reqPrecMixed: "Mixed",
       reqPrecNone: "No Timing",
+      reqPrecNativeTiming: "Native",
+      reqPrecNativeStream: "Stream",
+      reqPrecWithEst: "Incl. Est.",
+      reqPrecNoStream: "No Stream",
       reqSpeedSamples: (n) => `${n} timed`,
+      reqSamplesCompact: (n) => `${Number(n || 0).toLocaleString()} reqs`,
+      reqRecent15m: (tps) => `15m ${tps}/s`,
+      reqRecentLast20: (tps) => `Last 20 · ${tps}/s`,
+      reqRecent15mTip: (tps, n) => `Last 15m live speed: ${tps} tok/s (${n} reqs)`,
+      reqRecentLast20Tip: (tps, n) => `Latest ${n} timed requests: ${tps} tok/s`,
+      reqThinkingShareTip: (vis, reas, pct) =>
+        `Output breakdown: ${vis} visible + ${reas} thinking (${pct}% thinking)`,
       reqTtftP95: (s) => `P95 ${s}`,
       reqTrendTitle: "Period Speed & TTFT",
       reqTrendTps: "tok/s",
@@ -549,10 +566,14 @@
       reqTableLogs: "Request Log",
       reqTableModels: "By Model",
       reqLegendHint: "Native = streaming decode · ≈ = end-to-end (incl. TTFT / buffered)",
+      reqLegendE2e: "Total output (incl. thinking) ÷ total latency (incl. TTFT) · ≈ log-estimated timing",
+      reqLegendDecode: "Pure native streaming decode (excludes TTFT, tool buffers & <4s Gemini thinking)",
       reqColTime: "Time",
       reqColModel: "CLI / Model",
       reqColOutput: "Output",
       reqColSpeed: "Speed",
+      reqColSpeedE2e: "E2E",
+      reqColSpeedDecode: "Decode",
       reqColTtft: "TTFT",
       reqColLatency: "Duration",
       reqColHitRate: "Cache",
@@ -578,6 +599,7 @@
       reqPresetSlowTtftTip: "TTFT ≥ 3s",
       reqPresetSlowSpeed: "Slow",
       reqPresetSlowSpeedTip: "Speed < 35 tok/s",
+      reqPresetSlowSpeedTipMode: (thr) => `Current metric speed < ${thr} tok/s`,
       reqPresetLargeOut: "Large Out",
       reqPresetLargeOutTip: "Output ≥ 4K tokens",
       reqPresetLowCache: "Low Cache",
@@ -585,15 +607,27 @@
       reqBucketChip: (lbl) => `Slice ${lbl}`,
       reqBucketTipHint: "Click to filter",
       reqClearFilters: "Clear filters",
+      reqSwitchToE2eBtn: "Switch to End-to-End",
+      reqDecodeUnavailableHint:
+        "No pure native streaming decode samples in this filter (log-estimated or short buffered turns).",
       reqPrevPage: "Prev",
       reqNextPage: "Next",
       reqLoadFailed: (e) => `Failed to load request telemetry: ${e}`,
       reqSpeedTipExact: (tps, n) => `Native CLI decode speed: ${tps} tok/s (${n} reqs)`,
       reqSpeedTipEst: (tps, n) => `End-to-end throughput (incl. TTFT / buffered): ≈${tps} tok/s (${n} reqs)`,
+      reqSpeedTipDecode: (tps, n) => `Pure streaming decode: ${tps} tok/s (${n} reqs)`,
+      reqSpeedTipE2e: (tps, n) => `End-to-end (incl. TTFT): ${tps} tok/s (${n} reqs)`,
+      reqLowSampleTip: (n) => `Low sample count (${n} reqs) — indicative only`,
       reqRowTipExact: (lat, ttft, dec) =>
         `Native CLI timing · Duration ${lat} · TTFT ${ttft} · Decode ${dec}`,
       reqRowTipExactE2e: (lat, ttft) =>
         `Native CLI duration ${lat}${ttft ? ` · TTFT ${ttft}` : ""} · Buffered/non-streaming output, speed shown as ≈ end-to-end throughput`,
+      reqRowTipE2eNative: (lat, ttft, dec, decTps) =>
+        `Native CLI timing · Duration ${lat}${ttft ? ` · TTFT ${ttft}` : ""}${dec ? ` · Decode ${dec}` : ""}${decTps ? ` (Stream ${decTps} tok/s)` : ""}`,
+      reqRowTipDecodeExact: (lat, ttft, dec, e2eTps) =>
+        `Native streaming decode · Decode ${dec} · TTFT ${ttft} · Total ${lat}${e2eTps ? ` (E2E ${e2eTps} tok/s)` : ""}`,
+      reqRowTipDecodeSkipped: (e2eStr) =>
+        `Buffered/short thinking or log-estimated timing · No pure stream decode${e2eStr ? ` (E2E ${e2eStr} tok/s)` : ""}`,
       reqRowTipEst: (lat, ttft, calls) =>
         `Log-estimated timing · Duration ≈${lat}${ttft ? ` · TTFT ≈${ttft}` : ""}${calls > 1 ? ` · ${calls} calls/turn` : ""}`,
       reqRowTipNone: "Token count recorded · No native timing fields in local log",
@@ -941,8 +975,14 @@
       reqRange24h: "24H",
       reqRange7d: "7天",
       reqRange30d: "30天",
+      reqModeE2e: "端到端",
+      reqModeDecode: "流式吐字",
+      reqModeE2eTip: "总生成(含思考) ÷ 总耗时(含首字等待)，所有 CLI 同口径可横向对比",
+      reqModeDecodeTip: "仅统计 CLI 原生流式解码速度（不含首字等待，自动过滤工具与 <4s 思考缓冲）",
       reqAllModels: "全部模型",
       reqKpiSpeed: "响应速度",
+      reqKpiSpeedE2e: "端到端速度",
+      reqKpiSpeedDecode: "流式吐字",
       reqKpiTtft: "首字 TTFT",
       reqKpiRequests: "请求数",
       reqKpiLatencyP50: "耗时中位",
@@ -952,7 +992,18 @@
       reqPrecEstimated: "日志估算",
       reqPrecMixed: "混合口径",
       reqPrecNone: "暂无计时",
+      reqPrecNativeTiming: "原生计时",
+      reqPrecNativeStream: "原生流式",
+      reqPrecWithEst: "含估算",
+      reqPrecNoStream: "无流式",
       reqSpeedSamples: (n) => `${n} 次有效测速`,
+      reqSamplesCompact: (n) => `${Number(n || 0).toLocaleString()}次`,
+      reqRecent15m: (tps) => `近15m ${tps}/s`,
+      reqRecentLast20: (tps) => `近20次 ${tps}/s`,
+      reqRecent15mTip: (tps, n) => `近 15 分钟实时速：${tps} tok/s（${n} 次）`,
+      reqRecentLast20Tip: (tps, n) => `最近 ${n} 次有效测速：${tps} tok/s`,
+      reqThinkingShareTip: (vis, reas, pct) =>
+        `输出构成：可见 ${vis} + 思考 ${reas}（思考占 ${pct}%）`,
       reqTtftP95: (s) => `P95 ${s}`,
       reqTrendTitle: "周期响应波动",
       reqTrendTps: "tok/s",
@@ -961,10 +1012,14 @@
       reqTableLogs: "请求明细",
       reqTableModels: "模型测速",
       reqLegendHint: "无 ≈ 为流式解码速度 · ≈ 为端到端吞吐（含首字/缓冲）",
+      reqLegendE2e: "总生成(含思考) ÷ 总耗时(含首字) · 全 CLI 同口径 · ≈ 为日志估算耗时",
+      reqLegendDecode: "仅统计 CLI 原生流式解码（不含首字，自动过滤工具与 <4s 思考缓冲）",
       reqColTime: "时间",
       reqColModel: "CLI / 模型",
       reqColOutput: "输出",
       reqColSpeed: "速度",
+      reqColSpeedE2e: "端到端",
+      reqColSpeedDecode: "流式速",
       reqColTtft: "首字",
       reqColLatency: "耗时",
       reqColHitRate: "命中率",
@@ -989,6 +1044,7 @@
       reqPresetSlowTtftTip: "首字 TTFT ≥ 3s",
       reqPresetSlowSpeed: "低速",
       reqPresetSlowSpeedTip: "响应速度 < 35 tok/s",
+      reqPresetSlowSpeedTipMode: (thr) => `当前口径速度 < ${thr} tok/s`,
       reqPresetLargeOut: "大输出",
       reqPresetLargeOutTip: "单次输出 ≥ 4K",
       reqPresetLowCache: "低缓存",
@@ -996,15 +1052,27 @@
       reqBucketChip: (lbl) => `时段 ${lbl}`,
       reqBucketTipHint: "点击筛该时段",
       reqClearFilters: "清除筛选",
+      reqSwitchToE2eBtn: "切至端到端查看",
+      reqDecodeUnavailableHint:
+        "当前范围无原生流式解码样本（仅日志估算或短缓冲请求），可切至端到端口径查看。",
       reqPrevPage: "上一页",
       reqNextPage: "下一页",
       reqLoadFailed: (e) => `加载请求速度数据失败: ${e}`,
       reqSpeedTipExact: (tps, n) => `CLI 原生精确解码速度：${tps} tok/s（${n} 次）`,
       reqSpeedTipEst: (tps, n) => `端到端吞吐（含首字/缓冲等待）：≈${tps} tok/s（${n} 次）`,
+      reqSpeedTipDecode: (tps, n) => `纯流式解码：${tps} tok/s（${n} 次）`,
+      reqSpeedTipE2e: (tps, n) => `端到端体感（含首字）：${tps} tok/s（${n} 次）`,
+      reqLowSampleTip: (n) => `样本较少（仅 ${n} 次），仅供参考`,
       reqRowTipExact: (lat, ttft, dec) =>
         `CLI 原生毫秒计时 · 总耗时 ${lat} · 首字 ${ttft} · 解码 ${dec}`,
       reqRowTipExactE2e: (lat, ttft) =>
         `CLI 原生耗时 ${lat}${ttft ? ` · 首字 ${ttft}` : ""} · 工具调用/缓冲输出，速度按端到端吞吐（≈）展示`,
+      reqRowTipE2eNative: (lat, ttft, dec, decTps) =>
+        `CLI 原生耗时 ${lat}${ttft ? ` · 首字 ${ttft}` : ""}${dec ? ` · 解码 ${dec}` : ""}${decTps ? `（纯流式 ${decTps} tok/s）` : ""}`,
+      reqRowTipDecodeExact: (lat, ttft, dec, e2eTps) =>
+        `CLI 原生流式解码 · 解码 ${dec} · 首字 ${ttft} · 总耗时 ${lat}${e2eTps ? `（端到端 ${e2eTps} tok/s）` : ""}`,
+      reqRowTipDecodeSkipped: (e2eStr) =>
+        `工具/短思考缓冲或日志估算计时 · 无纯净流式解码${e2eStr ? `（端到端 ${e2eStr} tok/s）` : ""}`,
       reqRowTipEst: (lat, ttft, calls) =>
         `日志时间戳估算 · 耗时 ≈${lat}${ttft ? ` · 首字 ≈${ttft}` : ""}${calls > 1 ? ` · 单轮 ${calls} 次调用` : ""}`,
       reqRowTipNone: "已记录 Token 消耗 · 该 CLI 本地日志暂未提供耗时字段",
@@ -1078,6 +1146,24 @@
 
   function resolveShareTheme(resolved = state.resolvedTheme) {
     return loadShareThemeOverride() || getAppCardTheme(resolved);
+  }
+
+  const REQ_SPEED_MODE_KEY = "vibebar_req_speed_mode";
+
+  function loadSavedReqSpeedMode() {
+    try {
+      const v = window.localStorage?.getItem(REQ_SPEED_MODE_KEY);
+      if (v === "decode" || v === "e2e") return v;
+    } catch (_) {}
+    return "e2e";
+  }
+
+  function saveReqSpeedMode(mode) {
+    try {
+      if (mode === "decode" || mode === "e2e") {
+        window.localStorage?.setItem(REQ_SPEED_MODE_KEY, mode);
+      }
+    } catch (_) {}
   }
 
   const initialThemePref = loadPersistedAppThemePref();
@@ -1166,6 +1252,7 @@
     shareRangeThumbInitialized: false,
     reqScope: "all", // "all" | provider id
     reqRange: "24h", // "today" | "24h" | "7d" | "30d"
+    reqSpeedMode: loadSavedReqSpeedMode(), // "e2e" | "decode"
     reqModel: "all",
     reqSource: null, // optional exact source when drilling down from By Model
     reqBucketKey: null, // optional trend bar drill-down key
@@ -1193,8 +1280,10 @@
     reqLoadedHiddenKey: "",
     reqScopeThumbInitialized: false,
     reqRangeThumbInitialized: false,
+    reqModeThumbInitialized: false,
     modelSpeedMap: new Map(), // key: `${range}|${source}|${model}` -> ModelSpeedSummary
     modelSpeedRangeLoaded: "",
+    modelSpeedModeLoaded: "",
     modelSpeedHiddenKey: "",
     modelSpeedLoadedAt: 0,
     updateStatus: null,
@@ -2005,6 +2094,16 @@
     if (rr7d) rr7d.textContent = dict.reqRange7d;
     const rr30d = $("req-range-30d");
     if (rr30d) rr30d.textContent = dict.reqRange30d;
+    const rmE2e = $("req-mode-e2e");
+    if (rmE2e) {
+      rmE2e.textContent = dict.reqModeE2e;
+      rmE2e.title = dict.reqModeE2eTip;
+    }
+    const rmDecode = $("req-mode-decode");
+    if (rmDecode) {
+      rmDecode.textContent = dict.reqModeDecode;
+      rmDecode.title = dict.reqModeDecodeTip;
+    }
 
     const shareScopeAllLbl = $("share-scope-all-label");
     if (shareScopeAllLbl) shareScopeAllLbl.textContent = dict.shareScopeAll;
@@ -6714,12 +6813,14 @@
 
   async function loadModelSpeedBadges(force = false) {
     const mRange = mapTokenRangeToMetricsRange(state.tokenRange);
+    const speedMode = state.reqSpeedMode || "e2e";
     const hidden = getHiddenProviders(state.view);
     const hiddenKey = [...hidden].sort().join(",");
     const isFresh =
       state.modelSpeedRangeLoaded === mRange &&
+      state.modelSpeedModeLoaded === speedMode &&
       state.modelSpeedHiddenKey === hiddenKey &&
-      Date.now() - state.modelSpeedLoadedAt < 45_000 &&
+      Date.now() - state.modelSpeedLoadedAt < 20_000 &&
       state.modelSpeedMap.size > 0;
     if (!force && isFresh) {
       return;
@@ -6730,6 +6831,7 @@
           provider: "all",
           hidden_providers: hidden,
           range: mRange,
+          speed_mode: speedMode,
           page: 0,
           page_size: 0,
           force: !!force,
@@ -6745,6 +6847,7 @@
         }
         state.modelSpeedMap = nextMap;
         state.modelSpeedRangeLoaded = mRange;
+        state.modelSpeedModeLoaded = speedMode;
         state.modelSpeedHiddenKey = hiddenKey;
         state.modelSpeedLoadedAt = Date.now();
         if (state.view && state.activeView === "models") {
@@ -6785,6 +6888,28 @@
       );
       if (activeRangeBtn) state.reqRangeThumbInitialized = true;
     }
+
+    const modeSeg = $("req-mode-seg");
+    if (modeSeg) {
+      const activeModeBtn = modeSeg.querySelector(".share-seg-btn.active");
+      syncHorizontalThumb(
+        modeSeg,
+        activeModeBtn,
+        $("req-mode-thumb"),
+        null,
+        immediate || !state.reqModeThumbInitialized
+      );
+      if (activeModeBtn) state.reqModeThumbInitialized = true;
+    }
+  }
+
+  function setReqSpeedMode(nextMode) {
+    if (nextMode !== "e2e" && nextMode !== "decode") return;
+    if (nextMode === state.reqSpeedMode) return;
+    state.reqSpeedMode = nextMode;
+    saveReqSpeedMode(nextMode);
+    renderRequestsView(false);
+    loadRequestMetrics(false);
   }
 
   function buildRequestBaseQuery(hidden, overrides = {}) {
@@ -6792,6 +6917,7 @@
       provider: state.reqScope,
       hidden_providers: hidden,
       range: state.reqRange,
+      speed_mode: state.reqSpeedMode,
       model: state.reqModel === "all" ? null : state.reqModel,
       source: state.reqSource || null,
       bucket_key: state.reqBucketKey || null,
@@ -6823,18 +6949,24 @@
     return incoming;
   }
 
-  async function loadRequestMetrics(force = false) {
+  async function loadRequestMetrics(force = false, opts = {}) {
+    const silent = !!opts.silent;
+    if (silent && (state.reqLoading || state.reqRowsLoading || state.reqLoadingMore)) {
+      return;
+    }
     const seq = ++state.reqSeq;
-    const baseRowsSeq = ++state.reqRowsSeq;
-    state.reqLoading = true;
-    state.reqRowsLoading = false;
-    state.reqLoadingMore = false;
-    state.reqError = null;
-    if (state.activeView === "requests") {
-      renderRequestsView(false);
-      if (state.view) {
-        syncChromeStatus(state.view);
-        renderStatusbar(state.view);
+    const baseRowsSeq = silent ? state.reqRowsSeq : ++state.reqRowsSeq;
+    if (!silent) {
+      state.reqLoading = true;
+      state.reqRowsLoading = false;
+      state.reqLoadingMore = false;
+      state.reqError = null;
+      if (state.activeView === "requests") {
+        renderRequestsView(false);
+        if (state.view) {
+          syncChromeStatus(state.view);
+          renderStatusbar(state.view);
+        }
       }
     }
 
@@ -6842,10 +6974,10 @@
     const hiddenKey = [...hidden].sort().join(",");
     const baseQuery = buildRequestBaseQuery(hidden, { force: !!force });
 
-    // SWR Phase 1: instant cached SQLite read (5-20ms) when not force-refreshing, so
-    // switching into Requests or changing ranges paints immediately while live sync runs.
+    // SWR Phase 1: instant cached SQLite read (5-20ms) when not force-refreshing or silent-polling,
+    // so switching into Requests or changing ranges/modes paints immediately while live sync runs.
     let liveDone = false;
-    if (!force) {
+    if (!force && !silent) {
       invoke("get_cached_request_metrics", {
         query: buildRequestBaseQuery(hidden, { force: false }),
       })
@@ -6869,7 +7001,7 @@
 
       // If the previously selected model does not exist in the new scope/range, auto-reset to
       // "all" and immediately re-fetch when other models exist so the view never stalls at 0 rows.
-      if (state.reqModel !== "all" && report && Array.isArray(report.models)) {
+      if (!silent && state.reqModel !== "all" && report && Array.isArray(report.models)) {
         const stillPresent = report.models.some(
           (m) =>
             m.model === state.reqModel &&
@@ -6888,9 +7020,20 @@
       }
 
       const userInteractedRows = state.reqRowsSeq !== baseRowsSeq;
+      const scrollBox = $("req-table-scroll");
+      const prevScrollTop = scrollBox ? scrollBox.scrollTop : 0;
+      const preservePaginatedRows =
+        silent &&
+        state.reqSubTab === "logs" &&
+        (state.reqRows.length > state.reqPageSize || prevScrollTop > 40);
+
       state.reqReport = report;
       if (!userInteractedRows) {
-        applyRowSliceFromReport(report, false);
+        if (preservePaginatedRows) {
+          state.reqTotalRows = Number(report?.total_rows ?? state.reqTotalRows);
+        } else {
+          applyRowSliceFromReport(report, false);
+        }
       }
       state.reqLastLiveAt = Date.now();
       state.reqLoadedHiddenKey = hiddenKey;
@@ -6909,12 +7052,25 @@
           }
           state.modelSpeedMap = nextMap;
           state.modelSpeedRangeLoaded = mRange;
+          state.modelSpeedModeLoaded = report.speed_mode || state.reqSpeedMode;
           state.modelSpeedHiddenKey = hiddenKey;
           state.modelSpeedLoadedAt = Date.now();
         }
       }
       if (state.activeView === "requests") {
-        renderRequestsView(false);
+        if (preservePaginatedRows) {
+          const dict = t();
+          syncReqModelOptions(state.reqReport, dict);
+          renderRequestsKpis(state.reqReport, dict);
+          renderRequestsTrend(state.reqReport, dict);
+          updateReqLoadMoreFooter();
+        } else {
+          renderRequestsView(false);
+          if (silent && prevScrollTop > 0) {
+            const nextScroll = $("req-table-scroll");
+            if (nextScroll) nextScroll.scrollTop = prevScrollTop;
+          }
+        }
       }
       if (state.view) {
         syncChromeStatus(state.view);
@@ -6924,19 +7080,23 @@
       liveDone = true;
       if (seq !== state.reqSeq) return;
       state.reqLoading = false;
-      state.reqError = t().reqLoadFailed(err);
-      if (state.activeView === "requests") {
-        renderRequestsView(false);
-      }
-      if (state.view) {
-        syncChromeStatus(state.view);
-        renderStatusbar(state.view);
+      if (!silent) {
+        state.reqError = t().reqLoadFailed(err);
+        if (state.activeView === "requests") {
+          renderRequestsView(false);
+        }
+        if (state.view) {
+          syncChromeStatus(state.view);
+          renderStatusbar(state.view);
+        }
       }
     }
   }
 
-  // Fast SQL-only table query (~2-5ms) for sort, trend-bar drilldown, and anomaly presets.
-  async function loadRequestRowsOnly() {
+  // Fast SQL-only table query (~2-8ms) for sort, trend-bar drilldown, and anomaly presets.
+  // When `includeSummary` is true (bucket click / preset toggle), also updates top-left KPIs in-place.
+  async function loadRequestRowsOnly(opts = {}) {
+    const includeSummary = !!opts.includeSummary;
     const rseq = ++state.reqRowsSeq;
     state.reqRowsLoading = true;
     state.reqLoadingMore = false;
@@ -6948,6 +7108,7 @@
       const report = await invoke("get_request_metrics", {
         query: buildRequestBaseQuery(hidden, {
           rows_only: true,
+          include_summary: includeSummary,
           force: false,
           offset: 0,
         }),
@@ -6955,7 +7116,19 @@
       if (rseq !== state.reqRowsSeq) return;
       state.reqRowsLoading = false;
       applyRowSliceFromReport(report, false);
+      if (includeSummary && report?.summary) {
+        state.reqReport = {
+          ...(state.reqReport || report),
+          summary: report.summary,
+          bucket_key: report.bucket_key ?? state.reqBucketKey,
+          preset: report.preset ?? (state.reqPreset === "all" ? null : state.reqPreset),
+          speed_mode: report.speed_mode || state.reqSpeedMode,
+        };
+      }
       if (state.activeView === "requests") {
+        if (includeSummary) {
+          renderRequestsKpis(state.reqReport, t());
+        }
         renderRequestsTable(state.reqReport, t());
       }
     } catch (err) {
@@ -7034,27 +7207,96 @@
     return { cls: "none", text: dict.reqPrecNone };
   }
 
+  function speedBadgeInfoForMode(mode, prec, dict) {
+    if (mode === "decode") {
+      if (prec === "exact") return { cls: "exact", text: dict.reqPrecNativeStream };
+      return { cls: "none", text: dict.reqPrecNoStream };
+    }
+    if (prec === "exact") return { cls: "exact", text: dict.reqPrecNativeTiming };
+    if (prec === "estimated") return { cls: "estimated", text: dict.reqPrecEstimated };
+    if (prec === "mixed") return { cls: "mixed", text: dict.reqPrecWithEst };
+    return { cls: "none", text: dict.reqPrecNone };
+  }
+
+  function formatThinkingShareTip(visTokens, reasTokens, dict) {
+    const vis = Number(visTokens || 0);
+    const reas = Number(reasTokens || 0);
+    const total = vis + reas;
+    if (reas <= 0 || total <= 0) return "";
+    const pct = ((reas / total) * 100).toFixed(1);
+    return dict.reqThinkingShareTip(formatTokens(vis), formatTokens(reas), pct);
+  }
+
+  function activeSliceTagLabel(dict) {
+    const parts = [];
+    if (state.reqBucketKey) {
+      parts.push(state.reqBucketLabel || state.reqBucketKey);
+    }
+    if (state.reqPreset && state.reqPreset !== "all") {
+      const presetLabels = {
+        slow_ttft: dict.reqPresetSlowTtft,
+        slow_speed: dict.reqPresetSlowSpeed,
+        large_output: dict.reqPresetLargeOut,
+        low_cache: dict.reqPresetLowCache,
+      };
+      if (presetLabels[state.reqPreset]) parts.push(presetLabels[state.reqPreset]);
+    }
+    return parts.join(" · ");
+  }
+
   function renderRequestsKpis(report, dict) {
     const grid = $("req-kpi-grid");
     if (!grid) return;
     const s = report?.summary;
+    const mode = report?.speed_mode || s?.speed_mode || state.reqSpeedMode || "e2e";
+    const isDecodeMode = mode === "decode";
     const tpsStr = s ? formatTpsNum(s.tps) : null;
     const tpsPrec = s?.tps_precision || "none";
-    const tpsBadge = precisionBadgeInfo(tpsPrec, dict);
-    const tpsApprox = tpsStr && tpsPrec === "estimated" ? "≈" : "";
+    const tpsBadge = speedBadgeInfoForMode(mode, tpsPrec, dict);
+    const tpsApprox = !isDecodeMode && tpsStr && tpsPrec === "estimated" ? "≈" : "";
+    const sliceTag = activeSliceTagLabel(dict);
 
     const speedTipParts = [];
-    if (s?.exact_tps && s.exact_speed_samples > 0) {
-      speedTipParts.push(dict.reqSpeedTipExact(formatTpsNum(s.exact_tps), s.exact_speed_samples));
+    if (isDecodeMode) {
+      if (tpsStr) {
+        speedTipParts.push(dict.reqSpeedTipDecode(tpsStr, s?.decode_speed_samples ?? s?.speed_samples ?? 0));
+      }
+      if (s?.e2e_tps != null && (s.e2e_speed_samples || 0) > 0) {
+        speedTipParts.push(dict.reqSpeedTipE2e(formatTpsNum(s.e2e_tps), s.e2e_speed_samples));
+      }
+    } else {
+      if (tpsStr) {
+        speedTipParts.push(dict.reqSpeedTipE2e(tpsStr, s?.e2e_speed_samples ?? s?.speed_samples ?? 0));
+      }
+      if (s?.decode_tps != null && (s.decode_speed_samples || 0) > 0) {
+        speedTipParts.push(dict.reqSpeedTipDecode(formatTpsNum(s.decode_tps), s.decode_speed_samples));
+      }
     }
-    if (s?.estimated_tps && s.estimated_speed_samples > 0) {
-      speedTipParts.push(dict.reqSpeedTipEst(formatTpsNum(s.estimated_tps), s.estimated_speed_samples));
+    const recentStr = s?.recent_tps != null ? formatTpsNum(s.recent_tps) : null;
+    if (recentStr && s?.recent_window === "15m") {
+      speedTipParts.push(dict.reqRecent15mTip(recentStr, s.recent_samples || 0));
+    } else if (recentStr && s?.recent_window === "last20") {
+      speedTipParts.push(dict.reqRecentLast20Tip(recentStr, s.recent_samples || 0));
     }
+    const thinkTip = formatThinkingShareTip(s?.visible_output_tokens, s?.reasoning_tokens, dict);
+    if (thinkTip) speedTipParts.push(thinkTip);
     const speedTitle = speedTipParts.join(" · ");
-    const estTpsSub =
-      tpsPrec === "mixed" && s?.estimated_tps
-        ? `${dict.reqSpeedSamples(s.exact_speed_samples || 0)} · ≈${formatTpsNum(s.estimated_tps)} tok/s`
-        : dict.reqSpeedSamples(s?.speed_samples || 0);
+
+    let speedSubHtml = "";
+    const samplesCount = s?.speed_samples || 0;
+    const canSwitchToE2e =
+      isDecodeMode && !tpsStr && s?.e2e_tps != null && (s.e2e_speed_samples || 0) > 0;
+    if (canSwitchToE2e) {
+      speedSubHtml = `<button type="button" class="req-inline-switch-btn" data-req-switch-e2e="1">${escapeHtml(dict.reqSwitchToE2eBtn)}</button>`;
+    } else if (recentStr && (s?.recent_window === "15m" || s?.recent_window === "last20")) {
+      const liveText =
+        s.recent_window === "15m"
+          ? dict.reqRecent15m(`${tpsApprox}${recentStr}`)
+          : dict.reqRecentLast20(`${tpsApprox}${recentStr}`);
+      speedSubHtml = `<span class="req-kpi-live">${escapeHtml(liveText)}</span><span class="req-kpi-count">${escapeHtml(dict.reqSamplesCompact(samplesCount))}</span>`;
+    } else {
+      speedSubHtml = `<span class="req-kpi-sub-text">${escapeHtml(dict.reqSpeedSamples(samplesCount))}</span>`;
+    }
 
     const ttftStr = s ? formatSecFromMs(s.ttft_p50_ms) : null;
     const ttftP95Str = s ? formatSecFromMs(s.ttft_p95_ms) : null;
@@ -7074,18 +7316,20 @@
     const latApprox = latP50Str && s?.latency_precision === "estimated" ? "≈" : "";
     const hitRateStr =
       s?.cache_hit_rate != null ? `${s.cache_hit_rate.toFixed(1)}%` : "—";
+    const outputTitle = thinkTip || "";
 
     grid.innerHTML = `
       <div class="req-kpi-card kpi-hero" title="${escapeHtml(speedTitle)}">
         <div class="req-kpi-top">
-          <span class="req-kpi-label">${escapeHtml(dict.reqKpiSpeed)}</span>
+          <span class="req-kpi-label">${escapeHtml(isDecodeMode ? dict.reqKpiSpeedDecode : dict.reqKpiSpeedE2e)}</span>
           <span class="req-prec-pill ${tpsBadge.cls}">${escapeHtml(tpsBadge.text)}</span>
         </div>
         <div class="req-kpi-main">
           <span class="req-kpi-num">${tpsStr ? `${tpsApprox}${escapeHtml(tpsStr)}` : "—"}</span>
           <span class="req-kpi-unit">tok/s</span>
+          ${sliceTag ? `<span class="req-kpi-slice-tag">${escapeHtml(sliceTag)}</span>` : ""}
         </div>
-        <div class="req-kpi-sub">${escapeHtml(estTpsSub)}</div>
+        <div class="req-kpi-sub">${speedSubHtml}</div>
       </div>
 
       <div class="req-kpi-card" title="${escapeHtml(ttftTitle)}">
@@ -7096,7 +7340,7 @@
         <div class="req-kpi-main">
           <span class="req-kpi-num">${ttftStr ? `${ttftApprox}${escapeHtml(ttftStr)}` : "—"}</span>
         </div>
-        <div class="req-kpi-sub">${ttftP95Str ? escapeHtml(dict.reqTtftP95(`${ttftApprox}${ttftP95Str}`)) : escapeHtml(dict.reqSpeedSamples(s?.ttft_samples || 0))}</div>
+        <div class="req-kpi-sub"><span class="req-kpi-sub-text">${ttftP95Str ? escapeHtml(dict.reqTtftP95(`${ttftApprox}${ttftP95Str}`)) : escapeHtml(dict.reqSpeedSamples(s?.ttft_samples || 0))}</span></div>
       </div>
 
       <div class="req-kpi-card kpi-wide">
@@ -7110,7 +7354,7 @@
           <span class="req-wide-val">${escapeHtml(latP50Str ? `${latApprox}${latP50Str}` : "—")}</span>
         </div>
         <span class="req-wide-sep" aria-hidden="true"></span>
-        <div class="req-wide-stat">
+        <div class="req-wide-stat"${outputTitle ? ` title="${escapeHtml(outputTitle)}"` : ""}>
           <span class="req-kpi-label">${escapeHtml(dict.reqKpiOutput)}</span>
           <span class="req-wide-val">${escapeHtml(formatTokens(s?.total_output_tokens || 0))}</span>
         </div>
@@ -7121,6 +7365,13 @@
         </div>
       </div>
     `;
+
+    grid.querySelectorAll("[data-req-switch-e2e]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        setReqSpeedMode("e2e");
+      });
+    });
   }
 
   function renderRequestsTrend(report, dict) {
@@ -7128,6 +7379,7 @@
     if (!card) return;
     const buckets = report?.buckets || [];
     const metric = state.reqTrendMetric;
+    const mode = report?.speed_mode || state.reqSpeedMode || "e2e";
     const values = buckets.map((b) =>
       metric === "tps"
         ? b.tps != null && b.tps > 0
@@ -7139,6 +7391,7 @@
     );
     const nonNull = values.filter((v) => v != null);
     const maxVal = nonNull.length ? Math.max(...nonNull) : 0;
+    const minVal = nonNull.length ? Math.min(...nonNull) : 0;
     let scaleMax = maxVal;
     if (nonNull.length >= 4 && maxVal > 0) {
       const sorted = [...nonNull].sort((a, b) => a - b);
@@ -7147,6 +7400,22 @@
         scaleMax = p90 * 1.6;
       }
     }
+    // Zoom Y-axis baseline cleanly when values cluster high (e.g., 142-177 tok/s) so hourly
+    // fluctuations are legible instead of looking like an identical flat wall of bars.
+    let scaleMin = 0;
+    if (nonNull.length >= 2 && minVal > 0 && scaleMax > minVal && minVal / scaleMax > 0.42) {
+      const span = scaleMax - minVal;
+      scaleMin = Math.max(0, minVal - span * 0.55);
+      if (scaleMin > minVal * 0.85) {
+        scaleMin = minVal * 0.85;
+      }
+      if (metric === "tps") {
+        scaleMin = Math.floor(scaleMin / 5) * 5;
+      } else {
+        scaleMin = Math.floor(scaleMin * 2) / 2;
+      }
+    }
+    const scaleRange = Math.max(scaleMax - scaleMin, 1e-6);
 
     const headHtml = `
       <div class="req-trend-head">
@@ -7169,11 +7438,13 @@
 
     const svgW = 420;
     const svgH = 80;
+    const padLeft = 28;
     const padTop = 8;
     const padBot = 2;
+    const plotW = svgW - padLeft;
     const plotH = svgH - padTop - padBot;
     const count = buckets.length;
-    const step = svgW / Math.max(count, 1);
+    const step = plotW / Math.max(count, 1);
     const barW = Math.max(4, Math.min(20, step * 0.62));
 
     let barsSvg = "";
@@ -7183,15 +7454,16 @@
     for (let i = 0; i < count; i++) {
       const val = values[i];
       const b = buckets[i];
-      const cx = i * step + step / 2;
+      const cx = padLeft + i * step + step / 2;
       const isSelected = !!activeBucket && b.key === activeBucket;
       const stateCls = activeBucket ? (isSelected ? " is-active" : " is-dim") : "";
       if (val != null) {
-        const h = Math.max(4, Math.min(plotH, (val / scaleMax) * plotH));
+        const norm = Math.max(0, Math.min(1, (val - scaleMin) / scaleRange));
+        const h = Math.max(6, Math.min(plotH, 6 + norm * (plotH - 6)));
         const y = svgH - padBot - h;
         const isExact =
           metric === "tps"
-            ? b.tps_precision === "exact" || b.tps_precision === "mixed"
+            ? mode === "decode" || b.tps_precision === "exact" || b.tps_precision === "mixed"
             : b.ttft_precision === "exact" || b.ttft_precision === "mixed";
         const fill =
           metric === "tps"
@@ -7207,10 +7479,18 @@
         barsSvg += `<rect class="req-chart-bar${stateCls}" pointer-events="none" x="${(cx - barW / 2).toFixed(1)}" y="${(svgH - padBot - 2).toFixed(1)}" width="${barW.toFixed(1)}" height="2" rx="1" fill="var(--chart-bar-zero)" />`;
       }
       const clickable = b.requests > 0 ? "cursor:pointer" : "cursor:default";
-      hitsSvg += `<rect class="req-chart-hit" data-bidx="${i}" x="${(i * step).toFixed(1)}" y="0" width="${step.toFixed(1)}" height="${svgH}" fill="transparent" style="${clickable}" />`;
+      hitsSvg += `<rect class="req-chart-hit" data-bidx="${i}" x="${(padLeft + i * step).toFixed(1)}" y="0" width="${step.toFixed(1)}" height="${svgH}" fill="transparent" style="${clickable}" />`;
     }
 
     const midY = (padTop + plotH / 2).toFixed(1);
+    const fmtTick = (v) =>
+      metric === "tps"
+        ? String(Math.round(v))
+        : v >= 10
+          ? `${v.toFixed(0)}s`
+          : `${v.toFixed(1)}s`;
+    const topTickLbl = fmtTick(scaleMax);
+    const botTickLbl = fmtTick(scaleMin);
     const polylineSvg =
       points.length >= 2
         ? `<polyline points="${points.join(" ")}" fill="none" stroke="${metric === "tps" ? "var(--accent-glow)" : "var(--chart-avg-line)"}" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round" pointer-events="none" />`
@@ -7225,12 +7505,14 @@
       <div class="req-chart-wrap" id="req-chart-wrap">
         <div class="req-chart-tooltip hidden" id="req-chart-tooltip"></div>
         <svg class="req-chart-svg" viewBox="0 0 ${svgW} ${svgH}" preserveAspectRatio="none">
-          <line x1="0" y1="${midY}" x2="${svgW}" y2="${midY}" stroke="var(--chart-baseline)" stroke-dasharray="3 3" />
+          <line x1="${padLeft}" y1="${midY}" x2="${svgW}" y2="${midY}" stroke="var(--chart-baseline)" stroke-dasharray="3 3" />
+          <text class="req-chart-y-label" x="0" y="${padTop + 5}">${escapeHtml(topTickLbl)}</text>
+          <text class="req-chart-y-label" x="0" y="${svgH - padBot - 1}">${escapeHtml(botTickLbl)}</text>
           ${polylineSvg}
           ${barsSvg}
           ${hitsSvg}
         </svg>
-        <div class="req-chart-axis-row">
+        <div class="req-chart-axis-row" style="padding-left:28px">
           <span>${escapeHtml(firstLbl)}</span>
           <span>${escapeHtml(midLbl)}</span>
           <span>${escapeHtml(lastLbl)}</span>
@@ -7249,7 +7531,7 @@
         const ttftTxt = formatSecFromMs(b.ttft_p50_ms);
         const parts = [b.label];
         if (tpsTxt) {
-          parts.push(`${b.tps_precision === "estimated" ? "≈" : ""}${tpsTxt} tok/s`);
+          parts.push(`${mode !== "decode" && b.tps_precision === "estimated" ? "≈" : ""}${tpsTxt} tok/s`);
         }
         if (ttftTxt) {
           parts.push(`TTFT ${b.ttft_precision === "estimated" ? "≈" : ""}${ttftTxt}`);
@@ -7277,7 +7559,7 @@
           state.reqSubTab = "logs";
         }
         renderRequestsTrend(state.reqReport, t());
-        loadRequestRowsOnly();
+        loadRequestRowsOnly({ includeSummary: true });
       });
     });
   }
@@ -7293,7 +7575,9 @@
     });
   }
 
-  function buildRequestRowHtml(r, dict) {
+  function buildRequestRowHtml(r, dict, speedMode) {
+    const mode = speedMode || state.reqSpeedMode || "e2e";
+    const isDecodeMode = mode === "decode";
     const genOut = (r.output_tokens || 0) + (r.reasoning_tokens || 0);
     const tpsStr = formatTpsNum(r.tps);
     const ttftStr = formatSecFromMs(r.ttft_ms);
@@ -7301,31 +7585,41 @@
     const decStr = formatSecFromMs(r.decode_ms);
     const isTimingEst = r.timing_precision === "estimated";
     const tpsPrec = r.tps_precision || (r.tps != null ? r.timing_precision : "none");
-    const isSpeedEst = tpsPrec === "estimated";
+    const isSpeedEst = !isDecodeMode && tpsPrec === "estimated";
     const timingApproxSpan = isTimingEst ? `<span class="req-approx">≈</span>` : "";
     const speedApproxSpan = isSpeedEst ? `<span class="req-approx">≈</span>` : "";
-    const isExactE2e = r.timing_precision === "exact" && (isSpeedEst || !decStr);
     const hitStr = r.cache_hit_rate != null ? `${r.cache_hit_rate.toFixed(1)}%` : "—";
-    const rowTip =
-      r.timing_precision === "exact"
-        ? isExactE2e
-          ? dict.reqRowTipExactE2e(latStr || "—", ttftStr)
-          : dict.reqRowTipExact(latStr || "—", ttftStr || "—", decStr || "—")
-        : r.timing_precision === "estimated"
-          ? dict.reqRowTipEst(latStr || "—", ttftStr, r.model_calls || 1)
-          : dict.reqRowTipNone;
-    const speedCls = isSpeedEst
-      ? r.tps != null && r.tps >= 60
-        ? ""
-        : "accent"
-      : r.tps != null && r.tps >= 120
+
+    const altDecodeStr = r.decode_tps != null ? formatTpsNum(r.decode_tps) : null;
+    const altE2eStr = r.e2e_tps != null ? formatTpsNum(r.e2e_tps) : null;
+    let rowTip = dict.reqRowTipNone;
+    if (isDecodeMode) {
+      if (tpsStr) {
+        rowTip = dict.reqRowTipDecodeExact(latStr || "—", ttftStr || "—", decStr || "—", altE2eStr);
+      } else if (r.timing_precision === "exact" || r.timing_precision === "estimated") {
+        rowTip = dict.reqRowTipDecodeSkipped(altE2eStr ? `${isTimingEst ? "≈" : ""}${altE2eStr}` : null);
+      }
+    } else if (r.timing_precision === "exact") {
+      rowTip = dict.reqRowTipE2eNative(latStr || "—", ttftStr, decStr, altDecodeStr);
+    } else if (r.timing_precision === "estimated") {
+      rowTip = dict.reqRowTipEst(latStr || "—", ttftStr, r.model_calls || 1);
+    }
+
+    const speedCls = isDecodeMode
+      ? r.tps != null && r.tps >= 120
         ? "fast"
         : r.tps != null && r.tps >= 60
+          ? ""
+          : "accent"
+      : r.tps != null && r.tps >= 90
+        ? "fast"
+        : r.tps != null && r.tps >= 45
           ? ""
           : "accent";
     const outTip =
       r.reasoning_tokens > 0
-        ? `${formatTokens(r.output_tokens)} + ${formatTokens(r.reasoning_tokens)} think`
+        ? formatThinkingShareTip(r.output_tokens, r.reasoning_tokens, dict) ||
+          `${formatTokens(r.output_tokens)} + ${formatTokens(r.reasoning_tokens)} think`
         : String(genOut);
 
     return `
@@ -7358,6 +7652,10 @@
     const card = $("req-table-card");
     if (!card) return;
     const subTab = state.reqSubTab;
+    const mode = report?.speed_mode || state.reqSpeedMode || "e2e";
+    const isDecodeMode = mode === "decode";
+    const speedColLabel = isDecodeMode ? dict.reqColSpeedDecode : dict.reqColSpeedE2e;
+    const slowSpeedThr = isDecodeMode ? 60 : 35;
 
     const bucketChipHtml =
       subTab === "logs" && state.reqBucketKey
@@ -7367,7 +7665,7 @@
     const presetDefs = [
       { id: "all", label: dict.reqPresetAll, tip: "" },
       { id: "slow_ttft", label: dict.reqPresetSlowTtft, tip: dict.reqPresetSlowTtftTip },
-      { id: "slow_speed", label: dict.reqPresetSlowSpeed, tip: dict.reqPresetSlowSpeedTip },
+      { id: "slow_speed", label: dict.reqPresetSlowSpeed, tip: dict.reqPresetSlowSpeedTipMode(slowSpeedThr) },
       { id: "large_output", label: dict.reqPresetLargeOut, tip: dict.reqPresetLargeOutTip },
       { id: "low_cache", label: dict.reqPresetLowCache, tip: dict.reqPresetLowCacheTip },
     ];
@@ -7381,12 +7679,13 @@
             .join("")}</div>`
         : "";
 
+    const legendText = isDecodeMode ? dict.reqLegendDecode : dict.reqLegendE2e;
     const headHtml = `
       <div class="req-table-head">
         <div class="req-table-head-left">
           <h2 class="card-title">${escapeHtml(subTab === "logs" ? dict.reqTableLogs : dict.reqTableModels)}</h2>
           ${bucketChipHtml}
-          ${subTab === "models" ? `<span class="req-legend-note">${escapeHtml(dict.reqLegendHint)}</span>` : ""}
+          ${subTab === "models" ? `<span class="req-legend-note">${escapeHtml(legendText)}</span>` : ""}
         </div>
         <div class="req-table-head-right">
           ${presetsHtml}
@@ -7397,6 +7696,16 @@
         </div>
       </div>
     `;
+
+    const showDecodeUnavailableHint =
+      isDecodeMode &&
+      report?.summary &&
+      (report.summary.total_requests || 0) > 0 &&
+      (report.summary.decode_speed_samples ?? report.summary.speed_samples ?? 0) === 0 &&
+      (report.summary.e2e_speed_samples || 0) > 0;
+    const modeHintHtml = showDecodeUnavailableHint
+      ? `<div class="req-mode-hint-bar"><span>${escapeHtml(dict.reqDecodeUnavailableHint)}</span><button type="button" class="req-inline-switch-btn" data-req-switch-e2e="1">${escapeHtml(dict.reqSwitchToE2eBtn)}</button></div>`
+      : "";
 
     if (!report && state.reqLoading) {
       card.innerHTML = `<div class="card-scan-bar" aria-hidden="true"></div>${headHtml}<div class="req-empty-box">${escapeHtml(dict.reqScanning)}</div>`;
@@ -7417,31 +7726,45 @@
           const ttftP50 = formatSecFromMs(m.ttft_p50_ms);
           const ttftP95 = formatSecFromMs(m.ttft_p95_ms);
           const latP50 = formatSecFromMs(m.latency_p50_ms);
-          const isModelSpeedEst = m.tps_precision === "estimated";
+          const isModelSpeedEst = !isDecodeMode && m.tps_precision === "estimated";
           const tpsApprox = tpsStr && isModelSpeedEst ? `<span class="req-approx">≈</span>` : "";
           const ttftApprox = ttftP50 && m.ttft_precision === "estimated" ? `<span class="req-approx">≈</span>` : "";
           const latApprox = latP50 && m.latency_precision === "estimated" ? `<span class="req-approx">≈</span>` : "";
-          const speedCls = isModelSpeedEst
-            ? m.tps != null && m.tps >= 60
-              ? ""
-              : "accent"
-            : m.tps != null && m.tps >= 120
-              ? "fast"
-              : m.tps != null && m.tps >= 60
-                ? ""
-                : "accent";
+          const decodeSamples = m.decode_samples ?? m.exact_speed_samples ?? m.speed_samples ?? 0;
+          const isLowSample = isDecodeMode && tpsStr != null && decodeSamples > 0 && decodeSamples < 3;
+          const speedCls = isLowSample
+            ? "low-sample"
+            : isDecodeMode
+              ? m.tps != null && m.tps >= 120
+                ? "fast"
+                : m.tps != null && m.tps >= 60
+                  ? ""
+                  : "accent"
+              : m.tps != null && m.tps >= 90
+                ? "fast"
+                : m.tps != null && m.tps >= 45
+                  ? ""
+                  : "accent";
           const speedTipParts = [];
-          if (tpsStr && !isModelSpeedEst) {
-            const exactN = m.exact_speed_samples ?? m.speed_samples ?? 0;
-            speedTipParts.push(dict.reqSpeedTipExact(tpsStr, exactN));
+          if (isDecodeMode) {
+            if (tpsStr) speedTipParts.push(dict.reqSpeedTipDecode(tpsStr, decodeSamples));
+            if (isLowSample) speedTipParts.push(dict.reqLowSampleTip(decodeSamples));
+            if (m.e2e_tps != null && (m.e2e_samples || 0) > 0) {
+              speedTipParts.push(dict.reqSpeedTipE2e(formatTpsNum(m.e2e_tps), m.e2e_samples));
+            }
+          } else {
+            if (tpsStr) {
+              const e2eN = m.e2e_samples ?? m.speed_samples ?? 0;
+              speedTipParts.push(dict.reqSpeedTipE2e(`${tpsApprox ? "≈" : ""}${tpsStr}`, e2eN));
+            }
+            if (m.decode_tps != null && (m.decode_samples || 0) > 0) {
+              speedTipParts.push(dict.reqSpeedTipDecode(formatTpsNum(m.decode_tps), m.decode_samples));
+            }
           }
-          if (isModelSpeedEst && tpsStr) {
-            const estN = m.estimated_speed_samples ?? m.speed_samples ?? 0;
-            speedTipParts.push(dict.reqSpeedTipEst(tpsStr, estN));
-          } else if (m.estimated_tps != null && (m.estimated_speed_samples || 0) > 0) {
-            speedTipParts.push(dict.reqSpeedTipEst(formatTpsNum(m.estimated_tps), m.estimated_speed_samples));
-          }
+          const mThinkTip = formatThinkingShareTip(m.visible_output_tokens, m.reasoning_tokens, dict);
+          if (mThinkTip) speedTipParts.push(mThinkTip);
           const speedTitle = speedTipParts.join(" · ");
+          const sampleSuffix = isLowSample ? `<span class="req-sample-sub">(${decodeSamples})</span>` : "";
           return `
             <tr class="req-model-row-clickable" data-pick-model="${escapeHtml(m.model)}" data-pick-provider="${escapeHtml(m.provider || "")}" data-pick-source="${escapeHtml(m.source || "")}" style="cursor:pointer">
               <td>
@@ -7451,10 +7774,10 @@
                 </div>
               </td>
               <td class="num">${escapeHtml(String(m.requests))}</td>
-              <td class="num">${escapeHtml(formatTokens(m.output_tokens))}</td>
+              <td class="num"${mThinkTip ? ` title="${escapeHtml(mThinkTip)}"` : ""}>${escapeHtml(formatTokens(m.output_tokens))}</td>
               <td class="num"${speedTitle ? ` title="${escapeHtml(speedTitle)}"` : ""}>${
                 tpsStr
-                  ? `<span class="req-speed-val ${speedCls}">${tpsApprox}${escapeHtml(tpsStr)}</span><span class="req-unit-sub">tok/s</span>`
+                  ? `<span class="req-speed-val ${speedCls}">${tpsApprox}${escapeHtml(tpsStr)}</span><span class="req-unit-sub">tok/s</span>${sampleSuffix}`
                   : `<span class="req-cell-muted">—</span>`
               }</td>
               <td class="num">${ttftP50 ? `${ttftApprox}${escapeHtml(ttftP50)}` : `<span class="req-cell-muted">—</span>`}</td>
@@ -7468,6 +7791,7 @@
       card.innerHTML = `
         ${state.reqLoading ? `<div class="card-scan-bar" aria-hidden="true"></div>` : ""}
         ${headHtml}
+        ${modeHintHtml}
         <div class="req-table-scroll">
           <table class="req-table">
             <thead>
@@ -7475,7 +7799,7 @@
                 <th>${escapeHtml(dict.reqColModel)}</th>
                 <th class="num">${escapeHtml(dict.reqColReqs)}</th>
                 <th class="num">${escapeHtml(dict.reqColOutput)}</th>
-                <th class="num">${escapeHtml(dict.reqColSpeed)}</th>
+                <th class="num">${escapeHtml(speedColLabel)}</th>
                 <th class="num">${escapeHtml(dict.reqColTtftP50)}</th>
                 <th class="num">${escapeHtml(dict.reqColTtftP95)}</th>
                 <th class="num">${escapeHtml(dict.reqColLatP50)}</th>
@@ -7515,6 +7839,7 @@
       card.innerHTML = `
         ${state.reqLoading || state.reqRowsLoading ? `<div class="card-scan-bar" aria-hidden="true"></div>` : ""}
         ${headHtml}
+        ${modeHintHtml}
         <div class="req-empty-box">
           <span>${escapeHtml(dict.reqEmpty)}</span>
           ${hasSubFilter ? `<button type="button" class="req-empty-reset-btn" id="btn-req-empty-reset">${escapeHtml(dict.reqClearFilters)}</button>` : ""}
@@ -7528,7 +7853,7 @@
           state.reqBucketLabel = "";
           state.reqPreset = "all";
           renderRequestsTrend(state.reqReport, t());
-          loadRequestRowsOnly();
+          loadRequestRowsOnly({ includeSummary: true });
         });
       }
       return;
@@ -7544,13 +7869,14 @@
       </th>
     `;
 
-    const bodyHtml = rows.map((r) => buildRequestRowHtml(r, dict)).join("");
+    const bodyHtml = rows.map((r) => buildRequestRowHtml(r, dict, mode)).join("");
     const totalRows = Number(state.reqTotalRows || rows.length);
     const nextBatchN = Math.min(state.reqPageSize, Math.max(1, totalRows - rows.length));
 
     card.innerHTML = `
       ${state.reqLoading || state.reqRowsLoading ? `<div class="card-scan-bar" aria-hidden="true"></div>` : ""}
       ${headHtml}
+      ${modeHintHtml}
       <div class="req-table-scroll" id="req-table-scroll">
         <table class="req-table">
           <thead>
@@ -7558,7 +7884,7 @@
               ${sortHeader("time", dict.reqColTime, false)}
               <th>${escapeHtml(dict.reqColModel)}</th>
               ${sortHeader("output", dict.reqColOutput, true)}
-              ${sortHeader("speed", dict.reqColSpeed, true)}
+              ${sortHeader("speed", speedColLabel, true)}
               ${sortHeader("ttft", dict.reqColTtft, true)}
               ${sortHeader("latency", dict.reqColLatency, true)}
               <th class="num">${escapeHtml(dict.reqColHitRate)}</th>
@@ -7589,7 +7915,7 @@
           state.reqSortBy = col;
           state.reqSortDir = col === "ttft" ? "asc" : "desc";
         }
-        loadRequestRowsOnly();
+        loadRequestRowsOnly({ includeSummary: false });
       });
     });
 
@@ -7625,7 +7951,12 @@
         const next = btn.dataset.reqPreset;
         if (!next || next === state.reqPreset) return;
         state.reqPreset = next;
-        loadRequestRowsOnly();
+        loadRequestRowsOnly({ includeSummary: true });
+      });
+    });
+    card.querySelectorAll("[data-req-switch-e2e]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        setReqSpeedMode("e2e");
       });
     });
     const clearBucketBtn = $("btn-req-clear-bucket");
@@ -7634,7 +7965,7 @@
         state.reqBucketKey = null;
         state.reqBucketLabel = "";
         renderRequestsTrend(state.reqReport, t());
-        loadRequestRowsOnly();
+        loadRequestRowsOnly({ includeSummary: true });
       });
     }
   }
@@ -7686,6 +8017,12 @@
 
     document.querySelectorAll("#req-range-seg .share-seg-btn").forEach((btn) => {
       const active = btn.dataset.reqRange === state.reqRange;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+
+    document.querySelectorAll("#req-mode-seg .share-seg-btn").forEach((btn) => {
+      const active = btn.dataset.reqMode === state.reqSpeedMode;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-checked", String(active));
     });
@@ -7771,7 +8108,7 @@
         !state.reqReport ||
         scopeReset ||
         hiddenKey !== state.reqLoadedHiddenKey ||
-        Date.now() - state.reqLastLiveAt >= 45_000;
+        Date.now() - state.reqLastLiveAt >= 12_000;
       if (needsRefresh) {
         loadRequestMetrics(false);
       }
@@ -8288,6 +8625,14 @@
         state.reqPage = 0;
         renderRequestsView(false);
         loadRequestMetrics(false);
+      });
+    });
+
+    document.querySelectorAll("#req-mode-seg .share-seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextMode = btn.dataset.reqMode;
+        if (!nextMode) return;
+        setReqSpeedMode(nextMode);
       });
     });
 
@@ -8935,6 +9280,12 @@
         if (state.view) renderStatusbar(state.view);
         if (state.activeView === "share") {
           syncShareAnimLoop();
+        } else if (
+          state.activeView === "requests" &&
+          !state.reqLoading &&
+          Date.now() - state.reqLastLiveAt >= 10_000
+        ) {
+          loadRequestMetrics(false, { silent: true });
         }
       }
     });
@@ -9051,6 +9402,20 @@
     setInterval(() => {
       if (!document.hidden && state.view) renderStatusbar(state.view);
     }, 30_000);
+
+    // Keep Requests telemetry live while the user is actively viewing the Requests tab.
+    setInterval(() => {
+      if (
+        !document.hidden &&
+        state.activeView === "requests" &&
+        !state.reqLoading &&
+        !state.reqRowsLoading &&
+        !state.reqLoadingMore &&
+        Date.now() - state.reqLastLiveAt >= 14_000
+      ) {
+        loadRequestMetrics(false, { silent: true });
+      }
+    }, 15_000);
   }
 
   init().catch((err) => {

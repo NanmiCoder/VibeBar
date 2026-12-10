@@ -315,12 +315,16 @@ function installMockTauriInitScript(mockOptions = {}) {
         : "Gemini 4 Neon (High)";
     const isBufferedTool = idx === 1;
     const ttft = isBufferedTool ? null : isSlow ? 4200 : 780;
-    const tps = isBufferedTool ? 167.3 : isSlow ? 22.4 : 118.6;
+    const decodeTps = isBufferedTool ? null : isSlow ? 52.0 : 148.0;
     const out = isBufferedTool ? 2901 : idx % 7 === 0 ? 4800 : 620;
+    const reas = isBufferedTool ? 400 : 120;
+    const gen = out + reas;
+    const decodeMs = decodeTps ? Math.round((gen / decodeTps) * 1000) : null;
+    const latencyMs = isBufferedTool ? 17341 : (ttft || 0) + (decodeMs || 6000);
+    const e2eTps = Math.round(((gen * 1000) / latencyMs) * 10) / 10;
     const input = isSlow ? 850 : 120;
     const cached = isSlow ? 150 : 980;
     const timingPrecision = provider === "antigravity" || isBufferedTool ? "exact" : "estimated";
-    const tpsPrecision = isBufferedTool ? "estimated" : timingPrecision;
     return {
       request_id: `req-${String(1000 - idx).padStart(4, "0")}`,
       provider: isBufferedTool ? "antigravity" : provider,
@@ -330,55 +334,150 @@ function installMockTauriInitScript(mockOptions = {}) {
       input_tokens: input,
       cached_input_tokens: cached,
       output_tokens: out,
-      reasoning_tokens: 40,
-      total_tokens: input + cached + out + 40,
-      latency_ms: isBufferedTool ? 17341 : Math.round(ttft + (out / tps) * 1000),
+      reasoning_tokens: reas,
+      total_tokens: input + cached + gen,
+      latency_ms: latencyMs,
       ttft_ms: ttft,
-      decode_ms: isBufferedTool ? null : Math.round((out / tps) * 1000),
-      tps,
-      tps_precision: tpsPrecision,
+      decode_ms: timingPrecision === "exact" ? decodeMs : null,
+      decode_tps: timingPrecision === "exact" ? decodeTps : null,
+      e2e_tps: e2eTps,
       timing_precision: timingPrecision,
       model_calls: 1,
-      cache_hit_rate: cached / (input + cached),
+      cache_hit_rate: (cached / (input + cached)) * 100,
     };
   });
 
   const buildRequestMetricsReport = (query = {}, cached = false) => {
     const provider = query.provider || "all";
+    const speedMode = query.speed_mode === "decode" ? "decode" : "e2e";
     const hidden = new Set(query.hidden_providers || []);
     const modelFilter = query.model || null;
     const bucketKey = query.bucket_key || null;
     const preset = query.preset || null;
-    const pageSize = query.page_size || 50;
+    const pageSize = query.page_size != null ? query.page_size : 50;
 
-    let filtered = allReqRows.filter((r) => {
-      if (hidden.has(r.provider)) return false;
-      if (provider !== "all" && r.provider !== provider) return false;
-      if (modelFilter && r.model !== modelFilter) return false;
-      return true;
-    });
+    const projectRow = (r) => {
+      const tps = speedMode === "decode" ? r.decode_tps : r.e2e_tps;
+      const tps_precision =
+        speedMode === "decode"
+          ? r.decode_tps != null
+            ? "exact"
+            : "none"
+          : r.e2e_tps != null
+            ? r.timing_precision
+            : "none";
+      return { ...r, tps, tps_precision };
+    };
+
+    const baseFiltered = allReqRows
+      .filter((r) => {
+        if (hidden.has(r.provider)) return false;
+        if (provider !== "all" && r.provider !== provider) return false;
+        if (modelFilter && r.model !== modelFilter) return false;
+        return true;
+      })
+      .map(projectRow);
 
     const curKey = bucketKeyOf(hourNowStart);
     const prevKey = bucketKeyOf(hourNowStart - 3_600_000);
     const curLabel = `${pad(new Date(hourNowStart).getHours())}:00`;
     const prevLabel = `${pad(new Date(hourNowStart - 3_600_000).getHours())}:00`;
 
-    const summarizeBucket = (key, label) => {
-      const items = filtered.filter((r) => bucketKeyOf(r.ts_ms) === key);
-      const tpsAvg = items.length ? items.reduce((a, r) => a + r.tps, 0) / items.length : null;
+    const summarizeItems = (items) => {
+      const decodeItems = items.filter((r) => r.decode_tps != null);
+      const e2eItems = items.filter((r) => r.e2e_tps != null);
+      const decodeTps = decodeItems.length
+        ? decodeItems.reduce((a, r) => a + r.decode_tps, 0) / decodeItems.length
+        : null;
+      const e2eTps = e2eItems.length
+        ? e2eItems.reduce((a, r) => a + r.e2e_tps, 0) / e2eItems.length
+        : null;
+      const activeItems = speedMode === "decode" ? decodeItems : e2eItems;
+      const exactN =
+        speedMode === "decode"
+          ? decodeItems.length
+          : e2eItems.filter((r) => r.timing_precision === "exact").length;
+      const estN =
+        speedMode === "decode"
+          ? 0
+          : e2eItems.filter((r) => r.timing_precision === "estimated").length;
+      const tpsPrecision =
+        exactN > 0 && estN > 0
+          ? "mixed"
+          : exactN > 0
+            ? "exact"
+            : estN > 0
+              ? "estimated"
+              : "none";
       const ttftItems = items.filter((r) => r.ttft_ms != null);
       const ttftAvg = ttftItems.length
         ? Math.round(ttftItems.reduce((a, r) => a + r.ttft_ms, 0) / ttftItems.length)
         : null;
+      const visOut = items.reduce((a, r) => a + r.output_tokens, 0);
+      const reasOut = items.reduce((a, r) => a + r.reasoning_tokens, 0);
+      const recent15 = activeItems.filter((r) => r.ts_ms >= nowMs - 15 * 60 * 1000);
+      let recentTps = null;
+      let recentSamples = 0;
+      let recentWindow = "";
+      if (recent15.length > 0 && recent15.length < activeItems.length) {
+        recentTps = recent15.reduce((a, r) => a + r.tps, 0) / recent15.length;
+        recentSamples = recent15.length;
+        recentWindow = "15m";
+      } else if (recent15.length === 0 && activeItems.length > 20) {
+        const last20 = activeItems.slice(0, 20);
+        recentTps = last20.reduce((a, r) => a + r.tps, 0) / last20.length;
+        recentSamples = 20;
+        recentWindow = "last20";
+      }
+      return {
+        speed_mode: speedMode,
+        total_requests: items.length,
+        timed_requests: items.length,
+        speed_samples: activeItems.length,
+        exact_speed_samples: exactN,
+        estimated_speed_samples: estN,
+        tps: speedMode === "decode" ? decodeTps : e2eTps,
+        tps_precision: tpsPrecision,
+        exact_tps: decodeTps,
+        estimated_tps: e2eTps,
+        decode_tps: decodeTps,
+        decode_speed_samples: decodeItems.length,
+        e2e_tps: e2eTps,
+        e2e_speed_samples: e2eItems.length,
+        recent_tps: recentTps,
+        recent_samples: recentSamples,
+        recent_window: recentWindow,
+        ttft_samples: ttftItems.length,
+        exact_ttft_samples: ttftItems.filter((r) => r.timing_precision === "exact").length,
+        estimated_ttft_samples: ttftItems.filter((r) => r.timing_precision === "estimated").length,
+        ttft_p50_ms: ttftAvg,
+        ttft_p95_ms: ttftAvg ? ttftAvg + 1200 : null,
+        ttft_precision: ttftItems.length ? "mixed" : "none",
+        latency_p50_ms: items.length ? Math.round(items.reduce((a, r) => a + r.latency_ms, 0) / items.length) : null,
+        latency_precision: tpsPrecision,
+        total_output_tokens: visOut + reasOut,
+        visible_output_tokens: visOut,
+        reasoning_tokens: reasOut,
+        cache_hit_rate: 84.0,
+      };
+    };
+
+    const summarizeBucket = (key, label) => {
+      const items = baseFiltered.filter((r) => bucketKeyOf(r.ts_ms) === key);
+      const s = summarizeItems(items);
       return {
         key,
         label,
-        requests: items.length,
-        output_tokens: items.reduce((a, r) => a + r.output_tokens, 0),
-        tps: tpsAvg,
-        tps_precision: items.length ? "mixed" : "none",
-        ttft_p50_ms: ttftAvg,
-        ttft_precision: items.length ? "mixed" : "none",
+        requests: s.total_requests,
+        speed_samples: s.speed_samples,
+        exact_speed_samples: s.exact_speed_samples,
+        estimated_speed_samples: s.estimated_speed_samples,
+        output_tokens: s.total_output_tokens,
+        tps: s.tps,
+        tps_precision: s.tps_precision,
+        ttft_samples: s.ttft_samples,
+        ttft_p50_ms: s.ttft_p50_ms,
+        ttft_precision: s.ttft_precision,
       };
     };
 
@@ -387,17 +486,19 @@ function installMockTauriInitScript(mockOptions = {}) {
       summarizeBucket(curKey, curLabel),
     ];
 
+    let filtered = baseFiltered;
     if (bucketKey) {
       filtered = filtered.filter((r) => bucketKeyOf(r.ts_ms) === bucketKey);
     }
     if (preset === "slow_ttft") {
       filtered = filtered.filter((r) => r.ttft_ms != null && r.ttft_ms >= 3000);
     } else if (preset === "slow_speed") {
-      filtered = filtered.filter((r) => r.tps <= 25);
+      const thr = speedMode === "decode" ? 60 : 35;
+      filtered = filtered.filter((r) => r.tps != null && r.tps < thr);
     } else if (preset === "large_output") {
-      filtered = filtered.filter((r) => r.output_tokens >= 2000);
+      filtered = filtered.filter((r) => r.output_tokens + r.reasoning_tokens >= 4000);
     } else if (preset === "low_cache") {
-      filtered = filtered.filter((r) => r.cache_hit_rate < 0.3);
+      filtered = filtered.filter((r) => r.cache_hit_rate < 50);
     }
 
     const totalRows = filtered.length;
@@ -408,41 +509,57 @@ function installMockTauriInitScript(mockOptions = {}) {
           r.ts_ms < query.cursor_ts_ms ||
           (r.ts_ms === query.cursor_ts_ms && r.request_id < query.cursor_request_id),
       );
+    } else if (query.offset != null) {
+      slice = filtered.slice(query.offset);
     } else if (query.page) {
       slice = filtered.slice(query.page * pageSize);
     }
-    const rows = slice.slice(0, pageSize);
-    const hasMore = slice.length > pageSize;
+    const rows = pageSize === 0 ? [] : slice.slice(0, pageSize);
+    const hasMore = pageSize > 0 && slice.length > pageSize;
     const last = rows[rows.length - 1];
 
     const modelsMap = new Map();
-    for (const r of allReqRows) {
-      if (hidden.has(r.provider)) continue;
-      if (provider !== "all" && r.provider !== provider) continue;
+    for (const raw of allReqRows) {
+      if (hidden.has(raw.provider)) continue;
+      if (provider !== "all" && raw.provider !== provider) continue;
+      const r = projectRow(raw);
       const mk = `${r.source}|${r.model}`;
       if (!modelsMap.has(mk)) {
-        modelsMap.set(mk, {
-          provider: r.provider,
-          source: r.source,
-          model: r.model,
-          requests: 0,
-          output_tokens: 0,
-          speed_samples: 0,
-          tps: r.tps,
-          tps_precision: r.timing_precision,
-          ttft_samples: 0,
-          ttft_p50_ms: r.ttft_ms,
-          ttft_p95_ms: r.ttft_ms + 400,
-          ttft_precision: r.timing_precision,
-          latency_p50_ms: r.latency_ms,
-        });
+        modelsMap.set(mk, []);
       }
-      const entry = modelsMap.get(mk);
-      entry.requests += 1;
-      entry.output_tokens += r.output_tokens;
-      entry.speed_samples += 1;
-      entry.ttft_samples += 1;
+      modelsMap.get(mk).push(r);
     }
+    const models = Array.from(modelsMap.values()).map((items) => {
+      const first = items[0];
+      const s = summarizeItems(items);
+      return {
+        provider: first.provider,
+        source: first.source,
+        model: first.model,
+        requests: s.total_requests,
+        output_tokens: s.total_output_tokens,
+        visible_output_tokens: s.visible_output_tokens,
+        reasoning_tokens: s.reasoning_tokens,
+        speed_samples: s.speed_samples,
+        exact_speed_samples: s.exact_speed_samples,
+        estimated_speed_samples: s.estimated_speed_samples,
+        tps: s.tps,
+        estimated_tps: s.e2e_tps,
+        decode_tps: s.decode_tps,
+        decode_samples: s.decode_speed_samples,
+        e2e_tps: s.e2e_tps,
+        e2e_samples: s.e2e_speed_samples,
+        tps_precision: s.tps_precision,
+        ttft_samples: s.ttft_samples,
+        ttft_p50_ms: s.ttft_p50_ms,
+        ttft_p95_ms: s.ttft_p95_ms,
+        ttft_precision: s.ttft_precision,
+        latency_p50_ms: s.latency_p50_ms,
+        latency_precision: s.latency_precision,
+      };
+    });
+
+    const summary = !query.rows_only || query.include_summary ? summarizeItems(filtered) : {};
 
     return {
       scanned_at: nowIso,
@@ -450,27 +567,13 @@ function installMockTauriInitScript(mockOptions = {}) {
       cached,
       provider,
       range: query.range || "24h",
+      speed_mode: speedMode,
       model_filter: modelFilter,
       bucket_key: bucketKey,
       preset,
-      summary: {
-        total_requests: totalRows,
-        speed_samples: totalRows,
-        ttft_samples: totalRows,
-        weighted_tps: 96.4,
-        tps_p50: 118.6,
-        tps_p95: 132.0,
-        tps_precision: "mixed",
-        ttft_p50_ms: 780,
-        ttft_p95_ms: 4200,
-        ttft_precision: "mixed",
-        latency_p50_ms: 6100,
-        total_output_tokens: filtered.reduce((a, r) => a + r.output_tokens, 0),
-        total_tokens: filtered.reduce((a, r) => a + r.total_tokens, 0),
-        cache_hit_rate: 0.84,
-      },
+      summary,
       buckets: query.rows_only ? [] : buckets,
-      models: query.rows_only ? [] : Array.from(modelsMap.values()),
+      models: query.rows_only ? [] : models,
       page: query.page || 0,
       page_size: pageSize,
       total_rows: totalRows,
@@ -727,36 +830,54 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       assert.ok(badgeCount > 0, "Expected model speed badges in Models view");
       await assertNoHorizontalOverflow(page, "models (light)");
 
-      // 3. Requests view: SWR + KPIs + trend chart + bucket drilldown + presets + keyset load more
+      // 3. Requests view: default E2E mode, live recent speed, strict Decode mode switch, bucket/preset KPI linkage
       await page.click("#nav-requests");
       await page.waitForSelector("#view-requests:not(.hidden)");
       await page.waitForSelector(".req-kpi-card");
       await page.waitForSelector(".req-table tbody tr");
       await assertNoHorizontalOverflow(page, "requests (light)");
 
+      // Default speed mode is E2E; hero card renders live recent speed cleanly without truncation
+      await page.waitForSelector('#req-mode-e2e.active[aria-checked="true"]');
       const initialRowCount = await page.locator(".req-table tbody tr").count();
       assert.equal(initialRowCount, 50, "Expected initial page of 50 request rows");
+      const heroLiveText = await page.locator(".req-kpi-card.kpi-hero .req-kpi-live").textContent();
+      assert.ok(heroLiveText && heroLiveText.includes("/s"), `Expected live recent speed in hero card, got: ${heroLiveText}`);
 
-      // Verify Option A buffered tool-call row (idx=1): ≈ on speed ONLY, no .fast badge, exact duration without ≈, — for TTFT
-      const bufferedCheck = await page.evaluate(() => {
+      // Verify buffered tool-call row (idx=1) in E2E mode: exact native duration without ≈, — for TTFT
+      const bufferedE2eCheck = await page.evaluate(() => {
         const row = document.querySelectorAll(".req-table tbody tr")[1];
         if (!row) return null;
         const cells = row.querySelectorAll("td");
         const speedEl = cells[3]?.querySelector(".req-speed-val");
         return {
           speedText: speedEl?.textContent || "",
-          speedHasFast: !!speedEl?.classList.contains("fast"),
           ttftText: (cells[4]?.textContent || "").trim(),
           latText: (cells[5]?.textContent || "").trim(),
           latHasApprox: !!cells[5]?.querySelector(".req-approx"),
         };
       });
-      assert.ok(bufferedCheck, "Expected buffered tool-call row at index 1");
-      assert.ok(bufferedCheck.speedText.includes("≈"), `Expected ≈ on buffered speed, got ${bufferedCheck.speedText}`);
-      assert.equal(bufferedCheck.speedHasFast, false, "Buffered e2e speed must not use green .fast highlight");
-      assert.equal(bufferedCheck.ttftText, "—", "Pure buffered tool-call row should show — for TTFT");
-      assert.equal(bufferedCheck.latHasApprox, false, "Exact native duration must NOT show ≈");
-      assert.ok(bufferedCheck.latText.includes("17.3s"), `Expected exact duration 17.3s, got ${bufferedCheck.latText}`);
+      assert.ok(bufferedE2eCheck, "Expected buffered tool-call row at index 1");
+      assert.ok(bufferedE2eCheck.speedText.includes("190"), `Expected native E2E speed ~190 tok/s, got ${bufferedE2eCheck.speedText}`);
+      assert.equal(bufferedE2eCheck.speedText.includes("≈"), false, "Native-timed E2E row must not carry ≈");
+      assert.equal(bufferedE2eCheck.ttftText, "—", "Pure buffered tool-call row should show — for TTFT");
+      assert.equal(bufferedE2eCheck.latHasApprox, false, "Exact native duration must NOT show ≈");
+      assert.ok(bufferedE2eCheck.latText.includes("17.3s"), `Expected exact duration 17.3s, got ${bufferedE2eCheck.latText}`);
+
+      // Switch to Stream Decode mode: buffered tool-call row (idx=1) MUST show "—" (zero E2E leakage!)
+      await page.click("#req-mode-decode");
+      await page.waitForSelector('#req-mode-decode.active[aria-checked="true"]');
+      await page.waitForFunction(() => {
+        const row = document.querySelectorAll(".req-table tbody tr")[1];
+        return row && (row.querySelectorAll("td")[3]?.textContent || "").trim() === "—";
+      });
+      // Switch to Claude in Decode mode -> shows 1-click "Switch to End-to-End" hint bar and recovers smoothly
+      await page.click('.share-seg-btn[data-req-scope="claude"]');
+      await page.waitForSelector(".req-mode-hint-bar [data-req-switch-e2e]");
+      await page.click(".req-mode-hint-bar [data-req-switch-e2e]");
+      await page.waitForSelector('#req-mode-e2e.active[aria-checked="true"]');
+      await page.click("#req-scope-all");
+      await page.waitForFunction(() => document.querySelectorAll(".req-table tbody tr").length === 50);
 
       // Load more via keyset cursor
       await page.click(".req-page-btn");
@@ -764,19 +885,27 @@ describe("VibeBar UI Headless Chromium E2E", () => {
         () => document.querySelectorAll(".req-table tbody tr").length === 75,
       );
 
-      // Click a trend chart column to drill down by bucket_key, then clear via bucket chip
+      // Click a trend chart column to drill down by bucket_key -> verifies BOTH rows AND top-left KPI update!
+      const totalReqsBeforeBucket = await page.locator(".req-kpi-card.kpi-wide .req-wide-val").first().textContent();
       await page.locator(".req-chart-hit").first().click();
       await page.waitForSelector(".req-bucket-chip");
+      await page.waitForSelector(".req-kpi-card.kpi-hero .req-kpi-slice-tag");
+      const totalReqsInBucket = await page.locator(".req-kpi-card.kpi-wide .req-wide-val").first().textContent();
+      assert.notEqual(totalReqsInBucket, totalReqsBeforeBucket, "Expected bucket drilldown to update KPI request count");
       const bucketRows = await page.locator(".req-table tbody tr").count();
       assert.ok(bucketRows > 0 && bucketRows < 75, `Expected bucket filter to narrow rows (got ${bucketRows})`);
       await page.click(".req-bucket-chip");
       await page.waitForFunction(() => !document.querySelector(".req-bucket-chip"));
+      await page.waitForFunction(() => !document.querySelector(".req-kpi-card.kpi-hero .req-kpi-slice-tag"));
 
-      // Click anomaly preset (slow_ttft) and verify rows narrow, then reset to all
+      // Click anomaly preset (slow_ttft) and verify BOTH rows AND KPI narrow, then reset to all
       await page.click('.req-chip-btn[data-req-preset="slow_ttft"]');
       await page.waitForFunction(
         () => document.querySelectorAll(".req-table tbody tr").length === 15,
       );
+      await page.waitForSelector(".req-kpi-card.kpi-hero .req-kpi-slice-tag");
+      const slowReqsKpi = await page.locator(".req-kpi-card.kpi-wide .req-wide-val").first().textContent();
+      assert.equal(slowReqsKpi?.trim(), "15", "Expected preset filter to update KPI count to 15");
       await page.click('.req-chip-btn[data-req-preset="all"]');
       await page.waitForFunction(
         () => document.querySelectorAll(".req-table tbody tr").length === 50,
