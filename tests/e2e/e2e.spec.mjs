@@ -178,6 +178,29 @@ function installMockTauriInitScript(mockOptions = {}) {
     }
   }
 
+  const staleOverrides = opts.staleProviders && typeof opts.staleProviders === "object"
+    ? opts.staleProviders
+    : {};
+  for (const [pid, cfg] of Object.entries(staleOverrides)) {
+    if (!providers[pid] || !cfg) continue;
+    if ("detected_path" in cfg) {
+      providers[pid].detected_path = cfg.detected_path;
+    }
+    if ("last_error" in cfg) {
+      providers[pid].last_error = cfg.last_error;
+    }
+    if (providers[pid].snapshot && cfg.fetched_at) {
+      providers[pid].snapshot.fetched_at = cfg.fetched_at;
+      providers[pid].snapshot.cached = true;
+    }
+    if (providers[pid].snapshot && "plan" in cfg) {
+      providers[pid].snapshot.plan = cfg.plan;
+    }
+    if (providers[pid].snapshot && "groups" in cfg) {
+      providers[pid].snapshot.groups = cfg.groups;
+    }
+  }
+
   const settings = {
     language: opts.language || "zh",
     theme: "light",
@@ -623,6 +646,15 @@ function installMockTauriInitScript(mockOptions = {}) {
     );
   };
 
+  window.__VIBEBAR_E2E_EMIT_PROVIDER_PATCH__ = (pid, patch) => {
+    if (providers[pid] && patch && typeof patch === "object") {
+      Object.assign(providers[pid], patch);
+    }
+    const next = getAppState();
+    emit("quota-state-updated", next);
+    return next;
+  };
+
   window.__TAURI__ = {
     core: {
       invoke: async (cmd, args = {}) => {
@@ -687,17 +719,20 @@ function installMockTauriInitScript(mockOptions = {}) {
               five_hour: { remaining_percent: 84, resets_in: "2h 15m" },
               mode_kind: "quota",
               refreshing: false,
-              error_hint: null,
-              fetched_at: nowIso,
+              stale: Boolean(opts.hoverStale || opts.hoverErrorHint),
+              error_hint: opts.hoverErrorHint || null,
+              fetched_at: opts.hoverFetchedAt || nowIso,
               today_tokens: 1_157_000,
               today_tokens_formatted: "1.16M",
               today_turns: 48,
               today_cache_hit_percent: 89.1,
               today_cache_hit_formatted: "89.1%",
-              other_providers: [
-                { provider: "codex", name: "Codex", remaining_percent: 80, status_tag: null },
-                { provider: "claude", name: "Claude Code", remaining_percent: 64, status_tag: null },
-              ],
+              other_providers: Array.isArray(opts.hoverOtherProviders)
+                ? opts.hoverOtherProviders
+                : [
+                    { provider: "codex", name: "Codex", remaining_percent: 80, status_tag: null, stale: false },
+                    { provider: "claude", name: "Claude Code", remaining_percent: 64, status_tag: null, stale: false },
+                  ],
             };
           case "get_pending_alert":
             return {
@@ -1162,6 +1197,249 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       assert.deepEqual(errors, [], `Window controls E2E errors:\n${errors.join("\n")}`);
     } finally {
       await context.close();
+    }
+  });
+
+  it("clearly marks stale cached Codex quota with last successful sync time across dashboard and hover preview", async () => {
+    const twoHoursAgoIso = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    const { context, page, errors } = await openPage(
+      "index.html",
+      { width: 984, height: 584 },
+      {
+        activeProvider: "codex",
+        language: "zh",
+        staleProviders: {
+          codex: {
+            detected_path: null,
+            last_error:
+              "Official `codex` CLI not found. Install Codex CLI or set the binary path in Settings.",
+            fetched_at: twoHoursAgoIso,
+          },
+        },
+      },
+    );
+    try {
+      await page.waitForSelector("#gauge-stale-badge");
+      assert.equal((await page.textContent("#gauge-stale-badge")).trim(), "旧数据");
+
+      // Hero KPI badge shows 旧数据 instead of misleading 充足/OK
+      const heroStaleBadge = await page.textContent("#inline-kpis .kpi-badge.stale");
+      assert.equal(heroStaleBadge.trim(), "旧数据");
+
+      // Gauge footer shows stale marker and last successful sync time
+      const gaugeFootText = (await page.textContent("#gauge-stale-foot")).trim();
+      assert.ok(gaugeFootText.includes("旧数据"), `expected 旧数据 in gauge foot: ${gaugeFootText}`);
+      assert.ok(gaugeFootText.includes("上次成功"), `expected 上次成功 in gauge foot: ${gaugeFootText}`);
+
+      // Sidebar shows warn dot, stale subtitle, and retains old percentage
+      assert.equal(
+        await page.$eval("#prov-dot-codex", (el) => el.classList.contains("warn")),
+        true,
+      );
+      assert.equal((await page.textContent("#prov-sub-codex")).trim(), "旧数据");
+      assert.equal((await page.textContent("#prov-pct-codex")).trim(), "80%");
+
+      // Status bar shows 旧数据, 上次成功, and 同步失败
+      const statusRight = (await page.textContent("#updated-time")).trim();
+      assert.ok(statusRight.includes("旧数据"), `expected 旧数据 in statusbar: ${statusRight}`);
+      assert.ok(statusRight.includes("上次成功"), `expected 上次成功 in statusbar: ${statusRight}`);
+      assert.ok(statusRight.includes("同步失败"), `expected 同步失败 in statusbar: ${statusRight}`);
+      assert.equal(
+        await page.$eval("#updated-time", (el) => el.classList.contains("is-stale")),
+        true,
+      );
+
+      // Error banner is visible with retry button
+      await page.waitForSelector("#error-banner:not(.hidden)");
+      assert.ok((await page.textContent("#error-text")).includes("Official `codex` CLI not found"));
+
+      // Models view also surfaces stale badge and stale notice bar
+      await page.click('.nav-pill[data-view="models"]');
+      await page.waitForSelector("#pools-card .pools-stale-bar");
+      const poolsStaleText = (await page.textContent("#pools-card .pools-stale-bar")).trim();
+      assert.ok(poolsStaleText.includes("旧数据") && poolsStaleText.includes("上次成功"));
+
+      await assertNoHorizontalOverflow(page, "stale-codex (zh)");
+      assert.deepEqual(errors, [], `Stale Codex E2E errors:\n${errors.join("\n")}`);
+    } finally {
+      await context.close();
+    }
+
+    // Restarted state (cached quota on disk, CLI missing, before manual refresh sets last_error)
+    const missingCachedRun = await openPage(
+      "index.html",
+      { width: 984, height: 584 },
+      {
+        activeProvider: "codex",
+        language: "en",
+        staleProviders: {
+          codex: {
+            detected_path: null,
+            last_error: null,
+            fetched_at: twoHoursAgoIso,
+          },
+        },
+      },
+    );
+    try {
+      await missingCachedRun.page.waitForSelector("#gauge-stale-badge");
+      assert.equal(
+        (await missingCachedRun.page.textContent("#gauge-stale-badge")).trim(),
+        "Stale",
+      );
+      const enFoot = (await missingCachedRun.page.textContent("#gauge-stale-foot")).trim();
+      assert.ok(enFoot.includes("Stale") && enFoot.includes("Last synced"), `unexpected EN foot: ${enFoot}`);
+      const enStatus = (await missingCachedRun.page.textContent("#updated-time")).trim();
+      assert.ok(
+        enStatus.includes("Stale") &&
+          enStatus.includes("Last synced") &&
+          enStatus.includes("CLI not found"),
+        `unexpected EN statusbar: ${enStatus}`,
+      );
+      await assertNoHorizontalOverflow(missingCachedRun.page, "stale-codex-missing (en)");
+      assert.deepEqual(
+        missingCachedRun.errors,
+        [],
+        `Stale Codex missing-CLI E2E errors:\n${missingCachedRun.errors.join("\n")}`,
+      );
+    } finally {
+      await missingCachedRun.context.close();
+    }
+
+    // Hover preview card flags stale cached quota both on restarted missing-CLI (`stale: true, error_hint: null`)
+    // AND on stale entries inside `#hp-others` (e.g. Antigravity active while Codex failed).
+    const hoverRun = await openPage(
+      "hover.html",
+      { width: 320, height: 340 },
+      {
+        language: "zh",
+        hoverStale: true,
+        hoverErrorHint: null,
+        hoverFetchedAt: twoHoursAgoIso,
+        hoverOtherProviders: [
+          { provider: "codex", name: "Codex", remaining_percent: 80, status_tag: null, stale: true },
+          { provider: "claude", name: "Claude Code", remaining_percent: 64, status_tag: null, stale: false },
+        ],
+      },
+    );
+    try {
+      await hoverRun.page.waitForFunction(() =>
+        (document.getElementById("hp-updated-text")?.textContent || "").includes("旧数据"),
+      );
+      assert.equal(
+        await hoverRun.page.$eval("#hp-updated", (el) => el.classList.contains("is-error")),
+        true,
+      );
+      const staleOtherCount = await hoverRun.page.$$eval(
+        "#hp-others .hp-other-pill.is-stale .hp-other-stale-tag",
+        (els) => els.map((e) => e.textContent.trim()),
+      );
+      assert.deepEqual(staleOtherCount, ["旧数据"]);
+      assert.deepEqual(hoverRun.errors, [], `Hover stale E2E errors:\n${hoverRun.errors.join("\n")}`);
+    } finally {
+      await hoverRun.context.close();
+    }
+
+    // Bug 1 + Bug 5 regression: stale relative timestamps update live as time advances (not frozen at 刚刚),
+    // and user-dismissed error banners stay hidden across background AutoSweep refreshing transitions.
+    const fiveSecsAgoIso = new Date(Date.now() - 5_000).toISOString();
+    const codexMissingErr =
+      "Official `codex` CLI not found. Install Codex CLI or set the binary path in Settings.";
+    const liveTimeRun = await openPage(
+      "index.html",
+      { width: 984, height: 584 },
+      {
+        activeProvider: "codex",
+        language: "zh",
+        staleProviders: {
+          codex: {
+            detected_path: null,
+            last_error: codexMissingErr,
+            fetched_at: fiveSecsAgoIso,
+          },
+        },
+      },
+    );
+    try {
+      await liveTimeRun.page.waitForSelector("#gauge-stale-foot");
+      assert.ok((await liveTimeRun.page.textContent("#gauge-stale-foot")).includes("刚刚"));
+
+      // Dismiss the error banner, then simulate a background AutoSweep cycle
+      // (`refreshing: true, last_error: null` -> `refreshing: false, last_error: same error`).
+      await liveTimeRun.page.waitForSelector("#error-banner:not(.hidden)");
+      await liveTimeRun.page.click("#btn-error-dismiss");
+      await liveTimeRun.page.waitForSelector("#error-banner.hidden", { state: "hidden" });
+
+      await liveTimeRun.page.evaluate((errMsg) => {
+        // Advance clock by +2h so relative timestamps must transition from 刚刚 -> 2h 前
+        const realNow = Date.now.bind(Date);
+        Date.now = () => realNow() + 2 * 3_600_000;
+        window.__VIBEBAR_E2E_EMIT_PROVIDER_PATCH__("codex", {
+          refreshing: true,
+          last_error: null,
+        });
+        window.__VIBEBAR_E2E_EMIT_PROVIDER_PATCH__("codex", {
+          refreshing: false,
+          last_error: errMsg,
+        });
+      }, codexMissingErr);
+
+      const updatedStatus = (await liveTimeRun.page.textContent("#updated-time")).trim();
+      const updatedGaugeFoot = (await liveTimeRun.page.textContent("#gauge-stale-foot")).trim();
+      assert.ok(updatedStatus.includes("2h 前"), `expected statusbar to update to 2h 前: ${updatedStatus}`);
+      assert.ok(
+        updatedGaugeFoot.includes("2h 前") && !updatedGaugeFoot.includes("刚刚"),
+        `expected gauge stale foot to update live (not frozen at 刚刚): ${updatedGaugeFoot}`,
+      );
+      assert.equal(
+        await liveTimeRun.page.$eval("#error-banner", (el) => el.classList.contains("hidden")),
+        true,
+        "dismissed error banner must stay hidden across background sweep refresh transitions",
+      );
+
+      // Switching to Models view also shows live updated relative time
+      await liveTimeRun.page.click('.nav-pill[data-view="models"]');
+      await liveTimeRun.page.waitForSelector("#pools-card .pools-stale-bar");
+      const updatedPoolsBar = (await liveTimeRun.page.textContent("#pools-card .pools-stale-bar")).trim();
+      assert.ok(updatedPoolsBar.includes("2h 前"), `expected pools stale bar to show 2h 前: ${updatedPoolsBar}`);
+      assert.deepEqual(liveTimeRun.errors, [], `Live stale time & dismiss E2E errors:\n${liveTimeRun.errors.join("\n")}`);
+    } finally {
+      await liveTimeRun.context.close();
+    }
+
+    // Bug 4 regression: non-window cached mode (e.g. MiniMax API Balance) also shows stale markings on Gauge & Models cards.
+    const balanceStaleRun = await openPage(
+      "index.html",
+      { width: 984, height: 584 },
+      {
+        activeProvider: "minimax",
+        language: "zh",
+        staleProviders: {
+          minimax: {
+            detected_path: null,
+            last_error: "Official `mmx` CLI not found.",
+            fetched_at: twoHoursAgoIso,
+            plan: "API Balance · ¥42.80",
+            groups: [],
+          },
+        },
+      },
+    );
+    try {
+      await balanceStaleRun.page.waitForSelector("#gauge-stale-badge");
+      assert.equal(
+        await balanceStaleRun.page.$eval("#gauge-card", (el) => el.classList.contains("is-stale")),
+        true,
+      );
+      assert.equal((await balanceStaleRun.page.textContent("#gauge-stale-badge")).trim(), "旧数据");
+      assert.ok((await balanceStaleRun.page.textContent("#gauge-stale-foot")).includes("上次成功"));
+      await balanceStaleRun.page.click('.nav-pill[data-view="models"]');
+      await balanceStaleRun.page.waitForSelector("#pools-card .pools-stale-bar");
+      assert.ok((await balanceStaleRun.page.textContent("#pools-card .pools-stale-bar")).includes("旧数据"));
+      await assertNoHorizontalOverflow(balanceStaleRun.page, "stale-api-balance (zh)");
+      assert.deepEqual(balanceStaleRun.errors, [], `Stale balance mode E2E errors:\n${balanceStaleRun.errors.join("\n")}`);
+    } finally {
+      await balanceStaleRun.context.close();
     }
   });
 });

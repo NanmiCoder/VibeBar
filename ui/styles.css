@@ -809,6 +809,15 @@ summary:focus-visible {
   color: rgba(255, 255, 255, 0.58);
 }
 
+.prov-sub.is-stale {
+  color: var(--status-stale-ink);
+  font-weight: 600;
+}
+
+.provider-nav-item.active .prov-sub.is-stale {
+  color: #fcd34d;
+}
+
 .prov-dot {
   width: 6.5px;
   height: 6.5px;
@@ -864,6 +873,11 @@ summary:focus-visible {
   color: var(--accent);
 }
 
+.prov-pct.stale {
+  background: var(--stale-bg);
+  color: var(--stale-ink);
+}
+
 .provider-nav-item.active .prov-pct {
   background: rgba(255, 255, 255, 0.16);
   color: #ffffff;
@@ -872,6 +886,11 @@ summary:focus-visible {
 .provider-nav-item.active .prov-pct.low {
   background: var(--accent);
   color: #ffffff;
+}
+
+.provider-nav-item.active .prov-pct.stale {
+  background: rgba(245, 158, 11, 0.28);
+  color: #fde68a;
 }
 
 /* Weekly mini progress bar inside each sidebar provider card */
@@ -899,8 +918,16 @@ summary:focus-visible {
   background: var(--accent);
 }
 
+.prov-mini-fill.stale {
+  background: #f59e0b;
+}
+
 .provider-nav-item.active .prov-mini-fill {
   background: var(--accent);
+}
+
+.provider-nav-item.active .prov-mini-fill.stale {
+  background: #fbbf24;
 }
 
 .prov-mini-track.scanning::after {
@@ -1542,6 +1569,14 @@ summary:focus-visible {
   justify-content: space-between;
 }
 
+.gauge-card.is-stale {
+  border-color: rgba(245, 158, 11, 0.36);
+}
+
+.gauge-stale-chip {
+  flex-shrink: 0;
+}
+
 .gauge-head-right {
   display: flex;
   align-items: center;
@@ -1679,6 +1714,38 @@ summary:focus-visible {
   color: var(--ink);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.gauge-foot-pill.is-stale {
+  background: var(--stale-bg);
+  border-color: rgba(245, 158, 11, 0.34);
+  color: var(--stale-ink);
+  font-weight: 600;
+}
+
+.pools-stale-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 6px 9px;
+  border-radius: var(--radius-md);
+  background: var(--stale-bg);
+  color: var(--stale-ink);
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.pools-stale-bar svg {
+  flex-shrink: 0;
+}
+
+.pools-stale-bar > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Empty / API Key / Not-Installed states inside Gauge card */
@@ -4552,6 +4619,7 @@ html[data-theme="dark"] .prov-vis-chip.active {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   padding: 0 4px;
   font-size: 11px;
   color: var(--ink-3);
@@ -4561,6 +4629,18 @@ html[data-theme="dark"] .prov-vis-chip.active {
 .status-left,
 .status-right {
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-left {
+  min-width: 0;
+}
+
+.status-right {
+  flex-shrink: 0;
+  max-width: 65%;
 }
 
 .status-right.is-stale {

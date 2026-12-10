@@ -69,6 +69,7 @@
       resetsIn: (t) => `Resets in ${t}`,
       syncing: "Syncing…",
       syncFailed: "Sync failed",
+      staleShort: "Stale",
       notChecked: "Not checked",
       justNow: "just now",
       secsAgo: (n) => `${n}s ago`,
@@ -98,6 +99,7 @@
       resetsIn: (t) => `${t} 后重置`,
       syncing: "同步中…",
       syncFailed: "同步失败",
+      staleShort: "旧数据",
       notChecked: "未查询",
       justNow: "刚刚",
       secsAgo: (n) => `${n}s 前`,
@@ -194,6 +196,9 @@
     } else if (payload.mode_kind === "error") {
       updatedWrap.classList.add("is-error");
       updatedText.textContent = dict.syncFailed;
+    } else if ((payload.stale || payload.error_hint) && payload.fetched_at) {
+      updatedWrap.classList.add("is-error");
+      updatedText.textContent = `${dict.staleShort} · ${formatRelative(payload.fetched_at, dict)}`;
     } else if (!payload.fetched_at) {
       updatedWrap.classList.add("is-muted");
       updatedText.textContent = dict.notChecked;
@@ -334,20 +339,29 @@
         .map((item) => {
           const icon = PROVIDER_ICONS[item.provider] || PROVIDER_ICONS.antigravity;
           const shortName = SHORT_NAMES[item.provider] || item.name || item.provider;
+          const isStale = Boolean(item.stale);
           const hasPct = typeof item.remaining_percent === "number";
           const valText = hasPct
             ? formatPct(item.remaining_percent)
             : item.status_tag || "--";
-          const valCls = hasPct
-            ? `hp-other-val ${levelClass(item.remaining_percent)}`
-            : "hp-other-val is-tag";
+          const valCls = isStale
+            ? "hp-other-val is-stale"
+            : hasPct
+              ? `hp-other-val ${levelClass(item.remaining_percent)}`
+              : "hp-other-val is-tag";
+          const staleBadge = isStale
+            ? `<span class="hp-other-stale-tag">${escapeHtml(dict.staleShort)}</span>`
+            : "";
           return `
-            <div class="hp-other-pill">
+            <div class="hp-other-pill${isStale ? " is-stale" : ""}">
               <span class="hp-other-left">
                 <img class="hp-other-icon" src="${icon}" width="13" height="13" alt="" />
                 <span class="hp-other-name">${escapeHtml(shortName)}</span>
               </span>
-              <span class="${valCls}">${escapeHtml(valText)}</span>
+              <span class="hp-other-right">
+                ${staleBadge}
+                <span class="${valCls}">${escapeHtml(valText)}</span>
+              </span>
             </div>
           `;
         })

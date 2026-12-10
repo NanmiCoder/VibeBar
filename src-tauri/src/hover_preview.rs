@@ -255,6 +255,7 @@ pub struct HoverOtherProvider {
     pub name: String,
     pub remaining_percent: Option<f64>,
     pub status_tag: Option<String>,
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -272,6 +273,7 @@ pub struct TrayHoverPreviewPayload {
     pub five_hour: Option<HoverWindowMetric>,
     pub mode_kind: String, // "quota" | "api_key" | "team" | "local_only" | "refreshing" | "error" | "unchecked"
     pub refreshing: bool,
+    pub stale: bool,
     pub error_hint: Option<String>,
     pub fetched_at: Option<String>,
     pub today_tokens: Option<u64>,

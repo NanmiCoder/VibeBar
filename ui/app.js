@@ -258,7 +258,7 @@
       kpiHealthy: "OK",
       kpiLow: "Low",
       kpiCritical: "Critical",
-      kpiStale: "Cached",
+      kpiStale: "Stale",
       kpiOffline: "Offline",
       noLimitVal: "No limit",
       noFiveHourLimit: "No 5h limit",
@@ -269,6 +269,11 @@
       retryBtn: "Retry",
       dismissBtn: "Dismiss",
       staleFailedTag: "Sync failed",
+      staleCliMissingTag: "CLI not found",
+      lastSuccessPrefix: (timeStr) => `Last synced ${timeStr}`,
+      staleGaugeFoot: (timeStr) => `Stale · Last synced ${timeStr}`,
+      staleMissingCliHint: (cli) =>
+        `${cli} CLI not detected — showing cached quota from last successful sync.`,
       gaugeTitle: "Quota Health",
       gauge5h: "5H",
       gaugeWk: "Wk",
@@ -715,7 +720,7 @@
       kpiHealthy: "充足",
       kpiLow: "偏低",
       kpiCritical: "告急",
-      kpiStale: "缓存",
+      kpiStale: "旧数据",
       kpiOffline: "纯离线",
       noLimitVal: "不限",
       noFiveHourLimit: "无 5 小时限制",
@@ -726,6 +731,11 @@
       retryBtn: "重试",
       dismissBtn: "关闭",
       staleFailedTag: "同步失败",
+      staleCliMissingTag: "未检测到 CLI",
+      lastSuccessPrefix: (timeStr) => `上次成功 ${timeStr}`,
+      staleGaugeFoot: (timeStr) => `旧数据 · 上次成功 ${timeStr}`,
+      staleMissingCliHint: (cli) =>
+        `未检测到 ${cli} CLI，当前保留上次成功同步的旧数据。`,
       gaugeTitle: "核心额度",
       gauge5h: "5H",
       gaugeWk: "周",
@@ -1486,6 +1496,32 @@
     return dict.daysAgo(Math.floor(diffHr / 24));
   }
 
+  function formatLastSuccessTimestamp(iso) {
+    if (!iso) return "";
+    const ms = Date.parse(iso);
+    if (Number.isNaN(ms)) return "";
+    const d = new Date(ms);
+    const now = new Date();
+    const pad2 = (n) => String(n).padStart(2, "0");
+    const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    const sameYear = d.getFullYear() === now.getFullYear();
+    const sameDay =
+      sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    if (sameDay) return hm;
+    const md = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    if (sameYear) return `${md} ${hm}`;
+    return `${d.getFullYear()}-${md} ${hm}`;
+  }
+
+  function formatExactLocalTime(iso) {
+    if (!iso) return "";
+    const ms = Date.parse(iso);
+    if (Number.isNaN(ms)) return "";
+    const d = new Date(ms);
+    const pad2 = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  }
+
   function formatWindowResetText(win) {
     const dict = t();
     const resetsIn = String(win?.resets_in || "").trim();
@@ -1874,6 +1910,81 @@
         pState?.last_error &&
         isAuthRequiredError(pState.last_error)
     );
+  }
+
+  function isProviderQuotaStale(pState) {
+    if (!pState || !pState.snapshot || pState.refreshing || isProviderNeedsLogin(pState)) {
+      return false;
+    }
+    return Boolean(pState.last_error || !pState.detected_path);
+  }
+
+  function getProviderStaleReason(pState, meta, dict) {
+    if (pState?.last_error) return String(pState.last_error);
+    return dict.staleMissingCliHint(meta.cliName);
+  }
+
+  function formatStaleGaugeFootText(pState, dict) {
+    const iso = pState?.snapshot?.fetched_at;
+    const lastTime = iso ? formatLastSuccessTimestamp(iso) : "";
+    const lastRel = iso ? formatRelativeTime(iso) : "";
+    return lastTime
+      ? dict.staleGaugeFoot(`${lastTime} (${lastRel})`)
+      : `${dict.kpiStale} · ${pState?.last_error ? dict.staleFailedTag : dict.staleCliMissingTag}`;
+  }
+
+  function formatPoolsStaleBannerText(pState, dict) {
+    const iso = pState?.snapshot?.fetched_at;
+    const lastTime = iso ? formatLastSuccessTimestamp(iso) : "";
+    const lastRel = iso ? formatRelativeTime(iso) : "";
+    const failTag = pState?.last_error ? dict.staleFailedTag : dict.staleCliMissingTag;
+    return lastTime
+      ? `${dict.staleGaugeFoot(`${lastTime} (${lastRel})`)} · ${failTag}`
+      : `${dict.kpiStale} · ${failTag}`;
+  }
+
+  function buildStaleGaugeFootHtml(pState, meta, dict, extraNote = "") {
+    const staleReason = getProviderStaleReason(pState, meta, dict);
+    const exact = pState?.snapshot?.fetched_at
+      ? formatExactLocalTime(pState.snapshot.fetched_at)
+      : "";
+    const title = [exact ? dict.lastSuccessPrefix(exact) : "", extraNote, staleReason]
+      .filter(Boolean)
+      .join(" · ");
+    return `<div class="gauge-foot-pill is-stale" id="gauge-stale-foot" title="${escapeHtml(title)}">
+      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+        <path d="M8 2.4 14 13H2L8 2.4Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+        <path d="M8 6.2v3.1M8 11.1v.3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      </svg>
+      <span>${escapeHtml(formatStaleGaugeFootText(pState, dict))}</span>
+    </div>`;
+  }
+
+  function buildPoolsStaleBannerHtml(pState, meta, dict) {
+    const staleReason = getProviderStaleReason(pState, meta, dict);
+    return `<div class="pools-stale-bar" title="${escapeHtml(staleReason)}">
+      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" aria-hidden="true">
+        <path d="M8 2.4 14 13H2L8 2.4Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+        <path d="M8 6.2v3.1M8 11.1v.3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+      </svg>
+      <span>${escapeHtml(formatPoolsStaleBannerText(pState, dict))}</span>
+    </div>`;
+  }
+
+  function refreshStaleRelativeTimes(view) {
+    if (!view) return;
+    const dict = t();
+    const activePid = getActiveProvider(view);
+    const pState = getProviderState(view, activePid);
+    if (!isProviderQuotaStale(pState)) return;
+    const gaugeFootSpan = document.querySelector("#gauge-stale-foot > span");
+    if (gaugeFootSpan) {
+      gaugeFootSpan.textContent = formatStaleGaugeFootText(pState, dict);
+    }
+    const poolsBannerSpan = document.querySelector("#pools-card .pools-stale-bar > span");
+    if (poolsBannerSpan) {
+      poolsBannerSpan.textContent = formatPoolsStaleBannerText(pState, dict);
+    }
   }
 
   function isApiKeyMode(snap) {
@@ -2511,10 +2622,13 @@
       btn.classList.toggle("is-selected-muted", isSelected && inSettings);
       btn.setAttribute("aria-selected", String(isActiveCard));
 
+      const meta = getProviderMeta(pid);
+      const staleQuota = isProviderQuotaStale(pState);
+
       dot.className = "prov-dot";
       if (refreshing) {
         dot.classList.add("refreshing");
-      } else if (detected && pState?.last_error) {
+      } else if (pState?.last_error || (!detected && pState?.snapshot)) {
         dot.classList.add("warn");
       } else if (detected) {
         dot.classList.add("detected");
@@ -2526,21 +2640,25 @@
       if (summary) {
         pctEl.textContent = summary.text;
         pctEl.classList.remove("hidden", "loading");
-        pctEl.classList.toggle("low", summary.low);
+        pctEl.classList.toggle("low", !staleQuota && summary.low);
+        pctEl.classList.toggle("stale", staleQuota);
       } else if (refreshing) {
         pctEl.textContent = "···";
-        pctEl.classList.remove("hidden", "low");
+        pctEl.classList.remove("hidden", "low", "stale");
         pctEl.classList.add("loading");
       } else {
         pctEl.textContent = "";
         pctEl.classList.add("hidden");
-        pctEl.classList.remove("low", "loading");
+        pctEl.classList.remove("low", "loading", "stale");
       }
 
       if (subEl) {
         const planInfo = formatPlanTier(pState?.snapshot?.plan, pid);
+        subEl.classList.toggle("is-stale", staleQuota);
         if (refreshing && !summary) {
           subEl.textContent = `${dict.checkingShort}…`;
+        } else if (staleQuota) {
+          subEl.textContent = dict.kpiStale;
         } else if (planInfo) {
           subEl.textContent = planInfo.label;
         } else if (!detected) {
@@ -2559,26 +2677,30 @@
         const track = barEl.parentElement;
         if (summary && summary.pct != null) {
           barEl.style.width = `${summary.pct.toFixed(1)}%`;
-          barEl.classList.toggle("low", summary.low);
+          barEl.classList.toggle("low", !staleQuota && summary.low);
+          barEl.classList.toggle("stale", staleQuota);
           if (track) track.classList.remove("scanning");
         } else if (refreshing) {
           barEl.style.width = "0%";
-          barEl.classList.remove("low");
+          barEl.classList.remove("low", "stale");
           if (track) track.classList.add("scanning");
         } else {
           barEl.style.width = "0%";
-          barEl.classList.remove("low");
+          barEl.classList.remove("low", "stale");
           if (track) track.classList.remove("scanning");
         }
       }
 
-      const meta = getProviderMeta(pid);
       const baseTitle = pState.detected_path
         ? `${meta.name} (${pState.detected_path})`
         : `${meta.name} · ${dict.cliNotDetected}`;
+      const staleTimeNote =
+        staleQuota && pState?.snapshot?.fetched_at
+          ? ` · ${dict.lastSuccessPrefix(formatLastSuccessTimestamp(pState.snapshot.fetched_at))}`
+          : "";
       btn.title = pState?.last_error
-        ? `${baseTitle} — ${pState.last_error}`
-        : baseTitle;
+        ? `${baseTitle}${staleTimeNote} — ${pState.last_error}`
+        : `${baseTitle}${staleTimeNote}`;
     });
 
     const refreshAllBtn = $("btn-refresh-all");
@@ -2753,9 +2875,12 @@
     const isLocalOnly = activePid === "codebuddy" || isLocalTokenOnlyMode(effectiveSnap);
     const isMinimaxNo5h =
       activePid === "minimax" && !!primary?.weekly && !primary?.five_hour;
-    const isStaleCached = Boolean(
-      effectiveSnap && pState?.last_error && !pState?.refreshing && !needsLogin
-    );
+    const isStaleCached = Boolean(effectiveSnap && isProviderQuotaStale(pState));
+    const staleReason = isStaleCached ? getProviderStaleReason(pState, meta, dict) : "";
+    const staleTitle =
+      isStaleCached && effectiveSnap?.fetched_at
+        ? `${dict.lastSuccessPrefix(formatExactLocalTime(effectiveSnap.fetched_at))} — ${staleReason}`
+        : staleReason;
     const quotaLoading = !!(pState?.refreshing && !primary && !balInfo && !isLocalOnly);
     const tokenLoading = !!(state.tokenScanning && !totals && state.showTokenLoading);
 
@@ -2802,7 +2927,7 @@
     } else if (balInfo) {
       const balDepleted = isMinimaxBalanceDepleted(balInfo);
       const balBadge = isStaleCached
-        ? `<span class="kpi-badge stale" title="${escapeHtml(pState.last_error)}">${escapeHtml(dict.kpiStale)}</span>`
+        ? `<span class="kpi-badge stale" title="${escapeHtml(staleTitle)}">${escapeHtml(dict.kpiStale)}</span>`
         : balDepleted
           ? `<span class="kpi-badge critical">${escapeHtml(dict.kpiLow)}</span>`
           : `<span class="kpi-badge ok">${escapeHtml(dict.apiBalanceBadge)}</span>`;
@@ -2820,10 +2945,10 @@
 
       const wkBadge =
         wkPct != null
-          ? wkPct <= 5
-            ? `<span class="kpi-badge critical">${escapeHtml(dict.kpiCritical)}</span>`
-            : isStaleCached
-              ? `<span class="kpi-badge stale" title="${escapeHtml(pState.last_error)}">${escapeHtml(dict.kpiStale)}</span>`
+          ? isStaleCached
+            ? `<span class="kpi-badge stale" title="${escapeHtml(staleTitle)}">${escapeHtml(dict.kpiStale)}</span>`
+            : wkPct <= 5
+              ? `<span class="kpi-badge critical">${escapeHtml(dict.kpiCritical)}</span>`
               : `<span class="kpi-badge ${wkPct > Math.max(35, maxAlertThreshold) ? "ok" : ""}">${
                   escapeHtml(wkPct > Math.max(35, maxAlertThreshold) ? dict.kpiHealthy : dict.kpiLow)
                 }</span>`
@@ -2833,14 +2958,14 @@
         fivePct == null
           ? ""
           : wkPct == null
-            ? fivePct <= 5
-              ? `<span class="kpi-badge critical">${escapeHtml(dict.kpiCritical)}</span>`
-              : isStaleCached
-                ? `<span class="kpi-badge stale" title="${escapeHtml(pState.last_error)}">${escapeHtml(dict.kpiStale)}</span>`
+            ? isStaleCached
+              ? `<span class="kpi-badge stale" title="${escapeHtml(staleTitle)}">${escapeHtml(dict.kpiStale)}</span>`
+              : fivePct <= 5
+                ? `<span class="kpi-badge critical">${escapeHtml(dict.kpiCritical)}</span>`
                 : `<span class="kpi-badge ${fivePct > Math.max(35, maxAlertThreshold) ? "ok" : ""}">${
                     escapeHtml(fivePct > Math.max(35, maxAlertThreshold) ? dict.kpiHealthy : dict.kpiLow)
                   }</span>`
-            : fivePct <= maxAlertThreshold
+            : !isStaleCached && fivePct <= maxAlertThreshold
               ? `<span class="kpi-badge ${fivePct <= 5 ? "critical" : ""}">${escapeHtml(
                   fivePct <= 5 ? dict.kpiCritical : dict.kpiLow
                 )}</span>`
@@ -2962,6 +3087,7 @@
     const snap = pState?.snapshot;
     const primary = getPrimaryGroup(snap, activePid);
     const card = $("gauge-card");
+    card.classList.remove("is-stale");
 
     // Case 0: CLI detected and latest query clearly reported signed-out / unauthenticated
     // (shown even if an old cached snapshot exists so logged-out users aren't trapped on stale gauges)
@@ -3056,10 +3182,20 @@
         isBalance && balInfo.amount
           ? `<span class="gauge-balance-amount">${escapeHtml(balInfo.amount)}</span>`
           : "";
+      const isStaleCached = isProviderQuotaStale(pState);
+      const staleReason = isStaleCached ? getProviderStaleReason(pState, meta, dict) : "";
+      card.classList.toggle("is-stale", isStaleCached);
+      const staleChipHtml = isStaleCached
+        ? `<span class="kpi-badge stale gauge-stale-chip" id="gauge-stale-badge" title="${escapeHtml(staleReason)}">${escapeHtml(dict.kpiStale)}</span>`
+        : "";
+      const staleFootHtml = isStaleCached ? buildStaleGaugeFootHtml(pState, meta, dict) : "";
       card.innerHTML = `
         <div class="card-head">
           <h2 class="card-title">${escapeHtml(dict.gaugeTitle)}</h2>
-          <span class="chip-muted">${escapeHtml(planLabel)}</span>
+          <div class="gauge-head-right">
+            ${staleChipHtml}
+            <span class="chip-muted">${escapeHtml(planLabel)}</span>
+          </div>
         </div>
         <div class="gauge-empty">
           <span class="gauge-state-icon" aria-hidden="true">
@@ -3074,6 +3210,7 @@
             </button>
           </div>
         </div>
+        ${staleFootHtml}
       `;
       const btn = $("btn-inline-check");
       if (btn) btn.addEventListener("click", () => handleManualRefresh());
@@ -3222,15 +3359,34 @@
       windowControlHtml = `<span class="chip-muted">${escapeHtml(dict.gauge5h)}</span>`;
     }
 
+    const isStaleCached = isProviderQuotaStale(pState);
+    const staleReason = isStaleCached ? getProviderStaleReason(pState, meta, dict) : "";
+    card.classList.toggle("is-stale", isStaleCached);
+
+    const staleChipHtml = isStaleCached
+      ? `<span class="kpi-badge stale gauge-stale-chip" id="gauge-stale-badge" title="${escapeHtml(staleReason)}">${escapeHtml(dict.kpiStale)}</span>`
+      : "";
+
     const scanBarHtml = pState?.refreshing
       ? `<div class="card-scan-bar" aria-hidden="true"></div>`
       : "";
+
+    const footPillHtml = isStaleCached
+      ? buildStaleGaugeFootHtml(pState, meta, dict, resetText)
+      : `<div class="gauge-foot-pill">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none">
+            <circle cx="8" cy="8" r="5.7" stroke="#FF4522" stroke-width="1.5"/>
+            <path d="M8 5v3.2l2 1.2" stroke="#FF4522" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+          <span>${escapeHtml(resetText)}</span>
+        </div>`;
 
     card.innerHTML = `
       ${scanBarHtml}
       <div class="card-head">
         <h2 class="card-title">${escapeHtml(dict.gaugeTitle)}</h2>
         <div class="gauge-head-right">
+          ${staleChipHtml}
           ${windowControlHtml}
         </div>
       </div>
@@ -3242,13 +3398,7 @@
         </div>
       </div>
 
-      <div class="gauge-foot-pill">
-        <svg viewBox="0 0 16 16" width="12" height="12" fill="none">
-          <circle cx="8" cy="8" r="5.7" stroke="#FF4522" stroke-width="1.5"/>
-          <path d="M8 5v3.2l2 1.2" stroke="#FF4522" stroke-width="1.5" stroke-linecap="round"/>
-        </svg>
-        <span>${escapeHtml(resetText)}</span>
-      </div>
+      ${footPillHtml}
     `;
 
     // Sync spring sliding thumb on [Weekly | 5H] toggle
@@ -4907,11 +5057,23 @@
           isBalance && balInfo.amount
             ? `<span class="gauge-balance-amount">${escapeHtml(balInfo.amount)}</span>`
             : "";
+        const isPoolsStale = isProviderQuotaStale(pState);
+        const poolsStaleReason = isPoolsStale ? getProviderStaleReason(pState, meta, dict) : "";
+        const poolsStaleChip = isPoolsStale
+          ? `<span class="kpi-badge stale" title="${escapeHtml(poolsStaleReason)}">${escapeHtml(dict.kpiStale)}</span>`
+          : "";
+        const poolsStaleBanner = isPoolsStale
+          ? buildPoolsStaleBannerHtml(pState, meta, dict)
+          : "";
         poolsCard.innerHTML = `
           <div class="card-head">
             <h2 class="card-title">${escapeHtml(dict.poolsCardTitle)}</h2>
-            <span class="chip-muted">${escapeHtml(planLabel)}</span>
+            <div class="card-head-chips">
+              ${poolsStaleChip}
+              <span class="chip-muted">${escapeHtml(planLabel)}</span>
+            </div>
           </div>
+          ${poolsStaleBanner}
           <div class="inline-state-box">
             ${balanceAmountHtml}
             <span class="gauge-state-title">${escapeHtml(stateTitle)}</span>
@@ -5022,6 +5184,14 @@
               dict.planTooltip(meta.engineBadge, planInfo.raw)
             )}">${planInfo.icon}<span class="tag-text">${escapeHtml(planInfo.label)}</span></span>`
           : "";
+        const isPoolsStale = isProviderQuotaStale(pState);
+        const poolsStaleReason = isPoolsStale ? getProviderStaleReason(pState, meta, dict) : "";
+        const poolsStaleChip = isPoolsStale
+          ? `<span class="kpi-badge stale" title="${escapeHtml(poolsStaleReason)}">${escapeHtml(dict.kpiStale)}</span>`
+          : "";
+        const poolsStaleBanner = isPoolsStale
+          ? buildPoolsStaleBannerHtml(pState, meta, dict)
+          : "";
         const poolsScanBar = pState?.refreshing
           ? `<div class="card-scan-bar" aria-hidden="true"></div>`
           : "";
@@ -5031,10 +5201,12 @@
           <div class="card-head">
             <h2 class="card-title">${escapeHtml(dict.poolsCardTitle)}</h2>
             <div class="card-head-chips">
+              ${poolsStaleChip}
               ${planChipHtml}
               <span class="chip-muted">${escapeHtml(meta.poolsBadge)}</span>
             </div>
           </div>
+          ${poolsStaleBanner}
           <div class="scroll-stack">${boxes}</div>
         `;
         const stack = poolsCard.querySelector(".scroll-stack");
@@ -5847,25 +6019,31 @@
       }
     }
 
-    const updatedIso = pState?.snapshot?.fetched_at || state.tokenReport?.scanned_at;
-    const isStaleCached = Boolean(
-      pState?.snapshot &&
-        pState?.last_error &&
-        !pState?.refreshing &&
-        !isProviderNeedsLogin(pState)
-    );
+    const isStaleCached = isProviderQuotaStale(pState);
+    const updatedIso = isStaleCached
+      ? pState?.snapshot?.fetched_at || null
+      : pState?.snapshot?.fetched_at || state.tokenReport?.scanned_at;
     const updatedEl = $("updated-time");
-    const baseUpdated = updatedIso
-      ? dict.updatedPrefix(formatRelativeTime(updatedIso))
-      : dict.notChecked;
     if (isStaleCached) {
-      updatedEl.textContent = `${baseUpdated} · ${dict.staleFailedTag}`;
+      const failTag = pState?.last_error ? dict.staleFailedTag : dict.staleCliMissingTag;
+      const staleReason = getProviderStaleReason(pState, meta, dict);
+      const lastTs = updatedIso ? formatLastSuccessTimestamp(updatedIso) : "";
+      const lastRel = updatedIso ? formatRelativeTime(updatedIso) : "";
+      const lastExact = updatedIso ? formatExactLocalTime(updatedIso) : "";
+      updatedEl.textContent = lastTs
+        ? `${dict.kpiStale} · ${dict.lastSuccessPrefix(`${lastTs} (${lastRel})`)} · ${failTag}`
+        : `${dict.kpiStale} · ${failTag}`;
       updatedEl.classList.add("is-stale");
-      updatedEl.title = String(pState.last_error || "");
+      updatedEl.title = lastExact
+        ? `${dict.lastSuccessPrefix(lastExact)} — ${staleReason}`
+        : staleReason;
     } else {
+      const baseUpdated = updatedIso
+        ? dict.updatedPrefix(formatRelativeTime(updatedIso))
+        : dict.notChecked;
       updatedEl.textContent = baseUpdated;
       updatedEl.classList.remove("is-stale");
-      updatedEl.title = "";
+      updatedEl.title = updatedIso ? formatExactLocalTime(updatedIso) : "";
     }
   }
 
@@ -5885,7 +6063,11 @@
     }
     for (const pid of PROVIDERS) {
       const key = `provider:${pid}`;
-      const pErr = view ? getProviderState(view, pid)?.last_error || null : null;
+      const pState = view ? getProviderState(view, pid) : null;
+      // Preserve user-dismissed error across transient `refreshing=true, last_error=null`
+      // transitions during background sweeps so identical errors don't re-pop the banner.
+      if (pState?.refreshing) continue;
+      const pErr = pState?.last_error || null;
       if (!pErr || state.dismissedErrors.get(key) !== pErr) {
         state.dismissedErrors.delete(key);
       }
@@ -6173,6 +6355,7 @@
       requestAnimationFrame(() => syncSettingsTabsThumb(true));
     }
     renderStatusbar(view);
+    refreshStaleRelativeTimes(view);
 
     if (shouldRescanTokens) {
       scanLocalTokens(activePid, {
@@ -8107,6 +8290,7 @@
       renderProviderRibbon(state.view);
       syncChromeStatus(state.view);
       renderStatusbar(state.view);
+      refreshStaleRelativeTimes(state.view);
     }
     if (nextView !== "share") {
       stopShareAnimLoop();
@@ -9458,7 +9642,10 @@
       .catch(() => {});
 
     setInterval(() => {
-      if (!document.hidden && state.view) renderStatusbar(state.view);
+      if (!document.hidden && state.view) {
+        renderStatusbar(state.view);
+        refreshStaleRelativeTimes(state.view);
+      }
     }, 30_000);
 
     // Keep Requests telemetry live while the user is actively viewing the Requests tab.
