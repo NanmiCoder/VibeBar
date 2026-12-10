@@ -8,6 +8,8 @@ use auto_launch::WindowsEnableMode;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+pub const AUTOSTART_ARG: &str = "--autostart";
+
 #[cfg(target_os = "macos")]
 const AUTOSTART_APP_NAME: &str = "io.github.vibebar.desktop";
 #[cfg(not(target_os = "macos"))]
@@ -57,6 +59,14 @@ fn resolve_launch_executable_path() -> Result<PathBuf, String> {
     }
 }
 
+pub fn has_autostart_arg<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().any(|arg| arg.as_ref() == AUTOSTART_ARG)
+}
+
 fn build_auto_launch() -> Result<AutoLaunch, String> {
     let exe_path = resolve_launch_executable_path()?;
     let exe_str = exe_path.to_str().ok_or_else(|| {
@@ -69,6 +79,7 @@ fn build_auto_launch() -> Result<AutoLaunch, String> {
     let mut builder = AutoLaunchBuilder::new();
     builder.set_app_name(AUTOSTART_APP_NAME);
     builder.set_app_path(exe_str);
+    builder.set_args(&[AUTOSTART_ARG]);
 
     #[cfg(target_os = "macos")]
     {
@@ -348,6 +359,7 @@ mod tests {
         let auto = AutoLaunchBuilder::new()
             .set_app_name(&test_label)
             .set_app_path(exe_str)
+            .set_args(&[AUTOSTART_ARG])
             .set_macos_launch_mode(MacOSLaunchMode::LaunchAgent)
             .set_bundle_identifiers(&[MACOS_BUNDLE_ID])
             .set_agent_extra_config(MACOS_LAUNCH_AGENT_EXTRA)
@@ -364,6 +376,7 @@ mod tests {
             extract_macos_plist_program_path(&xml).as_deref(),
             Some(exe_str)
         );
+        assert!(xml.contains(AUTOSTART_ARG));
         assert!(xml.contains(MACOS_BUNDLE_ID));
         assert!(xml.contains("<key>ProcessType</key>"));
         assert!(xml.contains("<string>Interactive</string>"));
@@ -378,5 +391,12 @@ mod tests {
         auto.disable().expect("disable test launch agent");
         assert!(!auto.is_enabled().expect("disabled is_enabled"));
         assert!(!plist_path.exists(), "plist should be removed on disable");
+    }
+
+    #[test]
+    fn detects_autostart_cli_flag() {
+        assert!(!has_autostart_arg(["vibebar"]));
+        assert!(has_autostart_arg(["vibebar", AUTOSTART_ARG]));
+        assert!(!has_autostart_arg(["vibebar", "--autostart=false"]));
     }
 }

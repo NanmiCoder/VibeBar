@@ -1186,6 +1186,7 @@ impl UpdateManager {
                 }
                 let _ = self.emit_snapshot(app, skipped_version);
                 tokio::time::sleep(Duration::from_millis(180)).await;
+                tauri_plugin_single_instance::destroy(app);
                 app.restart();
             }
             Err(e) => {

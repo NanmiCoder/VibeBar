@@ -198,6 +198,7 @@ function installMockTauriInitScript(mockOptions = {}) {
     tray_quota_providers: [],
     tray_quota_metric: "weekly",
     pinned: false,
+    hide_dock_icon: false,
     mask_account: false,
     low_quota_alert_enabled: true,
     alert_thresholds: [10, 5],
@@ -617,6 +618,7 @@ function installMockTauriInitScript(mockOptions = {}) {
               ],
             };
           case "show_main_window":
+          case "minimize_window":
           case "hide_window":
           case "quit_app":
           case "open_github_repo":
@@ -981,6 +983,54 @@ describe("VibeBar UI Headless Chromium E2E", () => {
         () => (document.getElementById("dt-pct")?.textContent || "").includes("8.0%"),
       );
       assert.deepEqual(errors, [], `Alert toast errors:\n${errors.join("\n")}`);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("supports custom topbar minimize/hide controls and Hide Dock/Taskbar toggle", async () => {
+    const { context, page, errors } = await openPage("index.html");
+    try {
+      await page.waitForSelector("#btn-minimize:not(.hidden)");
+      await page.waitForSelector("#btn-hide:not(.hidden)");
+
+      // Startup reveal passes initial: true so autostart can stay quiet in tray
+      const initialReveal = await page.evaluate(() =>
+        window.__VIBEBAR_E2E_LOG__.find((e) => e.cmd === "show_main_window"),
+      );
+      assert.equal(initialReveal?.args?.initial, true);
+
+      // Clicking custom topbar Minimize and Close-to-tray invokes their IPC commands
+      await page.click("#btn-minimize");
+      await page.click("#btn-hide");
+      const winCalls = await page.evaluate(() =>
+        window.__VIBEBAR_E2E_LOG__
+          .filter((e) => e.cmd === "minimize_window" || e.cmd === "hide_window")
+          .map((e) => e.cmd),
+      );
+      assert.deepEqual(winCalls, ["minimize_window", "hide_window"]);
+
+      // Opening General Settings exposes the optional Hide Dock/Taskbar switch (default off)
+      await page.click("#nav-settings");
+      await page.waitForSelector("#opt-hide-dock-icon");
+      assert.equal(await page.isChecked("#opt-hide-dock-icon"), false);
+
+      // Enabling Hide Dock/Taskbar persists hide_dock_icon=true and hides #btn-minimize
+      await page.click('label[for="opt-hide-dock-icon"]');
+      await page.waitForFunction(() => document.getElementById("opt-hide-dock-icon")?.checked === true);
+      await page.waitForSelector("#btn-minimize.hidden", { state: "hidden" });
+      const lastUpdate = await page.evaluate(() => {
+        const updates = window.__VIBEBAR_E2E_LOG__.filter((e) => e.cmd === "update_settings");
+        return updates[updates.length - 1]?.args?.settings?.hide_dock_icon;
+      });
+      assert.equal(lastUpdate, true);
+
+      // Disabling it restores #btn-minimize
+      await page.click('label[for="opt-hide-dock-icon"]');
+      await page.waitForFunction(() => document.getElementById("opt-hide-dock-icon")?.checked === false);
+      await page.waitForSelector("#btn-minimize:not(.hidden)");
+
+      assert.deepEqual(errors, [], `Window controls E2E errors:\n${errors.join("\n")}`);
     } finally {
       await context.close();
     }

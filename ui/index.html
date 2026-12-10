@@ -254,6 +254,12 @@
                 <path d="M13.2 8A5.2 5.2 0 1 1 11.7 4.3M13.2 2.5v2.4h-2.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
             </button>
+            <span class="top-actions-sep" aria-hidden="true"></span>
+            <button class="circle-btn" id="btn-minimize" type="button" aria-label="Minimize window">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                <path d="M4.2 8.2h7.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+            </button>
             <button class="circle-btn" id="btn-hide" type="button" aria-label="Hide window">
               <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
                 <path d="M4.3 4.3l7.4 7.4M11.7 4.3l-7.4 7.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -591,6 +597,16 @@
                     </span>
                     <span class="mini-switch">
                       <input type="checkbox" id="opt-launch-at-login" />
+                    </span>
+                  </label>
+
+                  <label class="settings-row settings-row-clickable" for="opt-hide-dock-icon">
+                    <span class="settings-row-copy">
+                      <span class="settings-row-title" id="lbl-hide-dock-icon"></span>
+                      <span class="settings-row-sub" id="sub-hide-dock-icon"></span>
+                    </span>
+                    <span class="mini-switch">
+                      <input type="checkbox" id="opt-hide-dock-icon" />
                     </span>
                   </label>
 

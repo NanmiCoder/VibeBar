@@ -202,8 +202,11 @@ pub struct AppSettings {
     pub tray_quota_providers: Vec<String>,
     /// Quota tier preference for menu bar items: "weekly" (default), "session" (5h), or "lowest".
     pub tray_quota_metric: String,
-    /// Keep popover window pinned above other windows.
+    /// Keep main window pinned above other windows.
     pub pinned: bool,
+    /// Hide Dock icon on macOS (menu bar only) or taskbar entry on Windows/Linux (tray only).
+    /// Defaults to `false` so VibeBar behaves as a standalone desktop app with background tray.
+    pub hide_dock_icon: bool,
     /// Hide account email in the UI (privacy mode for screenshots/streaming).
     pub mask_account: bool,
     /// Enable toast alerts when remaining quota drops to or below configured thresholds.
@@ -244,6 +247,7 @@ impl Default for AppSettings {
             tray_quota_providers: Vec::new(),
             tray_quota_metric: TRAY_METRIC_WEEKLY.to_string(),
             pinned: false,
+            hide_dock_icon: false,
             mask_account: false,
             low_quota_alert_enabled: true,
             alert_thresholds: DEFAULT_ALERT_THRESHOLDS.to_vec(),
@@ -677,6 +681,7 @@ mod tests {
             show_tray_title: true,
             tray_provider: "invalid".to_string(),
             pinned: false,
+            hide_dock_icon: false,
             mask_account: false,
             ..AppSettings::default()
         };
@@ -1055,5 +1060,20 @@ mod tests {
         );
         assert_eq!(multi.tray_quota_metric, TRAY_METRIC_LOWEST);
         assert!(multi.show_tray_tokens);
+    }
+
+    #[test]
+    fn hide_dock_icon_defaults_to_false_and_roundtrips() {
+        assert!(!AppSettings::default().hide_dock_icon);
+
+        let missing = parse_settings_json(r#"{"language":"en"}"#).unwrap();
+        assert!(!missing.hide_dock_icon);
+
+        let null_val = parse_settings_json(r#"{"hide_dock_icon":null,"pinned":true}"#).unwrap();
+        assert!(!null_val.hide_dock_icon);
+        assert!(null_val.pinned);
+
+        let enabled = parse_settings_json(r#"{"hide_dock_icon":true}"#).unwrap();
+        assert!(enabled.hide_dock_icon);
     }
 }

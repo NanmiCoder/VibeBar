@@ -35,6 +35,9 @@
   const IS_WINDOWS =
     typeof navigator !== "undefined" &&
     /Win/i.test(navigator.platform || navigator.userAgent || "");
+  const IS_MAC =
+    typeof navigator !== "undefined" &&
+    /Mac/i.test(navigator.platform || navigator.userAgent || "");
 
   const PROVIDER_META = {
     antigravity: {
@@ -235,6 +238,7 @@
       refreshTitle: (cli) => `Refresh ${cli} quota & rescan local logs`,
       refreshAllLabel: "Refresh All",
       refreshAllTitle: "Refresh all detected CLIs in parallel & rescan local logs",
+      minimizeTitle: "Minimize window",
       hideTitle: "Hide to tray",
       accountUnchecked: "Not checked",
       planTooltip: (cli, raw) => `Subscription tier (${cli}): ${raw}`,
@@ -463,6 +467,12 @@
       launchAtLoginLabel: "Launch at Login",
       launchAtLoginSub: "Start VibeBar quietly in the menu bar when you sign in",
       launchAtLoginFailed: (e) => `Failed to update launch at login: ${e}`,
+      hideDockIconLabel: "Hide Dock Icon (Menu Bar Only)",
+      hideDockIconSub:
+        "Hide from Dock and ⌘Tab; still opens anytime via menu bar or Spotlight",
+      hideTaskbarIconLabel: "Hide Taskbar Icon (Tray Only)",
+      hideTaskbarIconSub:
+        "Keep out of the taskbar even while open; still opens via system tray or launcher",
       maskAccountLabel: "Privacy Mode",
       maskAccountSub: "Mask account email or key for screenshots & demos",
       cliPathsTitle: "Custom CLI Paths",
@@ -651,6 +661,7 @@
       refreshTitle: (cli) => `刷新 ${cli} 官方额度并重新扫描本地日志`,
       refreshAllLabel: "全部刷新",
       refreshAllTitle: "并行刷新所有已安装的官方 CLI 并重扫本地日志",
+      minimizeTitle: "最小化窗口",
       hideTitle: "收起到托盘",
       accountUnchecked: "未查询账号",
       planTooltip: (cli, raw) => `当前订阅套餐（${cli}）：${raw}`,
@@ -875,6 +886,10 @@
       launchAtLoginLabel: "开机自启动",
       launchAtLoginSub: "登录系统后自动静默常驻顶部状态栏 / 系统托盘",
       launchAtLoginFailed: (e) => `设置开机自启动失败: ${e}`,
+      hideDockIconLabel: "隐藏程序坞图标（仅菜单栏模式）",
+      hideDockIconSub: "关闭后默认以独立应用显示在程序坞和 ⌘Tab；开启后仍可通过聚焦搜索打开",
+      hideTaskbarIconLabel: "隐藏任务栏图标（仅托盘模式）",
+      hideTaskbarIconSub: "关闭后主窗口会显示在任务栏和 Alt+Tab；开启后仅保留系统托盘入口",
       maskAccountLabel: "隐私模式",
       maskAccountSub: "截图或录屏时自动遮罩真实账号或密钥标识",
       cliPathsTitle: "自定义 CLI 路径",
@@ -2043,6 +2058,9 @@
     const refreshBtn = $("btn-refresh");
     refreshBtn.title = dict.refreshTitle(activeMeta.cliName);
     refreshBtn.setAttribute("aria-label", dict.refreshTitle(activeMeta.cliName));
+    const minimizeBtn = $("btn-minimize");
+    minimizeBtn.title = dict.minimizeTitle;
+    minimizeBtn.setAttribute("aria-label", dict.minimizeTitle);
     const hideBtn = $("btn-hide");
     hideBtn.title = dict.hideTitle;
     hideBtn.setAttribute("aria-label", dict.hideTitle);
@@ -2099,6 +2117,14 @@
     setText("help-alert", dict.helpAlert);
     setText("lbl-launch-at-login", dict.launchAtLoginLabel);
     setText("sub-launch-at-login", dict.launchAtLoginSub);
+    setText(
+      "lbl-hide-dock-icon",
+      IS_MAC ? dict.hideDockIconLabel : dict.hideTaskbarIconLabel
+    );
+    setText(
+      "sub-hide-dock-icon",
+      IS_MAC ? dict.hideDockIconSub : dict.hideTaskbarIconSub
+    );
     setText("lbl-mask-account", dict.maskAccountLabel);
     setText("sub-mask-account", dict.maskAccountSub);
 
@@ -5306,6 +5332,11 @@
       launchSwitch.checked = !!view.launch_at_login;
     }
 
+    const hideDockSwitch = $("opt-hide-dock-icon");
+    if (hideDockSwitch) hideDockSwitch.checked = !!s.hide_dock_icon;
+    const minBtnSettings = $("btn-minimize");
+    if (minBtnSettings) minBtnSettings.classList.toggle("hidden", !!s.hide_dock_icon);
+
     const maskSwitch = $("opt-mask-account");
     if (maskSwitch) maskSwitch.checked = !!s.mask_account;
 
@@ -5977,6 +6008,10 @@
     syncChromeStatus(view);
     $("btn-pin").classList.toggle("active", state.pinned);
     $("btn-pin").setAttribute("aria-pressed", String(state.pinned));
+    const minBtn = $("btn-minimize");
+    if (minBtn) {
+      minBtn.classList.toggle("hidden", !!view?.settings?.hide_dock_icon);
+    }
     const accountBtn = $("tag-account");
     if (accountBtn) {
       accountBtn.classList.toggle("masked", !!view?.settings?.mask_account);
@@ -8359,6 +8394,10 @@
 
     $("btn-refresh").addEventListener("click", () => handleManualRefresh());
 
+    $("btn-minimize").addEventListener("click", async () => {
+      await invoke("minimize_window");
+    });
+
     $("btn-hide").addEventListener("click", async () => {
       await invoke("hide_window");
     });
@@ -8733,6 +8772,13 @@
       });
     }
 
+    const hideDockEl = $("opt-hide-dock-icon");
+    if (hideDockEl) {
+      hideDockEl.addEventListener("change", async (e) => {
+        await saveSettingsPatch({ hide_dock_icon: e.target.checked });
+      });
+    }
+
     $("opt-mask-account").addEventListener("change", async (e) => {
       await saveSettingsPatch({ mask_account: e.target.checked });
     });
@@ -8818,6 +8864,18 @@
         }
         return;
       }
+      if (
+        !IS_MAC &&
+        e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        String(e.key || "").toLowerCase() === "w"
+      ) {
+        e.preventDefault();
+        invoke("hide_window");
+        return;
+      }
       if (e.key === "Escape") {
         if (document.activeElement?.tagName === "SELECT") {
           return;
@@ -8826,7 +8884,7 @@
           switchView(state.lastContentView || "overview");
         } else if (state.activeView !== "overview") {
           switchView("overview");
-        } else {
+        } else if (state.view?.settings?.hide_dock_icon) {
           invoke("hide_window");
         }
       }
@@ -9008,7 +9066,7 @@
       }
     }
 
-    await invoke("show_main_window");
+    await invoke("show_main_window", { initial: true });
 
     // Pre-warm other providers' cached token JSON from disk in the background so tab switches are instant
     for (const pid of [...PROVIDERS, "all"]) {
