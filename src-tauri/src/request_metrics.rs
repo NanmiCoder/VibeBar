@@ -798,35 +798,22 @@ fn stat_file(path: &Path) -> Option<(i64, i64, i64)> {
     Some((dur.as_secs() as i64, dur.subsec_nanos() as i64, meta.len() as i64))
 }
 
-fn aggregate_aux_paths_stamp(paths: &[PathBuf]) -> (i64, i64) {
-    // Combine all existing auxiliary files (e.g. Global + CN `sessionMigration.sqlite` and `-wal`)
-    // into `(max_mtime_secs, fnv1a_fingerprint)` so adding/modifying any DB or WAL invalidates cache.
-    let mut max_mtime_secs: i64 = 0;
+fn qoder_migration_entry_fingerprint_i64(fp: Option<(i64, u64, u64)>) -> i64 {
+    let Some((imported_at_ms, emitted_lines, is_final)) = fp else {
+        return 0;
+    };
     let mut hash: u64 = 0xcbf29ce484222325;
-    let mut found_any = false;
-    for path in paths {
-        if let Some((secs, nanos, len)) = stat_file(path) {
-            found_any = true;
-            if secs > max_mtime_secs {
-                max_mtime_secs = secs;
-            }
-            for byte in path.to_string_lossy().as_bytes() {
-                hash ^= u64::from(*byte);
-                hash = hash.wrapping_mul(0x100000001b3);
-            }
-            for val in [secs, nanos, len] {
-                for byte in val.to_le_bytes() {
-                    hash ^= u64::from(byte);
-                    hash = hash.wrapping_mul(0x100000001b3);
-                }
-            }
+    for bytes in [
+        imported_at_ms.to_le_bytes(),
+        emitted_lines.to_le_bytes(),
+        is_final.to_le_bytes(),
+    ] {
+        for b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x100000001b3);
         }
     }
-    if found_any {
-        (max_mtime_secs, hash as i64)
-    } else {
-        (0, 0)
-    }
+    if hash == 0 { 1 } else { hash as i64 }
 }
 
 fn build_stamp_with_aux_aggregate(
@@ -1160,31 +1147,45 @@ fn prepare_sync_batches(
     // 8. Qoder & Qoder CN
     if !roots.qoder_projects_dirs.is_empty() {
         let ver = expected_parser_version(PROVIDER_QODER);
-        let migration_dbs = roots.effective_qoder_migration_dbs();
-        let migration_watch_paths = qoder_quota::migration_db_watch_paths(&migration_dbs);
-        let (aux_mig_mtime, aux_mig_fp) = aggregate_aux_paths_stamp(&migration_watch_paths);
-        let mut shared_ledger: Option<Arc<qoder_quota::QoderMigrationLedger>> = None;
-        for path in qoder_quota::collect_qoder_jsonl_candidates(&roots.qoder_projects_dirs, cutoff_sys)
-        {
-            let file_key = format!("qoder:{}", path.to_string_lossy());
-            if let Some(stamp) = build_stamp_with_aux_aggregate(
-                &path,
-                aux_mig_mtime,
-                aux_mig_fp,
-                ver,
-                scan_now_secs,
-            ) {
-                seen_file_keys.insert(file_key.clone());
-                if !stamp_unchanged(existing.get(&file_key), &stamp) {
-                    let ledger = Arc::clone(shared_ledger.get_or_insert_with(|| {
-                        Arc::new(qoder_quota::QoderMigrationLedger::load(&migration_dbs))
-                    }));
-                    jobs.push(ParseJob::Qoder {
-                        file_key,
-                        stamp,
-                        path,
-                        ledger,
-                    });
+        let candidates =
+            qoder_quota::collect_qoder_jsonl_candidates(&roots.qoder_projects_dirs, cutoff_sys);
+        if !candidates.is_empty() {
+            let migration_dbs = roots.effective_qoder_migration_dbs();
+            match qoder_quota::QoderMigrationLedger::try_load(&migration_dbs) {
+                Ok(loaded_ledger) => {
+                    let ledger = Arc::new(loaded_ledger);
+                    for path in candidates {
+                        let file_key = format!("qoder:{}", path.to_string_lossy());
+                        let aux_mig_fp =
+                            qoder_migration_entry_fingerprint_i64(ledger.entry_fingerprint(&path));
+                        if let Some(stamp) = build_stamp_with_aux_aggregate(
+                            &path,
+                            0,
+                            aux_mig_fp,
+                            ver,
+                            scan_now_secs,
+                        ) {
+                            seen_file_keys.insert(file_key.clone());
+                            if !stamp_unchanged(existing.get(&file_key), &stamp) {
+                                jobs.push(ParseJob::Qoder {
+                                    file_key,
+                                    stamp,
+                                    path,
+                                    ledger: Arc::clone(&ledger),
+                                });
+                            }
+                        }
+                    }
+                }
+                Err(_) => {
+                    // Transient SQLite lock/busy error on `sessionMigration.sqlite`:
+                    // preserve existing Qoder rows (prevent stale pruning) and skip re-parsing
+                    // until the ledger is readable again.
+                    for key in existing.keys() {
+                        if key.starts_with("qoder:") {
+                            seen_file_keys.insert(key.clone());
+                        }
+                    }
                 }
             }
         }
@@ -4811,7 +4812,7 @@ fn parse_trae_requests(path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestEvent> {
         } else {
             ev.request_id = format!("trae:{}", ev.request_id);
         }
-        if ev.model == "codex-unknown" {
+        if ev.model == "codex" || ev.model == "codex-unknown" {
             ev.model = trae_quota::TRAE_DEFAULT_MODEL.to_string();
         }
     }

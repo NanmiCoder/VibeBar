@@ -14,6 +14,7 @@ mod pty_quota;
 mod qoder_quota;
 mod refresh_policy;
 mod request_metrics;
+mod retention_audit;
 mod storage;
 mod token_index;
 mod token_usage;
@@ -56,7 +57,7 @@ use tauri::{
 };
 use request_metrics::{RequestMetricsManager, RequestMetricsQuery, RequestMetricsReport};
 use token_index::TokenIndexManager;
-use token_usage::{HeatmapUsageReport, LocalTokenUsageReport, TokenTotals};
+use token_usage::{HeatmapUsageReport, LocalTokenRangeReport, LocalTokenUsageReport, TokenTotals};
 use updater::{UpdateManager, UpdateStatusSnapshot, GITHUB_RELEASES_LATEST_URL};
 
 const TRAY_ID: &str = "main-tray";
@@ -4137,6 +4138,22 @@ async fn scan_token_usage(
 }
 
 #[tauri::command]
+async fn get_token_usage_range(
+    token_index: State<'_, TokenIndexManager>,
+    provider: Option<String>,
+    days: Option<i64>,
+    force: Option<bool>,
+) -> Result<LocalTokenRangeReport, String> {
+    let index_mgr = token_index.inner().clone();
+    let force_sync = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        index_mgr.range_token_usage(provider.as_deref(), days, force_sync)
+    })
+    .await
+    .map_err(|e| format!("Token range scan task failed: {e}"))
+}
+
+#[tauri::command]
 async fn get_cached_request_metrics(
     metrics: State<'_, RequestMetricsManager>,
     query: Option<RequestMetricsQuery>,
@@ -4442,6 +4459,22 @@ fn open_github_repo() -> Result<(), String> {
 #[tauri::command]
 fn open_release_page() -> Result<(), String> {
     open_external_url(GITHUB_RELEASES_LATEST_URL)
+}
+
+#[tauri::command]
+async fn inspect_cli_session_retention() -> Result<Vec<retention_audit::CliRetentionStatus>, String> {
+    tauri::async_runtime::spawn_blocking(retention_audit::inspect_cli_session_retention)
+        .await
+        .map_err(|e| format!("CLI retention inspection task failed: {e}"))
+}
+
+#[tauri::command]
+async fn open_cli_retention_settings(cli_id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        retention_audit::open_cli_retention_settings_in_os(&cli_id)
+    })
+    .await
+    .map_err(|e| format!("Open CLI retention settings task failed: {e}"))?
 }
 
 fn provider_install_url(provider: &str, lang: &str) -> &'static str {
@@ -5280,6 +5313,7 @@ pub fn run() {
             get_state,
             get_cached_token_usage,
             get_local_token_usage,
+            get_token_usage_range,
             refresh_quota,
             refresh_all_quotas,
             set_active_provider,
@@ -5305,6 +5339,8 @@ pub fn run() {
             open_github_repo,
             open_release_page,
             open_provider_install_page,
+            inspect_cli_session_retention,
+            open_cli_retention_settings,
             get_update_status,
             check_for_updates,
             download_and_install_update,

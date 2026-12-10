@@ -86,51 +86,62 @@ pub struct QoderMigrationLedger {
 }
 
 impl QoderMigrationLedger {
-    pub fn load(db_paths: &[PathBuf]) -> Self {
+    /// Strict read-only loader that surfaces transient SQLite lock/busy/I/O errors so callers
+    /// (such as `TokenIndex` and `RequestMetrics`) can mark Qoder incomplete and preserve cached
+    /// data instead of mistakenly double-counting migrated external sessions as native Qoder turns.
+    pub fn try_load(db_paths: &[PathBuf]) -> Result<Self, String> {
         let mut ledger = Self::default();
         for db_path in db_paths {
             if !db_path.is_file() {
                 continue;
             }
-            let Ok(conn) = Connection::open_with_flags(
+            let conn = Connection::open_with_flags(
                 db_path,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            ) else {
-                continue;
-            };
+            )
+            .map_err(|e| format!("open {}: {e}", db_path.display()))?;
             let _ = conn.busy_timeout(MIGRATION_SQLITE_BUSY_TIMEOUT);
-            let Ok(mut stmt) = conn.prepare(
+            let mut stmt = match conn.prepare(
                 "SELECT source_product, target_session_id, target_jsonl_path, imported_at, status, emitted_line_count FROM migration_ledger",
-            ) else {
-                continue;
+            ) {
+                Ok(s) => s,
+                Err(e) => {
+                    if e.to_string().to_ascii_lowercase().contains("no such table") {
+                        continue;
+                    }
+                    return Err(format!("prepare {}: {e}", db_path.display()));
+                }
             };
-            let Ok(rows) = stmt.query_map([], |row| {
-                let source_product: String = row.get(0)?;
-                let target_session_id: String = row.get(1)?;
-                let target_jsonl_path: String = row.get(2)?;
-                let imported_at: i64 = row.get(3).unwrap_or(0);
-                let status: String = row.get(4).unwrap_or_default();
-                let emitted_line_count: i64 = row.get(5).unwrap_or(0);
-                Ok((
-                    source_product,
-                    target_session_id,
-                    target_jsonl_path,
-                    imported_at,
-                    status,
-                    emitted_line_count,
-                ))
-            }) else {
-                continue;
-            };
+            let rows = stmt
+                .query_map([], |row| {
+                    let source_product: String = row.get(0)?;
+                    let target_session_id: String = row.get(1)?;
+                    let target_jsonl_path: String = row.get(2)?;
+                    let imported_at: i64 = row.get(3).unwrap_or(0);
+                    let status: String = row.get(4).unwrap_or_default();
+                    let emitted_line_count: i64 = row.get(5).unwrap_or(0);
+                    Ok((
+                        source_product,
+                        target_session_id,
+                        target_jsonl_path,
+                        imported_at,
+                        status,
+                        emitted_line_count,
+                    ))
+                })
+                .map_err(|e| format!("query {}: {e}", db_path.display()))?;
 
-            for row in rows.flatten() {
+            for row_res in rows {
                 let (source_product, session_id, target_path, imported_at_raw, status, emitted_raw) =
-                    row;
+                    row_res.map_err(|e| format!("read {}: {e}", db_path.display()))?;
                 if !is_external_migration_source(&source_product) {
                     continue;
                 }
                 let status_lower = status.trim().to_ascii_lowercase();
-                if matches!(status_lower.as_str(), "failed" | "skipped" | "cancelled") {
+                if matches!(
+                    status_lower.as_str(),
+                    "failed" | "skipped" | "cancelled" | "emptyhistory"
+                ) {
                     continue;
                 }
                 let import = QoderMigrationImport {
@@ -147,7 +158,24 @@ impl QoderMigrationLedger {
                 }
             }
         }
-        ledger
+        Ok(ledger)
+    }
+
+    pub fn load(db_paths: &[PathBuf]) -> Self {
+        Self::try_load(db_paths).unwrap_or_default()
+    }
+
+    /// Per-file migration ledger fingerprint `(imported_at_ms, emitted_line_count, is_final_imported)`
+    /// so incremental indexes only invalidate the specific JSONL whose `migration_ledger` row changed,
+    /// avoiding full-corpus cache thrashing when unrelated Qoder Desktop SQLite tables write to `-wal`.
+    pub(crate) fn entry_fingerprint(&self, path: &Path) -> Option<(i64, u64, u64)> {
+        self.lookup_for_path(path).map(|imp| {
+            (
+                imp.imported_at_ms,
+                imp.emitted_line_count as u64,
+                u64::from(imp.is_final_imported),
+            )
+        })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -296,15 +324,6 @@ pub(crate) fn discover_qoder_migration_dbs_in_roots(roots: &[PathBuf]) -> Vec<Pa
         }
     }
     out.sort();
-    out
-}
-
-pub(crate) fn migration_db_watch_paths(dbs: &[PathBuf]) -> Vec<PathBuf> {
-    let mut out = Vec::with_capacity(dbs.len() * 2);
-    for db in dbs {
-        out.push(db.clone());
-        out.push(PathBuf::from(format!("{}-wal", db.display())));
-    }
     out
 }
 
@@ -1073,6 +1092,23 @@ pub(crate) fn parse_qoder_jsonl_file_with_ts(
                     .unwrap_or(0);
                 accumulated_context_bytes = summary_len.min(MAX_ESTIMATED_CONTEXT_BYTES);
             }
+            "system" => {
+                if obj.get("subtype").and_then(Value::as_str) == Some("compact_boundary") {
+                    let post_tokens = obj
+                        .get("compact_metadata")
+                        .or_else(|| obj.get("compactMetadata"))
+                        .and_then(Value::as_object)
+                        .and_then(|meta| {
+                            meta.get("post_tokens")
+                                .or_else(|| meta.get("postTokens"))
+                                .and_then(Value::as_u64)
+                        })
+                        .unwrap_or(0);
+                    accumulated_context_bytes = (post_tokens as usize)
+                        .saturating_mul(4)
+                        .min(MAX_ESTIMATED_CONTEXT_BYTES);
+                }
+            }
             "assistant" => {
                 let msg = obj.get("message").and_then(Value::as_object);
                 let line_model = msg
@@ -1509,6 +1545,100 @@ mod tests {
         assert!(
             res.is_err(),
             "failing --version probe on dispatcher/broken binary must return Err, not fake Ok"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_ledger_ignores_emptyhistory_and_compact_boundary_resets_context() {
+        let dir = temp_test_dir("emptyhistory-compact");
+        let proj = dir.join(".qoder/projects/proj-c");
+        fs::create_dir_all(&proj).unwrap();
+
+        let now = Utc::now();
+        let ts = now.to_rfc3339();
+        let imported_at_ms = now.timestamp_millis();
+
+        let big_user = "x".repeat(4000); // ~1000 estimated input tokens if not compacted
+        let file = proj.join("sess-compact.jsonl");
+        let body = format!(
+            concat!(
+                r#"{{"type":"user","uuid":"u1","timestamp":"{ts}","message":{{"role":"user","content":"{big_user}"}}}}"#,
+                "\n",
+                r#"{{"type":"system","subtype":"compact_boundary","uuid":"cb1","timestamp":"{ts}","compactMetadata":{{"postTokens":50}}}}"#,
+                "\n",
+                r#"{{"type":"assistant","uuid":"a1","timestamp":"{ts}","message":{{"id":"m1","role":"assistant","model":"auto","content":[{{"type":"text","text":"short answer"}}],"usage":{{"input_tokens":0,"output_tokens":0}}}}}}"#,
+                "\n"
+            ),
+            ts = ts,
+            big_user = big_user
+        );
+        fs::write(&file, body).unwrap();
+
+        let db_path = dir.join("sessionMigration.sqlite");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "CREATE TABLE migration_ledger (
+                source_product TEXT NOT NULL,
+                source_ref TEXT NOT NULL,
+                target_session_id TEXT NOT NULL,
+                target_jsonl_path TEXT NOT NULL,
+                imported_at INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                emitted_line_count INTEGER NOT NULL DEFAULT 0
+            )",
+            [],
+        )
+        .unwrap();
+        // `emptyHistory` is a real Qoder Desktop status for empty sessions and must NOT suppress native turns.
+        conn.execute(
+            "INSERT INTO migration_ledger VALUES ('codex', 's-empty', 'sess-compact', ?1, ?2, 'emptyHistory', 0)",
+            rusqlite::params![file.to_string_lossy().as_ref(), imported_at_ms],
+        )
+        .unwrap();
+        drop(conn);
+
+        let ledger = QoderMigrationLedger::try_load(&[db_path]).expect("try_load should succeed");
+        assert!(
+            ledger.entry_fingerprint(&file).is_none(),
+            "emptyHistory rows must be ignored by QoderMigrationLedger"
+        );
+
+        let cutoff_date = Local::now().date_naive() - chrono::Duration::days(7);
+        let records = parse_qoder_jsonl_file(&file, cutoff_date, &ledger);
+        assert_eq!(records.len(), 1, "native turn must be counted");
+        // After compact_boundary(postTokens=50 -> 200 bytes), estimated input should be ~50 tokens,
+        // NOT ~1000 tokens from the 4000-byte pre-compaction user prompt.
+        assert!(
+            records[0].1.input_tokens <= 60,
+            "compact_boundary must reset accumulated_context_bytes (got input_tokens={})",
+            records[0].1.input_tokens
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_ledger_try_load_errors_on_corrupt_or_locked_db_and_ok_when_missing() {
+        let dir = temp_test_dir("try-load-err");
+        let missing = dir.join("does-not-exist.sqlite");
+        assert!(QoderMigrationLedger::try_load(&[missing]).unwrap().is_empty());
+
+        // DB without `migration_ledger` table -> Ok(empty)
+        let empty_db = dir.join("empty.sqlite");
+        {
+            let conn = Connection::open(&empty_db).unwrap();
+            conn.execute("CREATE TABLE unrelated (id INTEGER)", []).unwrap();
+        }
+        assert!(QoderMigrationLedger::try_load(&[empty_db]).unwrap().is_empty());
+
+        // Corrupt/non-SQLite file -> Err
+        let corrupt = dir.join("corrupt.sqlite");
+        fs::write(&corrupt, b"not a valid sqlite file at all").unwrap();
+        assert!(
+            QoderMigrationLedger::try_load(&[corrupt]).is_err(),
+            "corrupt SQLite migration DB must return Err, never silently default to empty"
         );
 
         let _ = fs::remove_dir_all(&dir);

@@ -267,7 +267,9 @@ pub fn has_local_commandcode_logs() -> bool {
     !collect_commandcode_jsonl_candidates(&roots, SystemTime::UNIX_EPOCH).is_empty()
 }
 
-/// Probe the official `command-code` binary locally (zero network, zero OAuth, `CMD_LOCAL_ONLY=1`)
+/// Probe the official `command-code` binary locally (zero network, zero OAuth,
+/// `CMD_LOCAL_ONLY=1` + `COMMANDCODE_SKIP_UPDATES=1` + `CI=1` + `DO_NOT_TRACK=1` so `--version`
+/// never triggers background npm self-updates, IDE extension installs, or stdout update banners)
 /// and return a Local Token Mode snapshot.
 pub fn fetch_commandcode_quota(
     custom_path: Option<&str>,
@@ -277,9 +279,16 @@ pub fn fetch_commandcode_quota(
     match find_commandcode_binary(custom_path) {
         Ok(binary) => {
             let binary_display = binary.to_string_lossy().into_owned();
-            let Some(cli_version) =
-                probe_cli_version_with_env(&binary, timeout, &[("CMD_LOCAL_ONLY", "1")])
-            else {
+            let Some(cli_version) = probe_cli_version_with_env(
+                &binary,
+                timeout,
+                &[
+                    ("CMD_LOCAL_ONLY", "1"),
+                    ("COMMANDCODE_SKIP_UPDATES", "1"),
+                    ("CI", "1"),
+                    ("DO_NOT_TRACK", "1"),
+                ],
+            ) else {
                 return Err(format!(
                     "Command Code CLI failed to execute (`{binary_display} --version`). Verify the installed CLI binary or custom path in Settings."
                 ));
@@ -349,6 +358,17 @@ fn normalize_commandcode_model(raw: &str) -> String {
 }
 
 fn default_configured_model(path: &Path) -> Option<String> {
+    // Prefer the sibling `<session>.meta.json` sidecar written by Command Code when present.
+    let meta_path = path.with_extension("meta.json");
+    if let Ok(raw) = fs::read_to_string(&meta_path) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            if let Some(m) = non_empty_str(val.get("model")).map(normalize_commandcode_model) {
+                if !m.is_empty() {
+                    return Some(m);
+                }
+            }
+        }
+    }
     // Walk up from `<base>/projects/<slug>/<session>.jsonl` to `<base>` and read `settings.json`
     // or `config.json` if present (pure local read-only fallback).
     let base = path.parent()?.parent()?.parent()?;
@@ -983,6 +1003,60 @@ mod tests {
             looks_like_commandcode_cmd_alias(&valid_link),
             "symlink targeting command-code package must be recognized"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fetch_commandcode_quota_sets_no_update_env_and_parser_reads_meta_json_model() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_test_dir("env-and-meta");
+        let fake_cli = dir.join("command-code");
+        fs::write(
+            &fake_cli,
+            "#!/bin/sh\nif [ \"$CMD_LOCAL_ONLY\" != \"1\" ] || [ \"$COMMANDCODE_SKIP_UPDATES\" != \"1\" ] || [ \"$CI\" != \"1\" ] || [ \"$DO_NOT_TRACK\" != \"1\" ]; then\n  echo 'missing isolation env' >&2\n  exit 2\nfi\necho '1.96.0'\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake_cli, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let snap = fetch_commandcode_quota(
+            Some(fake_cli.to_string_lossy().as_ref()),
+            Duration::from_secs(3),
+        )
+        .expect("probe should pass all anti-update/CI env vars");
+        assert_eq!(snap.cli_version.as_deref(), Some("1.96.0"));
+
+        // Verify sibling `<stem>.meta.json` model fallback takes precedence over settings.json.
+        let proj = dir.join(".commandcode/projects/proj-meta");
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(
+            dir.join(".commandcode/settings.json"),
+            r#"{"model":"fallback-settings-model"}"#,
+        )
+        .unwrap();
+        let sess = proj.join("s-meta.jsonl");
+        fs::write(
+            proj.join("s-meta.meta.json"),
+            r#"{"model":"anthropic/claude-opus-4-6"}"#,
+        )
+        .unwrap();
+        fs::write(
+            &sess,
+            concat!(
+                r#"{"type":"session","version":3,"id":"s-meta","timestamp":"2026-12-09T10:00:00Z"}"#,
+                "\n",
+                r#"{"type":"message","id":"m1","parentId":null,"timestamp":"2026-12-09T10:00:01Z","message":{"role":"assistant","content":"hi"},"usage":{"inputTokens":1200,"outputTokens":300,"cacheReadTokens":200,"cacheWriteTokens":0}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let cutoff = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let parsed = parse_commandcode_jsonl_file(&sess, cutoff);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].1.model, "anthropic/claude-opus-4-6");
 
         let _ = fs::remove_dir_all(&dir);
     }

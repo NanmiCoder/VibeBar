@@ -437,6 +437,7 @@
               <span class="seg-thumb seg-thumb-light" id="share-range-thumb" aria-hidden="true"></span>
               <button type="button" class="share-seg-btn share-range-btn active" data-share-range="30d" id="share-range-30d" role="radio" aria-checked="true"></button>
               <button type="button" class="share-seg-btn share-range-btn" data-share-range="90d" id="share-range-90d" role="radio" aria-checked="false"></button>
+              <button type="button" class="share-seg-btn share-range-btn" data-share-range="180d" id="share-range-180d" role="radio" aria-checked="false"></button>
             </div>
 
             <div class="share-theme-toggle" id="share-theme-toggle" role="radiogroup" aria-label="Card Theme">
@@ -468,6 +469,8 @@
             </button>
           </div>
         </div>
+
+        <div class="retention-hint-bar share-retention-bar hidden" id="share-retention-bar" role="note"></div>
 
         <div class="share-stage" id="share-stage" data-card-theme="alabaster">
           <div class="share-swr-bar hidden" id="share-swr-bar" aria-hidden="true"></div>
@@ -1076,6 +1079,21 @@
                 </details>
               </div>
 
+              <div class="settings-group" id="settings-retention-group">
+                <div class="settings-row">
+                  <div class="settings-row-copy">
+                    <div class="settings-title-inline">
+                      <span class="settings-row-title" id="lbl-cli-retention"></span>
+                      <span class="retention-summary-pill hidden" id="badge-cli-retention"></span>
+                    </div>
+                    <span class="settings-row-sub" id="sub-cli-retention"></span>
+                  </div>
+                  <div class="settings-row-control">
+                    <button type="button" class="pill-btn-light pill-btn-sm" id="btn-open-retention-guide"></button>
+                  </div>
+                </div>
+              </div>
+
               <div class="trust-callout" id="trust-callout">
                 <span class="trust-icon" aria-hidden="true">
                   <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
@@ -1114,6 +1132,27 @@
         <span class="status-left" id="status-text"></span>
         <span class="status-right" id="updated-time">--</span>
       </footer>
+      </div>
+    </div>
+
+    <!-- Pure Read-Only CLI Session Retention (>30D) Guide Modal -->
+    <div class="retention-modal-backdrop hidden" id="retention-guide-modal" role="dialog" aria-modal="true" aria-labelledby="retention-modal-title">
+      <div class="retention-modal-sheet">
+        <div class="retention-modal-head">
+          <div class="retention-modal-head-copy">
+            <h2 class="retention-modal-title" id="retention-modal-title"></h2>
+            <p class="retention-modal-sub" id="retention-modal-sub"></p>
+          </div>
+          <div class="retention-modal-head-actions">
+            <button type="button" class="pill-btn-light pill-btn-sm" id="btn-retention-recheck"></button>
+            <button type="button" class="circle-btn retention-modal-close" id="btn-retention-close" aria-label="Close">
+              <svg viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true">
+                <path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="retention-modal-body" id="retention-modal-body"></div>
       </div>
     </div>
 

@@ -237,7 +237,7 @@
       poolsBadgeZh: "本地日志",
       logHint: "~/.trae/cli/sessions",
       installCmd: "curl -fsSL https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/install_v2.sh | sh",
-      installCmdWin: null,
+      installCmdWin: "irm https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/install_v2.ps1 | iex",
       loginCmd: "traecli",
       localOnlyDescEn:
         "Tracked purely offline from ~/.trae/cli/sessions ($TRAECLI_HOME) — input, output, reasoning & cache breakdown on the right.",
@@ -405,7 +405,7 @@
       cliNotFoundTrae:
         "Zero-OAuth: install the official TRAE CLI (`traecli`) and start a session to track local token usage.",
       cliNotFoundCommandcode:
-        "Zero-OAuth: install the official Command Code CLI (`command-code`) and run `cmd login` (or `cmdc login` on Windows).",
+        "Zero-OAuth: install the official Command Code CLI (`command-code`) and run `cmd login` (or `cmdc login` on Windows, or `/connect` for BYOK).",
       cliNotFoundInstall: (name, loginCmd) =>
         `Zero-OAuth: install the official ${name} CLI and run \`${loginCmd}\` to sign in.`,
       installGuideBtn: "Install Guide",
@@ -453,6 +453,8 @@
       rangeToday: "Today",
       range7d: "7D",
       range30d: "30D",
+      range180d: "180D",
+      monthsShort: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
       srcAll: "All",
       srcAgy: "Antigravity",
       srcGemini: "Gemini",
@@ -503,7 +505,9 @@
       poolsCardTitle: "Official Quota Pools",
       leaderboardTitle: "Top Models",
       leaderboardBadge: (range, scope) => `${range} · ${scope} · Offline`,
+      leaderboardScopeCompact: (scope) => `${scope} · Offline`,
       leaderboardAllScope: "All CLIs",
+      modelSpeed30dNote: "Recent 30D speed",
       fiveHourLabel: "5-Hour Rolling",
       weeklyLabel: "Weekly Limit",
       usedPrefix: (pct) => `Used ${pct}%`,
@@ -622,6 +626,7 @@
       shareScopeAll: "All",
       shareRange30d: "30D",
       shareRange90d: "90D",
+      shareRange180d: "180D",
       shareThemeDark: "Obsidian dark card",
       shareThemeLight: "Alabaster light card",
       shareThemeFollowing: "Following app theme",
@@ -751,6 +756,47 @@
       reqRowTipEst: (lat, ttft, calls) =>
         `Log-estimated timing · Duration ≈${lat}${ttft ? ` · TTFT ≈${ttft}` : ""}${calls > 1 ? ` · ${calls} calls/turn` : ""}`,
       reqRowTipNone: "Token count recorded · No native timing fields in local log",
+      retentionHintSingle: (name, days) =>
+        `No data beyond 30D · ${name} auto-deletes sessions after ${days}d by default`,
+      retentionHintMulti: (names) =>
+        `No data beyond 30D · Auto-cleanup capped at 30d: ${names}`,
+      retentionGuideBtn: "How to extend",
+      retentionDismissTitle: "Don't remind for this view",
+      retentionSettingsTitle: "CLI Session Retention (>30D)",
+      retentionSettingsBtn: "View Guide",
+      retentionSettingsSubLoading: "Checking local CLI session retention settings…",
+      retentionSettingsSubWarn: (names) =>
+        `Default 30d auto-cleanup detected: ${names}`,
+      retentionSettingsSubOk: "All detected CLIs retain >30D local sessions",
+      retentionSettingsBadgeWarn: (n) => `${n} capped ≤30d`,
+      retentionSettingsBadgeOk: "All >30D",
+      retentionModalTitle: "Keep >30D CLI Session History",
+      retentionModalSub:
+        "Pure read-only guide · VibeBar never edits third-party CLI config files.",
+      retentionModalRecheck: "Re-check",
+      retentionModalRechecking: "Checking…",
+      retentionModalCalloutLead: "Why is >30D empty?",
+      retentionModalCalloutBody:
+        "Sessions already purged by a CLI cannot be recovered. Going forward, VibeBar automatically archives newly scanned usage locally for 200 days. Extending your CLI's own retention also keeps /resume working and prevents gaps when VibeBar isn't running.",
+      retentionBadgeDefault: (d) => `Default ${d}d`,
+      retentionBadgeCustom: (d) => `Capped ${d}d`,
+      retentionBadgeExtended: (d) => `Kept ${d}d`,
+      retentionBadgeUnlimited: "No auto-cleanup",
+      retentionBadgeNotFound: "Not detected",
+      retentionNoteZeroReject:
+        "Note: Do not set to 0 (rejected by CLI validation); use 180 or 365.",
+      retentionNoteGemini:
+        "Set maxAge to \"180d\", or set enabled to false to disable automatic cleanup.",
+      retentionNoteQoder:
+        "Qoder disables auto-cleanup by default. Keep enabled: false or raise maxAge.",
+      retentionCopyJsonBtn: "Copy JSON",
+      retentionCopyCmdBtn: "Copy Cmd",
+      retentionRevealFileBtn: "Reveal settings.json",
+      retentionOpenDirBtn: "Open Folder",
+      retentionFileNotCreated:
+        "settings.json does not exist yet — open folder to create it.",
+      retentionFooterOthers:
+        "Codex, TRAE CLI, Command Code, Kimi Code, Grok, MiniMax & Antigravity IDE keep local logs indefinitely — no configuration needed.",
       saveFailed: (e) => `Failed to save settings: ${e}`,
       refreshFailed: (e) => `Refresh failed: ${e}`,
     },
@@ -879,7 +925,7 @@
       cliNotFoundTrae:
         "零 OAuth 架构：安装官方 TRAE CLI（`traecli`）并开始对话后，即可纯离线统计本地 Token 用量。",
       cliNotFoundCommandcode:
-        "零 OAuth 架构：安装官方 Command Code CLI（`command-code`）并运行 `cmd login`（Windows 为 `cmdc login`）后即可统计本地用量。",
+        "零 OAuth 架构：安装官方 Command Code CLI（`command-code`）并运行 `cmd login`（Windows 为 `cmdc login`，或 `/connect` 配置自定义模型）后即可统计本地用量。",
       cliNotFoundInstall: (name, loginCmd) =>
         `零 OAuth 架构：需先安装官方 ${name} CLI 并运行 \`${loginCmd}\` 登录后即可查询额度。`,
       installGuideBtn: "前往官网安装",
@@ -926,6 +972,8 @@
       rangeToday: "今日",
       range7d: "7D",
       range30d: "30D",
+      range180d: "180D",
+      monthsShort: ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"],
       srcAll: "全部",
       srcAgy: "Antigravity",
       srcGemini: "Gemini",
@@ -976,7 +1024,9 @@
       poolsCardTitle: "官方模型额度池",
       leaderboardTitle: "模型消耗排行",
       leaderboardBadge: (range, scope) => `${range} · ${scope} · 纯离线`,
+      leaderboardScopeCompact: (scope) => `${scope} · 纯离线`,
       leaderboardAllScope: "全部 CLI",
+      modelSpeed30dNote: "近 30 天测速",
       fiveHourLabel: "5 小时滚动额度",
       weeklyLabel: "每周总额度",
       usedPrefix: (pct) => `已用 ${pct}%`,
@@ -1090,6 +1140,7 @@
       shareScopeAll: "全部",
       shareRange30d: "30天",
       shareRange90d: "90天",
+      shareRange180d: "180天",
       shareThemeDark: "暗夜曜石风格",
       shareThemeLight: "瑞士纸白风格",
       shareThemeFollowing: "跟随应用主题",
@@ -1218,6 +1269,47 @@
       reqRowTipEst: (lat, ttft, calls) =>
         `日志时间戳估算 · 耗时 ≈${lat}${ttft ? ` · 首字 ≈${ttft}` : ""}${calls > 1 ? ` · 单轮 ${calls} 次调用` : ""}`,
       reqRowTipNone: "已记录 Token 消耗 · 该 CLI 本地日志暂未提供耗时字段",
+      retentionHintSingle: (name, days) =>
+        `30 天前暂无记录 · ${name} 默认 ${days} 天自动清理本地会话`,
+      retentionHintMulti: (names) =>
+        `30 天前暂无记录 · 以下 CLI 默认 30 天自动清理：${names}`,
+      retentionGuideBtn: "如何延长",
+      retentionDismissTitle: "暂不提醒",
+      retentionSettingsTitle: "超 30 天会话保留检测",
+      retentionSettingsBtn: "查看配置引导",
+      retentionSettingsSubLoading: "正在检测本地 CLI 会话保留配置…",
+      retentionSettingsSubWarn: (names) =>
+        `检测到默认 30 天自动清理：${names}`,
+      retentionSettingsSubOk: "当前检测到的 CLI 均支持保留超 30 天本地会话",
+      retentionSettingsBadgeWarn: (n) => `${n} 个限 30 天`,
+      retentionSettingsBadgeOk: "均已放开",
+      retentionModalTitle: "延长 CLI 本地会话保留天数",
+      retentionModalSub:
+        "纯只读引导 · VibeBar 绝不修改任何第三方 CLI 配置文件。",
+      retentionModalRecheck: "重新检测",
+      retentionModalRechecking: "检测中…",
+      retentionModalCalloutLead: "为什么 30 天前没有数据？",
+      retentionModalCalloutBody:
+        "已被 CLI 自动清理的旧会话无法找回。从现在起，VibeBar 会自动在本地压实归档并保留 200 天记录；如果你也希望 CLI 本身保留更久（方便 /resume 找回旧对话，且长时间未开 VibeBar 时不漏采），可按需修改下方配置。",
+      retentionBadgeDefault: (d) => `默认 ${d} 天`,
+      retentionBadgeCustom: (d) => `限 ${d} 天`,
+      retentionBadgeExtended: (d) => `已设 ${d} 天`,
+      retentionBadgeUnlimited: "未开启清理",
+      retentionBadgeNotFound: "未检测到目录",
+      retentionNoteZeroReject:
+        "注意：请勿设为 0（CLI 校验会拒绝），建议设为 180 或 365。",
+      retentionNoteGemini:
+        "可将 maxAge 改为 \"180d\"，或将 enabled 设为 false 关闭自动清理。",
+      retentionNoteQoder:
+        "Qoder 默认已关闭自动清理；如曾手动开启，可改回 enabled: false 或调大 maxAge。",
+      retentionCopyJsonBtn: "复制 JSON",
+      retentionCopyCmdBtn: "复制命令",
+      retentionRevealFileBtn: "定位 settings.json",
+      retentionOpenDirBtn: "打开配置目录",
+      retentionFileNotCreated:
+        "settings.json 尚未创建，可打开目录后手动新建。",
+      retentionFooterOthers:
+        "Codex、TRAE CLI、Command Code、Kimi Code、Grok、MiniMax 与 Antigravity IDE 默认持久化保存本地日志，无需额外配置。",
       saveFailed: (e) => `保存设置失败: ${e}`,
       refreshFailed: (e) => `刷新失败: ${e}`,
     },
@@ -1225,7 +1317,28 @@
 
   const APP_THEME_STORAGE_KEY = "vibebar.appTheme";
   const SHARE_THEME_OVERRIDE_KEY = "vibebar.shareThemeOverride";
+  const RETENTION_DISMISS_STORAGE_KEY = "vibebar.retentionBannerDismissed.v1";
+  const RETENTION_TTL_MS = 30_000;
   const HEATMAP_STALE_MS = 180_000;
+
+  function loadRetentionDismissedScopes() {
+    try {
+      const raw = window.localStorage?.getItem(RETENTION_DISMISS_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function persistRetentionDismissedScopes(map) {
+    try {
+      window.localStorage?.setItem(RETENTION_DISMISS_STORAGE_KEY, JSON.stringify(map || {}));
+    } catch {
+      // Ignore private-mode storage errors
+    }
+  }
   const SHARE_REVEAL_MS = 420;
   const SHARE_SCAN_FRAME_MS = 33; // ~30fps low-CPU scan choreography
 
@@ -1326,7 +1439,7 @@
     lastCustomTrayProviders: [],
     gaugeWindow: "weekly", // "weekly" | "5h" (weekly prioritized by default)
     tokenScope: "current", // "current" | "all"
-    tokenRange: "last_7d", // "today" | "last_7d" | "last_30d"
+    tokenRange: "last_7d", // "today" | "last_7d" | "last_30d" | "last_180d"
     tokenChartMode: "usage", // "usage" | "models"
     tokenSource: "all", // "all" | "antigravity" | "gemini" | "codex" | "claude"
     selectedBarIdx: null,
@@ -1334,6 +1447,15 @@
     currentSeriesMeta: null,
     tokenReport: null,
     tokenCache: new Map(),
+    token180dCache: new Map(),
+    token180dScanning: false,
+    token180dScanSeq: 0,
+    cliRetentionList: null,
+    cliRetentionLoading: false,
+    cliRetentionLoadedAt: 0,
+    retentionDismissedScopes: loadRetentionDismissedScopes(),
+    retentionModalOpen: false,
+    retentionModalFocusScope: "all",
     tokenScanning: false,
     showTokenLoading: false,
     tokenSkeletonShownAt: 0,
@@ -1360,6 +1482,7 @@
     gaugeTickFrame: null,
     prevGaugeThumbRect: null,
     prevRangeThumbRect: null,
+    prevLeaderRangeThumbRect: null,
     animateNextBars: true,
     animateNextModels: true,
     receivedLiveStateEvent: false,
@@ -1373,7 +1496,7 @@
     cooldownDeadlines: new Map(),
     cooldownClearTimer: null,
     shareScope: "all", // "all" | "antigravity" | "codex" | "claude" | "grok" | "kimi" | "minimax" | "codebuddy" | "qoder" | "trae" | "commandcode"
-    shareRange: "30d", // "30d" | "90d"
+    shareRange: "30d", // "30d" | "90d" | "180d"
     shareRangeLocked: false,
     shareTheme: resolveShareTheme(initialResolvedTheme), // "alabaster" | "obsidian"
     heatmapReport: null,
@@ -1658,6 +1781,7 @@
     const dict = t();
     if (rangeKey === "today") return dict.rangeToday;
     if (rangeKey === "last_30d") return dict.range30d;
+    if (rangeKey === "last_180d") return dict.range180d;
     return dict.range7d;
   }
 
@@ -2284,7 +2408,7 @@
 
   function getScanPathHint() {
     if (state.tokenScope === "all") {
-      return "~/.gemini · ~/.codex · ~/.claude · ~/.grok · ~/.kimi-code · ~/.minimax · ~/.codebuddy · ~/.qoder-cn · ~/.trae/cli · ~/.commandcode";
+      return "~/.gemini · ~/.codex · ~/.claude · ~/.grok · ~/.kimi-code · ~/.minimax · ~/.codebuddy · ~/.qoder / ~/.qoder-cn · ~/.trae/cli · ~/.commandcode";
     }
     return getProviderMeta(getActiveProvider()).logHint;
   }
@@ -2320,9 +2444,30 @@
     return "all";
   }
 
+  function getActiveTokenProviderArg() {
+    return state.tokenScope === "all" ? "all" : getActiveProvider();
+  }
+
   function getActiveRangeData() {
+    if (state.tokenRange === "last_180d") {
+      const entry = state.token180dCache.get(getActiveTokenProviderArg());
+      return entry?.summary || null;
+    }
     if (!state.tokenReport) return null;
     return state.tokenReport[state.tokenRange] || state.tokenReport.last_7d || null;
+  }
+
+  function isActiveRangeScanning() {
+    return state.tokenRange === "last_180d"
+      ? Boolean(state.token180dScanning || state.tokenScanning)
+      : Boolean(state.tokenScanning);
+  }
+
+  function isActiveRangeLoading() {
+    if (state.tokenRange === "last_180d") {
+      return Boolean(state.token180dScanning && !getActiveRangeData());
+    }
+    return Boolean(state.tokenScanning && !state.tokenReport);
   }
 
   function getSourceTotalsByKey(rangeData, key) {
@@ -2416,6 +2561,8 @@
     if (r30) r30.textContent = dict.shareRange30d;
     const r90 = $("share-range-90d");
     if (r90) r90.textContent = dict.shareRange90d;
+    const r180 = $("share-range-180d");
+    if (r180) r180.textContent = dict.shareRange180d;
     syncShareThemeTooltips();
     const copyBtn = $("btn-share-copy");
     const copyLbl = $("btn-share-copy-label");
@@ -2532,6 +2679,11 @@
 
     setText("lbl-visible-providers", dict.settingsVisibleProviders);
     setText("lbl-cli-paths", dict.cliPathsTitle);
+    setText("lbl-cli-retention", dict.retentionSettingsTitle);
+    setText("btn-open-retention-guide", dict.retentionSettingsBtn);
+    setText("retention-modal-title", dict.retentionModalTitle);
+    setText("retention-modal-sub", dict.retentionModalSub);
+    setText("btn-retention-recheck", dict.retentionModalRecheck);
     setText("lbl-updates", dict.settingsUpdates);
     setText("lbl-auto-updates", dict.autoUpdatesLabel);
     setText("sub-auto-updates", dict.autoUpdatesSub);
@@ -2875,7 +3027,9 @@
 
       const baseTitle = pState.detected_path
         ? `${meta.name} (${pState.detected_path})`
-        : `${meta.name} · ${dict.cliNotDetected}`;
+        : isLocalTokenOnlyMode(pState?.snapshot)
+          ? `${meta.name} · ${meta.poolsBadge} (${meta.logHint})`
+          : `${meta.name} · ${dict.cliNotDetected}`;
       const staleTimeNote =
         staleQuota && pState?.snapshot?.fetched_at
           ? ` · ${dict.lastSuccessPrefix(formatLastSuccessTimestamp(pState.snapshot.fetched_at))}`
@@ -3041,7 +3195,10 @@
       planEl.title = "";
     }
 
-    const healthy = !pState?.last_error && !pState?.refreshing && !!pState?.detected_path;
+    const healthy =
+      !pState?.last_error &&
+      !pState?.refreshing &&
+      (!!pState?.detected_path || isLocalTokenOnlyMode(effectiveSnap));
     const engineEl = $("tag-engine");
     engineEl.innerHTML = `<span class="tag-dot ${healthy ? "healthy" : ""}"></span><span class="tag-text">${escapeHtml(meta.engineBadge)}</span>`;
     engineEl.title = snap?.cli_version
@@ -3064,11 +3221,16 @@
         ? `${dict.lastSuccessPrefix(formatExactLocalTime(effectiveSnap.fetched_at))} — ${staleReason}`
         : staleReason;
     const quotaLoading = !!(pState?.refreshing && !primary && !balInfo && !isLocalOnly);
-    const tokenLoading = !!(state.tokenScanning && !totals && state.showTokenLoading);
+    const activeScanning = isActiveRangeScanning();
+    const tokenLoading = !!(
+      activeScanning &&
+      !totals &&
+      (state.tokenRange === "last_180d" || state.showTokenLoading)
+    );
 
     const tokVal = totals
       ? formatTokens(totals.total_tokens)
-      : state.tokenScanning
+      : activeScanning
         ? "…"
         : "--";
 
@@ -3097,13 +3259,13 @@
       slot1ValRowHtml = tokenLoading
         ? `<span class="skel kpi-val-skel"></span>`
         : `<span class="kpi-val">${escapeHtml(
-            localSessions != null ? String(localSessions) : state.tokenScanning ? "…" : "--"
+            localSessions != null ? String(localSessions) : activeScanning ? "…" : "--"
           )}</span>`;
       slot1Label = dict.kpiLocalSessions;
       slot2ValRowHtml = tokenLoading
         ? `<span class="skel kpi-val-skel"></span>`
         : `<span class="kpi-val">${escapeHtml(
-            localTurns != null ? String(localTurns) : state.tokenScanning ? "…" : "--"
+            localTurns != null ? String(localTurns) : activeScanning ? "…" : "--"
           )}</span>`;
       slot2Label = dict.kpiTurns(getRangeLabel(state.tokenRange));
     } else if (balInfo) {
@@ -4028,6 +4190,67 @@
           isToday: isTodayBar,
         };
       });
+    } else if (state.tokenRange === "last_180d") {
+      // For 180D: group into 6-7 clean calendar-month capsules so bars & labels stay crisp
+      const monthGroups = [];
+      const monthIndex = new Map();
+      for (const item of daily) {
+        const raw = String(item?.date || "");
+        const ym = raw.length >= 7 ? raw.slice(0, 7) : raw || "unknown";
+        let bucket = monthIndex.get(ym);
+        if (!bucket) {
+          bucket = { ym, items: [] };
+          monthIndex.set(ym, bucket);
+          monthGroups.push(bucket);
+        }
+        bucket.items.push(item);
+      }
+      const firstYm = monthGroups[0]?.ym || "";
+      const lastYm = monthGroups[monthGroups.length - 1]?.ym || "";
+      const crossesYear = firstYm.slice(0, 4) !== lastYm.slice(0, 4);
+      const isZh = state.lang === "zh";
+
+      series = monthGroups.map((group, idx) => {
+        const slice = group.items;
+        const sum = slice.reduce((acc, item) => acc + pickVal(item), 0);
+        const firstRaw = slice[0]?.date || "";
+        const lastRaw = slice[slice.length - 1]?.date || "";
+        const yearNum = Number(group.ym.slice(0, 4));
+        const monthNum = Number(group.ym.slice(5, 7));
+        const shortYr = group.ym.slice(2, 4);
+        let label = group.ym;
+        if (monthNum >= 1 && monthNum <= 12) {
+          const baseMonth = dict.monthsShort[monthNum - 1] || `${monthNum}`;
+          if (crossesYear && (idx === 0 || monthNum === 1)) {
+            label = isZh ? `${shortYr}/${monthNum}月` : `${baseMonth} '${shortYr}`;
+          } else {
+            label = baseMonth;
+          }
+        }
+        const detail =
+          firstRaw && lastRaw
+            ? firstRaw === lastRaw
+              ? firstRaw
+              : `${firstRaw}~${lastRaw}`
+            : group.ym;
+        const title =
+          monthNum >= 1 && monthNum <= 12 && yearNum
+            ? isZh
+              ? `${yearNum}年${monthNum}月 · ${detail}`
+              : `${dict.monthsShort[monthNum - 1]} ${yearNum} · ${detail}`
+            : detail;
+        const stats = sumSliceTotals(slice);
+        return {
+          label,
+          detail,
+          title,
+          value: sum,
+          stats,
+          cacheHitPct: computeCacheHitRate(stats),
+          breakdown: collectBreakdown(slice),
+          isToday: lastRaw === todayYmd,
+        };
+      });
     } else {
       // For 30D: bucket into 10 clean 3-day capsules
       series = [];
@@ -4123,7 +4346,7 @@
         valLabelText = item.value > 0 ? formatTokens(item.value) : "0";
       } else if (state.tokenRange === "today") {
         valLabelText = item.value > 0 ? formatTokens(item.value) : "0";
-      } else if (state.tokenRange === "last_7d") {
+      } else if (state.tokenRange === "last_7d" || state.tokenRange === "last_180d") {
         valLabelText = item.value > 0 ? formatAxisTokens(item.value) : "";
       } else if (item.value > 0) {
         valLabelText = formatAxisTokens(item.value);
@@ -4259,7 +4482,9 @@
         ? [52, 86, 42, 64]
         : state.tokenRange === "last_30d"
           ? [38, 62, 48, 84, 56, 44, 72, 92, 60, 50]
-          : [44, 68, 52, 88, 60, 40, 74];
+          : state.tokenRange === "last_180d"
+            ? [40, 64, 52, 86, 70, 58, 78]
+            : [44, 68, 52, 88, 60, 40, 74];
     const peakIdx = heights.indexOf(Math.max(...heights));
     const barsHtml = heights
       .map(
@@ -4429,7 +4654,7 @@
         ? dict.chartMetricBreakdown
         : dict.chartMetricTotal;
 
-    const scanBarHtml = state.tokenScanning
+    const scanBarHtml = isActiveRangeScanning()
       ? `<div class="card-scan-bar" aria-hidden="true"></div>`
       : "";
 
@@ -4453,6 +4678,7 @@
             <button type="button" class="range-btn ${state.tokenRange === "today" ? "active" : ""}" data-range="today">${escapeHtml(dict.rangeToday)}</button>
             <button type="button" class="range-btn ${state.tokenRange === "last_7d" ? "active" : ""}" data-range="last_7d">${escapeHtml(dict.range7d)}</button>
             <button type="button" class="range-btn ${state.tokenRange === "last_30d" ? "active" : ""}" data-range="last_30d">${escapeHtml(dict.range30d)}</button>
+            <button type="button" class="range-btn ${state.tokenRange === "last_180d" ? "active" : ""}" data-range="last_180d">${escapeHtml(dict.range180d)}</button>
           </div>
         </div>
       </div>
@@ -4460,7 +4686,7 @@
       ${buildSourceTabsHtml(rangeData)}
     `;
 
-    if (state.tokenScanning && !state.tokenReport) {
+    if (isActiveRangeLoading()) {
       card.innerHTML = `
         ${headerHtml}
         ${buildAnalyticsSkeletonHtml(dict, metricLabel)}
@@ -4488,12 +4714,21 @@
           )}</button>`;
         }
       }
+      const emptyNotice =
+        state.tokenRange === "last_180d" && !isActiveRangeScanning()
+          ? getSmartRetentionNotice(
+              getEffectiveRetentionScopeForOverview(),
+              rangeData?.daily,
+              180
+            )
+          : null;
       card.innerHTML = `
         ${headerHtml}
         <div class="inline-state-box">
           <span>${escapeHtml(state.tokenRange === "today" && jumpBtnHtml ? dict.chartEmptyTodayHint : dict.tokensEmpty)}</span>
           ${jumpBtnHtml}
         </div>
+        ${buildRetentionHintBarHtml(emptyNotice, "analytics-retention-bar")}
       `;
       state.currentSeries = [];
       wireAnalyticsControls(card);
@@ -4598,6 +4833,16 @@
         fadeClass,
         clickableCache: !isModelMode && overallHitPct != null,
       })}
+      ${buildRetentionHintBarHtml(
+        state.tokenRange === "last_180d" && !isActiveRangeScanning()
+          ? getSmartRetentionNotice(
+              getEffectiveRetentionScopeForOverview(),
+              rangeData?.daily,
+              180
+            )
+          : null,
+        "analytics-retention-bar"
+      )}
     `;
 
     state.animateNextBars = false;
@@ -4825,49 +5070,17 @@
 
     card.querySelectorAll("[data-jump-range]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const target = btn.dataset.jumpRange;
-        if (!target || target === state.tokenRange) return;
-        const curActive = rangePills?.querySelector(".range-btn.active");
-        if (curActive) {
-          state.prevRangeThumbRect = {
-            left: curActive.offsetLeft,
-            top: curActive.offsetTop,
-            width: curActive.offsetWidth,
-            height: curActive.offsetHeight,
-          };
-        }
-        state.tokenRange = target;
-        state.selectedBarIdx = null;
-        state.animateNextBars = true;
-        state.animateNextModels = true;
-        renderHeroRibbon(state.view);
-        renderAnalyticsCard();
-        renderModelsView(state.view);
+        setTokenRange(btn.dataset.jumpRange, rangePills, false);
       });
     });
 
     card.querySelectorAll(".range-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        if (btn.dataset.range === state.tokenRange) return;
-        const curActive = rangePills?.querySelector(".range-btn.active");
-        if (curActive) {
-          state.prevRangeThumbRect = {
-            left: curActive.offsetLeft,
-            top: curActive.offsetTop,
-            width: curActive.offsetWidth,
-            height: curActive.offsetHeight,
-          };
-        }
-        state.tokenRange = btn.dataset.range;
-        state.selectedBarIdx = null;
-        state.animateNextBars = true;
-        state.animateNextModels = true;
-        renderHeroRibbon(state.view);
-        renderAnalyticsCard();
-        renderModelsView(state.view);
-        loadModelSpeedBadges(false);
+        setTokenRange(btn.dataset.range, rangePills, false);
       });
     });
+
+    wireRetentionHintBar(card);
 
     card.querySelectorAll(".source-pill").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -5415,17 +5628,35 @@
           ? dict.leaderboardAllScope
           : meta.shortName;
 
+    const activeTokenProv = getActiveTokenProviderArg();
+    const range180dScannedAt = state.token180dCache.get(activeTokenProv)?.scanned_at || "";
+    const activeScanning = isActiveRangeScanning();
+    const activeLoading = isActiveRangeLoading();
+    const leaderRetentionNotice =
+      state.tokenRange === "last_180d" && !activeScanning
+        ? getSmartRetentionNotice(
+            getEffectiveRetentionScopeForOverview(),
+            rangeData?.daily,
+            180
+          )
+        : null;
     const leaderContextKey = `${activePid}|${state.tokenScope}|${state.tokenRange}|${effectiveSrc}`;
     const leaderRenderKey = JSON.stringify([
       state.lang,
       leaderContextKey,
-      !!state.tokenScanning,
+      activeScanning,
+      activeLoading,
       !!state.tokenReport,
       state.tokenReport?.scanned_at || "",
+      range180dScannedAt,
       state.modelSpeedRangeLoaded,
+      state.modelSpeedModeLoaded,
       state.modelSpeedHiddenKey,
       state.modelSpeedLoadedAt,
       state.modelSpeedMap.size,
+      leaderRetentionNotice
+        ? `${leaderRetentionNotice.scopeKey}:${leaderRetentionNotice.items.map((i) => i.id).join(",")}`
+        : "",
       models,
     ]);
 
@@ -5437,24 +5668,42 @@
       state.lastLeaderRenderKey = leaderRenderKey;
       leaderCard.dataset.contextKey = leaderContextKey;
 
-      if (!models.length && state.tokenScanning && !state.tokenReport) {
+      const leaderRangePillsHtml = `
+        <div class="range-pills leader-range-pills" role="radiogroup" aria-label="Time Range">
+          <span class="seg-thumb light" aria-hidden="true"></span>
+          <button type="button" class="range-btn ${state.tokenRange === "today" ? "active" : ""}" data-range="today">${escapeHtml(dict.rangeToday)}</button>
+          <button type="button" class="range-btn ${state.tokenRange === "last_7d" ? "active" : ""}" data-range="last_7d">${escapeHtml(dict.range7d)}</button>
+          <button type="button" class="range-btn ${state.tokenRange === "last_30d" ? "active" : ""}" data-range="last_30d">${escapeHtml(dict.range30d)}</button>
+          <button type="button" class="range-btn ${state.tokenRange === "last_180d" ? "active" : ""}" data-range="last_180d">${escapeHtml(dict.range180d)}</button>
+        </div>
+      `;
+      const leaderScopeMetaHtml = activeScanning
+        ? `<span class="chip-scanning"><span class="scan-dot"></span><span>${escapeHtml(dict.updatingShort)}</span></span>`
+        : `<span class="leaderboard-scope-note" title="${escapeHtml(dict.leaderboardBadge(getRangeLabel(state.tokenRange), scopeLabel))}">${escapeHtml(dict.leaderboardScopeCompact(scopeLabel))}</span>`;
+
+      const leaderHeadHtml = `
+        <div class="card-head">
+          <div class="leaderboard-head-left">
+            <h2 class="card-title">${escapeHtml(dict.leaderboardTitle)}</h2>
+            ${leaderScopeMetaHtml}
+          </div>
+          <div class="leaderboard-head-controls">
+            ${leaderRangePillsHtml}
+          </div>
+        </div>
+      `;
+
+      if (!models.length && activeLoading) {
         leaderCard.innerHTML = `
           <div class="card-scan-bar" aria-hidden="true"></div>
-          <div class="card-head">
-            <h2 class="card-title">${escapeHtml(dict.leaderboardTitle)}</h2>
-            <span class="chip-scanning">
-              <span class="scan-dot"></span>
-              <span>${escapeHtml(`${dict.scanningShort} · ${scopeLabel}`)}</span>
-            </span>
-          </div>
+          ${leaderHeadHtml}
           ${buildLeaderboardSkeletonHtml(dict)}
         `;
       } else if (!models.length) {
         leaderCard.innerHTML = `
-          <div class="card-head">
-            <h2 class="card-title">${escapeHtml(dict.leaderboardTitle)}</h2>
-            <span class="chip-muted">${escapeHtml(dict.leaderboardBadge(getRangeLabel(state.tokenRange), scopeLabel))}</span>
-          </div>
+          ${activeScanning ? `<div class="card-scan-bar" aria-hidden="true"></div>` : ""}
+          ${leaderHeadHtml}
+          ${buildRetentionHintBarHtml(leaderRetentionNotice, "leader-retention-bar")}
           <div class="inline-state-box">
             <span>${escapeHtml(dict.tokensEmpty)}</span>
           </div>
@@ -5500,19 +5749,14 @@
           })
           .join("");
 
-        const leaderScanBar = state.tokenScanning
+        const leaderScanBar = activeScanning
           ? `<div class="card-scan-bar" aria-hidden="true"></div>`
           : "";
-        const leaderHeadRight = state.tokenScanning
-          ? `<span class="chip-scanning"><span class="scan-dot"></span><span>${escapeHtml(dict.updatingShort)}</span></span>`
-          : `<span class="chip-muted">${escapeHtml(dict.leaderboardBadge(getRangeLabel(state.tokenRange), scopeLabel))}</span>`;
 
         leaderCard.innerHTML = `
           ${leaderScanBar}
-          <div class="card-head">
-            <h2 class="card-title">${escapeHtml(dict.leaderboardTitle)}</h2>
-            ${leaderHeadRight}
-          </div>
+          ${leaderHeadHtml}
+          ${buildRetentionHintBarHtml(leaderRetentionNotice, "leader-retention-bar")}
           <div class="scroll-stack ${fadeClass}">${rows}</div>
         `;
         const stack = leaderCard.querySelector(".scroll-stack");
@@ -5520,6 +5764,26 @@
           stack.scrollTop = prevScrollTop;
         }
       }
+
+      const leaderRangePills = leaderCard.querySelector(".leader-range-pills");
+      if (leaderRangePills) {
+        const thumb = leaderRangePills.querySelector(".seg-thumb");
+        const activeBtn = leaderRangePills.querySelector(".range-btn.active");
+        syncHorizontalThumb(
+          leaderRangePills,
+          activeBtn,
+          thumb,
+          state.prevLeaderRangeThumbRect,
+          !state.prevLeaderRangeThumbRect
+        );
+        state.prevLeaderRangeThumbRect = null;
+        leaderRangePills.querySelectorAll(".range-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            setTokenRange(btn.dataset.range, leaderRangePills, true);
+          });
+        });
+      }
+      wireRetentionHintBar(leaderCard);
     }
 
     if (state.activeView === "models") {
@@ -5890,7 +6154,9 @@
       btn.disabled = isVisible && visibleProvs.length <= 1;
       btn.title = pState?.detected_path
         ? `${meta.name} · ${pState.detected_path}`
-        : `${meta.name} · ${dict.cliNotDetected}`;
+        : isLocalTokenOnlyMode(pState?.snapshot)
+          ? `${meta.name} · ${meta.poolsBadge} (${meta.logHint})`
+          : `${meta.name} · ${dict.cliNotDetected}`;
     });
 
     const uninstalledVisible = visibleProvs.filter((pid) => {
@@ -5969,7 +6235,422 @@
           : dict.cliPathsSummaryAuto(detectedCount, PROVIDERS.length);
     }
 
+    renderSettingsRetentionRow();
     renderUpdateSection(view);
+  }
+
+  // ==================== >30D CLI SESSION RETENTION GUIDANCE (READ-ONLY) ====================
+  function getRetentionIconSrc(cliId) {
+    if (cliId === "gemini") return "./icons/antigravity-color.svg";
+    if (cliId === "claude") return "./icons/claude-color.svg";
+    if (cliId === "codebuddy") return "./icons/codebuddy-color.svg";
+    if (cliId === "qoder") return "./icons/qoder-color.svg";
+    return "./icons/antigravity-color.svg";
+  }
+
+  function isRetentionItemPresent(item) {
+    if (!item) return false;
+    if (item.installed_or_present) return true;
+    // Gemini CLI is separate from Antigravity IDE; rely on Rust's ~/.gemini/tmp or settings.json check.
+    if (item.id === "gemini") return false;
+    const pState = getProviderState(state.view, item.provider_id);
+    return Boolean(pState?.detected_path);
+  }
+
+  function isRetentionItemAttention(item) {
+    return Boolean(
+      item &&
+        item.effective_days != null &&
+        item.effective_days <= 30 &&
+        isRetentionItemPresent(item)
+    );
+  }
+
+  function getRetentionItemsForScope(scopeKey) {
+    const list = Array.isArray(state.cliRetentionList) ? state.cliRetentionList : [];
+    if (!list.length) return [];
+    const hidden = getHiddenProviders(state.view);
+    if (scopeKey === "all") {
+      return list.filter((item) => !hidden.includes(item.provider_id));
+    }
+    if (scopeKey === "gemini") {
+      return list.filter((item) => item.id === "gemini");
+    }
+    if (scopeKey === "antigravity") {
+      return list.filter((item) => item.id === "gemini");
+    }
+    if (scopeKey === "claude" || scopeKey === "codebuddy" || scopeKey === "qoder") {
+      return list.filter((item) => item.id === scopeKey);
+    }
+    return [];
+  }
+
+  function getEffectiveRetentionScopeForOverview() {
+    if (state.tokenScope === "all") {
+      return getEffectiveTokenSource();
+    }
+    const active = getActiveProvider();
+    if (active === "antigravity" && state.tokenSource === "gemini") {
+      return "gemini";
+    }
+    return active;
+  }
+
+  function hasTokensOlderThan30Days(daily, scopeKey) {
+    if (!Array.isArray(daily) || daily.length <= 30) return true;
+    const older = daily.slice(0, daily.length - 30);
+    let sum = 0;
+    for (const pt of older) {
+      if (!pt) continue;
+      if (scopeKey === "all") {
+        sum += pt.totals?.total_tokens || 0;
+      } else if (scopeKey === "antigravity") {
+        sum += (pt.antigravity?.total_tokens || 0) + (pt.gemini?.total_tokens || 0);
+      } else {
+        sum += getSourceTotalsByKey(pt, scopeKey)?.total_tokens || 0;
+      }
+      if (sum > 0) return true;
+    }
+    return false;
+  }
+
+  function isRetentionScopeDismissed(scopeKey) {
+    return Boolean(state.retentionDismissedScopes && state.retentionDismissedScopes[scopeKey]);
+  }
+
+  function dismissRetentionScope(scopeKey) {
+    if (!scopeKey) return;
+    state.retentionDismissedScopes = {
+      ...(state.retentionDismissedScopes || {}),
+      [scopeKey]: true,
+    };
+    persistRetentionDismissedScopes(state.retentionDismissedScopes);
+    if (state.view) {
+      renderAnalyticsCard();
+      renderModelsView(state.view);
+    }
+    renderShareRetentionBar();
+  }
+
+  function getSmartRetentionNotice(scopeKey, daily, windowDays) {
+    if (windowDays <= 30) return null;
+    if (!Array.isArray(state.cliRetentionList)) {
+      if (!state.cliRetentionLoading) {
+        loadCliRetentionStatus(false);
+      }
+      return null;
+    }
+    if (isRetentionScopeDismissed(scopeKey)) return null;
+    if (Array.isArray(daily) && daily.length > 30 && hasTokensOlderThan30Days(daily, scopeKey)) {
+      return null;
+    }
+    const attention = getRetentionItemsForScope(scopeKey).filter(isRetentionItemAttention);
+    if (!attention.length) return null;
+    return { scopeKey, items: attention };
+  }
+
+  function buildRetentionHintBarInnerHtml(notice) {
+    if (!notice || !notice.items?.length) return "";
+    const dict = t();
+    const items = notice.items;
+    const text =
+      items.length === 1
+        ? dict.retentionHintSingle(items[0].label, items[0].effective_days || 30)
+        : dict.retentionHintMulti(items.map((i) => i.label).join(" · "));
+    return `
+      <span class="retention-hint-copy" title="${escapeHtml(text)}">
+        <span class="retention-hint-dot" aria-hidden="true"></span>
+        <span class="retention-hint-text">${escapeHtml(text)}</span>
+      </span>
+      <span class="retention-hint-actions">
+        <button type="button" class="retention-guide-btn" data-open-retention-guide="${escapeHtml(notice.scopeKey)}">${escapeHtml(dict.retentionGuideBtn)}</button>
+        <button type="button" class="retention-dismiss-btn" data-dismiss-retention="${escapeHtml(notice.scopeKey)}" title="${escapeHtml(dict.retentionDismissTitle)}" aria-label="${escapeHtml(dict.retentionDismissTitle)}">
+          <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true">
+            <path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+        </button>
+      </span>
+    `;
+  }
+
+  function buildRetentionHintBarHtml(notice, extraClass) {
+    if (!notice || !notice.items?.length) return "";
+    return `<div class="retention-hint-bar ${extraClass || ""}" role="note">${buildRetentionHintBarInnerHtml(notice)}</div>`;
+  }
+
+  function wireRetentionHintBar(container) {
+    if (!container) return;
+    container.querySelectorAll("[data-open-retention-guide]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openRetentionGuideModal(btn.dataset.openRetentionGuide || "all");
+      });
+    });
+    container.querySelectorAll("[data-dismiss-retention]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        dismissRetentionScope(btn.dataset.dismissRetention || "all");
+      });
+    });
+  }
+
+  function renderShareRetentionBar() {
+    const bar = $("share-retention-bar");
+    if (!bar) return;
+    const winDays =
+      state.shareRange === "180d" ? 180 : state.shareRange === "90d" ? 90 : 30;
+    if (
+      winDays <= 30 ||
+      state.heatmapScanning ||
+      !heatmapSupportsRange(state.heatmapReport, state.shareRange)
+    ) {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
+      return;
+    }
+    const allDaily = Array.isArray(state.heatmapReport?.daily) ? state.heatmapReport.daily : [];
+    const sliced = allDaily.length > winDays ? allDaily.slice(allDaily.length - winDays) : allDaily;
+    const notice = getSmartRetentionNotice(state.shareScope, sliced, winDays);
+    if (!notice) {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
+      return;
+    }
+    bar.innerHTML = buildRetentionHintBarInnerHtml(notice);
+    bar.classList.remove("hidden");
+    wireRetentionHintBar(bar);
+  }
+
+  function renderSettingsRetentionRow() {
+    const subEl = $("sub-cli-retention");
+    const badgeEl = $("badge-cli-retention");
+    if (!subEl) return;
+    const dict = t();
+    if (!Array.isArray(state.cliRetentionList)) {
+      subEl.textContent = dict.retentionSettingsSubLoading;
+      if (badgeEl) {
+        badgeEl.classList.add("hidden");
+        badgeEl.textContent = "";
+      }
+      return;
+    }
+    const attention = getRetentionItemsForScope("all").filter(isRetentionItemAttention);
+    if (attention.length > 0) {
+      subEl.textContent = dict.retentionSettingsSubWarn(
+        attention.map((i) => i.label).join(" · ")
+      );
+      if (badgeEl) {
+        badgeEl.textContent = dict.retentionSettingsBadgeWarn(attention.length);
+        badgeEl.className = "retention-summary-pill tone-warn";
+      }
+    } else {
+      subEl.textContent = dict.retentionSettingsSubOk;
+      if (badgeEl) {
+        badgeEl.textContent = dict.retentionSettingsBadgeOk;
+        badgeEl.className = "retention-summary-pill tone-ok";
+      }
+    }
+  }
+
+  function renderRetentionGuideModal() {
+    const body = $("retention-modal-body");
+    const recheckBtn = $("btn-retention-recheck");
+    if (!body) return;
+    const dict = t();
+    if (recheckBtn) {
+      recheckBtn.textContent = state.cliRetentionLoading
+        ? dict.retentionModalRechecking
+        : dict.retentionModalRecheck;
+      recheckBtn.disabled = state.cliRetentionLoading;
+    }
+    const list = Array.isArray(state.cliRetentionList) ? [...state.cliRetentionList] : [];
+    const focus = state.retentionModalFocusScope || "all";
+    const matchesFocus = (item) =>
+      focus !== "all" &&
+      (item.id === focus ||
+        item.provider_id === focus ||
+        (focus === "antigravity" && item.id === "gemini"));
+
+    list.sort((a, b) => {
+      const af = matchesFocus(a) ? 0 : 1;
+      const bf = matchesFocus(b) ? 0 : 1;
+      if (af !== bf) return af - bf;
+      const aa = isRetentionItemAttention(a) ? 0 : 1;
+      const ba = isRetentionItemAttention(b) ? 0 : 1;
+      if (aa !== ba) return aa - ba;
+      const ap = isRetentionItemPresent(a) ? 0 : 1;
+      const bp = isRetentionItemPresent(b) ? 0 : 1;
+      return ap - bp;
+    });
+
+    const cardsHtml = list
+      .map((item) => {
+        const present = isRetentionItemPresent(item);
+        const attention = isRetentionItemAttention(item);
+        let badgeText = dict.retentionBadgeNotFound;
+        let badgeCls = "badge-muted";
+        if (present) {
+          if (item.status === "unlimited") {
+            badgeText = dict.retentionBadgeUnlimited;
+            badgeCls = "badge-ok";
+          } else if (item.status === "extended" && item.effective_days) {
+            badgeText = dict.retentionBadgeExtended(item.effective_days);
+            badgeCls = "badge-ok";
+          } else if (item.status === "limited_default") {
+            badgeText = dict.retentionBadgeDefault(item.effective_days || 30);
+            badgeCls = "badge-warn";
+          } else {
+            badgeText = dict.retentionBadgeCustom(item.effective_days || 30);
+            badgeCls = "badge-warn";
+          }
+        }
+        const noteText =
+          item.id === "gemini"
+            ? dict.retentionNoteGemini
+            : item.id === "qoder"
+              ? dict.retentionNoteQoder
+              : dict.retentionNoteZeroReject;
+        const cmdRowHtml = item.cli_command
+          ? `
+            <div class="retention-cmd-row">
+              <code class="retention-cmd-code">${escapeHtml(item.cli_command)}</code>
+              <button type="button" class="pill-btn-light pill-btn-sm" data-retention-copy-cmd="${escapeHtml(item.id)}">${escapeHtml(dict.retentionCopyCmdBtn)}</button>
+            </div>
+          `
+          : "";
+        const openBtnLabel = item.settings_exists
+          ? dict.retentionRevealFileBtn
+          : dict.retentionOpenDirBtn;
+        const missingFileNote =
+          present && !item.settings_exists
+            ? `<div class="retention-cli-note">${escapeHtml(dict.retentionFileNotCreated)}</div>`
+            : "";
+
+        return `
+          <div class="retention-cli-card ${attention ? "is-attention" : ""} ${!present ? "is-muted" : ""}">
+            <div class="retention-cli-head">
+              <div class="retention-cli-id">
+                <img class="cli-mini-logo" src="${escapeHtml(getRetentionIconSrc(item.id))}" width="15" height="15" alt="" />
+                <span class="retention-cli-name">${escapeHtml(item.label)}</span>
+                <span class="retention-cli-path" title="${escapeHtml(item.settings_path)}">${escapeHtml(item.display_path)}</span>
+              </div>
+              <span class="retention-status-badge ${badgeCls}">${escapeHtml(badgeText)}</span>
+            </div>
+            <div class="retention-cli-note">${escapeHtml(noteText)}</div>
+            ${missingFileNote}
+            ${cmdRowHtml}
+            <div class="retention-code-box">
+              <pre class="retention-code-pre">${escapeHtml(item.snippet_json)}</pre>
+            </div>
+            <div class="retention-card-actions">
+              <div class="retention-card-action-group">
+                <button type="button" class="pill-btn-light pill-btn-sm" data-retention-copy-json="${escapeHtml(item.id)}">${escapeHtml(dict.retentionCopyJsonBtn)}</button>
+                <button type="button" class="pill-btn-light pill-btn-sm" data-retention-open="${escapeHtml(item.id)}">${escapeHtml(openBtnLabel)}</button>
+              </div>
+              <span class="retention-action-feedback" data-retention-feedback="${escapeHtml(item.id)}"></span>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    body.innerHTML = `
+      <div class="retention-modal-callout">
+        <strong>${escapeHtml(dict.retentionModalCalloutLead)}</strong>
+        <span>${escapeHtml(dict.retentionModalCalloutBody)}</span>
+      </div>
+      <div class="retention-cli-list">${cardsHtml}</div>
+      <div class="retention-modal-footer-note">${escapeHtml(dict.retentionFooterOthers)}</div>
+    `;
+
+    const byId = new Map(list.map((i) => [i.id, i]));
+    body.querySelectorAll("[data-retention-copy-json]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const item = byId.get(btn.dataset.retentionCopyJson);
+        if (!item) return;
+        const ok = await copyTextToClipboard(item.snippet_json);
+        if (ok) {
+          const orig = btn.textContent;
+          btn.textContent = dict.copiedShort;
+          setTimeout(() => {
+            btn.textContent = orig;
+          }, 1400);
+        }
+      });
+    });
+    body.querySelectorAll("[data-retention-copy-cmd]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const item = byId.get(btn.dataset.retentionCopyCmd);
+        if (!item?.cli_command) return;
+        const ok = await copyTextToClipboard(item.cli_command);
+        if (ok) {
+          const orig = btn.textContent;
+          btn.textContent = dict.copiedShort;
+          setTimeout(() => {
+            btn.textContent = orig;
+          }, 1400);
+        }
+      });
+    });
+    body.querySelectorAll("[data-retention-open]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.retentionOpen;
+        const fb = body.querySelector(`[data-retention-feedback="${CSS.escape(id)}"]`);
+        if (fb) fb.textContent = "";
+        try {
+          await invoke("open_cli_retention_settings", { cliId: id });
+        } catch (err) {
+          if (fb) fb.textContent = String(err || "");
+        }
+      });
+    });
+  }
+
+  function openRetentionGuideModal(focusScope = "all") {
+    const modal = $("retention-guide-modal");
+    if (!modal) return;
+    state.retentionModalOpen = true;
+    state.retentionModalFocusScope = focusScope || "all";
+    modal.classList.remove("hidden");
+    renderRetentionGuideModal();
+    loadCliRetentionStatus(true);
+  }
+
+  function closeRetentionGuideModal() {
+    const modal = $("retention-guide-modal");
+    state.retentionModalOpen = false;
+    if (modal) modal.classList.add("hidden");
+  }
+
+  async function loadCliRetentionStatus(force = false) {
+    if (state.cliRetentionLoading) return;
+    if (
+      !force &&
+      Array.isArray(state.cliRetentionList) &&
+      Date.now() - state.cliRetentionLoadedAt < RETENTION_TTL_MS
+    ) {
+      return;
+    }
+    state.cliRetentionLoading = true;
+    if (state.retentionModalOpen) renderRetentionGuideModal();
+    try {
+      const list = await invoke("inspect_cli_session_retention");
+      if (Array.isArray(list)) {
+        state.cliRetentionList = list;
+        state.cliRetentionLoadedAt = Date.now();
+      }
+    } catch {
+      // Pure advisory check — ignore errors gracefully
+    } finally {
+      state.cliRetentionLoading = false;
+      if (state.view) {
+        if (state.tokenRange === "last_180d") {
+          renderAnalyticsCard();
+          renderModelsView(state.view);
+        }
+        renderSettingsRetentionRow();
+      }
+      renderShareRetentionBar();
+      if (state.retentionModalOpen) renderRetentionGuideModal();
+    }
   }
 
   const TOAST_DURATION_MS = 6500;
@@ -6782,8 +7463,19 @@
     return null;
   }
 
+  function heatmapSupportsRange(report, range) {
+    if (!report) return false;
+    if (range !== "180d") return true;
+    const days =
+      Number(report.days_scanned) ||
+      (Array.isArray(report.daily) ? report.daily.length : 0);
+    return days >= 180;
+  }
+
   function isShareInitialScan() {
-    return Boolean(state.heatmapScanning && !state.heatmapReport);
+    return Boolean(
+      state.heatmapScanning && !heatmapSupportsRange(state.heatmapReport, state.shareRange)
+    );
   }
 
   function syncShareActionButtons() {
@@ -6814,7 +7506,9 @@
     }
 
     const initialScan = isShareInitialScan();
-    const swrUpdating = Boolean(state.heatmapScanning && state.heatmapReport);
+    const swrUpdating = Boolean(
+      state.heatmapScanning && heatmapSupportsRange(state.heatmapReport, state.shareRange)
+    );
     const prog = state.heatmapScanProgress;
     const total = Math.max(1, Number(prog?.total) || PROVIDERS.length);
     const done = Math.max(0, Math.min(total, Number(prog?.completed) || 0));
@@ -6886,8 +7580,12 @@
       }
     }
 
+    const usableReport = heatmapSupportsRange(state.heatmapReport, state.shareRange)
+      ? state.heatmapReport
+      : null;
+
     window.VibeBarShareCard.drawCard(canvas, {
-      report: state.heatmapReport,
+      report: usableReport,
       scope: state.shareScope,
       range: state.shareRange,
       theme: state.shareTheme,
@@ -6969,6 +7667,7 @@
 
     syncShareThumbs(immediateThumbs);
     syncShareOverlays();
+    renderShareRetentionBar();
     drawShareCanvasFrame();
     syncShareAnimLoop();
   }
@@ -6985,7 +7684,7 @@
     if (!force && state.heatmapScanning) return Promise.resolve();
     const seq = ++state.heatmapScanSeq;
     let liveResolved = false;
-    const startedWithoutReport = !state.heatmapReport;
+    const startedWithoutReport = !heatmapSupportsRange(state.heatmapReport, state.shareRange);
     state.heatmapScanning = true;
     state.heatmapScanProgress = {
       scan_id: 0,
@@ -7023,7 +7722,7 @@
       .then((report) => {
         liveResolved = true;
         if (state.heatmapScanSeq !== seq) return;
-        const wasSkeleton = !state.heatmapReport;
+        const wasSkeleton = !heatmapSupportsRange(state.heatmapReport, state.shareRange);
         state.heatmapReport = report;
         state.heatmapStale = false;
         state.heatmapLastLiveAt = Date.now();
@@ -7192,7 +7891,7 @@
 
   function mapTokenRangeToMetricsRange(tokenRange) {
     if (tokenRange === "today") return "today";
-    if (tokenRange === "last_30d") return "30d";
+    if (tokenRange === "last_30d" || tokenRange === "last_180d") return "30d";
     return "7d";
   }
 
@@ -7213,7 +7912,21 @@
       parts.push(`TTFT ${approx}${ttftStr}`);
     }
     if (!parts.length) return "";
-    return `<span class="model-speed-badge" title="${escapeHtml(parts.join(" · "))}">${escapeHtml(parts.join(" · "))}</span>`;
+    const is180d = state.tokenRange === "last_180d";
+    const compactParts = [];
+    if (tpsStr) {
+      const approx = info.tps_precision === "estimated" ? "≈" : "";
+      compactParts.push(`${approx}${tpsStr} tok/s`);
+    }
+    if (ttftStr) {
+      const approx = info.ttft_precision === "estimated" ? "≈" : "";
+      compactParts.push(`${approx}${ttftStr}`);
+    }
+    const text = is180d ? `${compactParts.join(" · ")} · 30D` : parts.join(" · ");
+    const title = is180d
+      ? `${t().modelSpeed30dNote} · ${parts.join(" · ")}`
+      : parts.join(" · ");
+    return `<span class="model-speed-badge" title="${escapeHtml(title)}">${escapeHtml(text)}</span>`;
   }
 
   async function loadModelSpeedBadges(force = false) {
@@ -8482,6 +9195,9 @@
     if (nextView !== "share") {
       stopShareAnimLoop();
     }
+    if (nextView === "settings") {
+      loadCliRetentionStatus(false);
+    }
     if (nextView === "overview") {
       syncOverviewThumbs(true);
     } else if (nextView === "models" && prevView !== "models" && state.view) {
@@ -8489,6 +9205,9 @@
       loadModelSpeedBadges(false);
     } else if (nextView === "share") {
       renderShareView(true);
+      if (state.shareRange === "90d" || state.shareRange === "180d") {
+        loadCliRetentionStatus(false);
+      }
       const needsRefresh =
         !state.heatmapReport ||
         state.heatmapStale ||
@@ -8610,10 +9329,93 @@
 
   const SKELETON_MIN_HOLD_MS = 240;
 
+  const TOKEN_180D_TTL_MS = 150_000;
+
+  function loadTokenRange180d(explicitProvider, options = {}) {
+    const providerArg = explicitProvider || getActiveTokenProviderArg();
+    const cached = state.token180dCache.get(providerArg);
+    const isFresh = cached && Date.now() - cached.loadedAt < TOKEN_180D_TTL_MS;
+    if (!options.force && isFresh) {
+      return Promise.resolve(cached.summary);
+    }
+    const seq = ++state.token180dScanSeq;
+    state.token180dScanning = true;
+    state.tokenError = null;
+    if (state.tokenRange === "last_180d" && state.view && !options.skipInitialRender) {
+      renderTokenSections();
+    }
+    return invoke("get_token_usage_range", {
+      provider: providerArg,
+      days: 180,
+      force: !!options.force,
+    })
+      .then((res) => {
+        if (state.token180dScanSeq !== seq) return;
+        if (res && res.summary) {
+          state.token180dCache.set(providerArg, {
+            summary: res.summary,
+            scanned_at: res.scanned_at || new Date().toISOString(),
+            loadedAt: Date.now(),
+          });
+        }
+        state.token180dScanning = false;
+        if (state.tokenRange === "last_180d" && state.view) {
+          state.selectedBarIdx = null;
+          renderTokenSections();
+        }
+      })
+      .catch((err) => {
+        if (state.token180dScanSeq !== seq) return;
+        state.token180dScanning = false;
+        state.tokenError = String(err);
+        if (state.tokenRange === "last_180d" && state.view) {
+          renderTokenSections();
+        }
+      });
+  }
+
+  function setTokenRange(nextRange, sourcePillsEl, isLeader = false) {
+    if (!nextRange || nextRange === state.tokenRange) return;
+    const curActive = sourcePillsEl?.querySelector(".range-btn.active");
+    if (curActive) {
+      const rect = {
+        left: curActive.offsetLeft,
+        top: curActive.offsetTop,
+        width: curActive.offsetWidth,
+        height: curActive.offsetHeight,
+      };
+      if (isLeader) {
+        state.prevLeaderRangeThumbRect = rect;
+      } else {
+        state.prevRangeThumbRect = rect;
+      }
+    }
+    state.tokenRange = nextRange;
+    state.selectedBarIdx = null;
+    state.animateNextBars = true;
+    state.animateNextModels = true;
+    if (nextRange === "last_180d") {
+      loadTokenRange180d(undefined, { force: false, skipInitialRender: true });
+      loadCliRetentionStatus(false);
+    }
+    if (state.view) {
+      renderHeroRibbon(state.view);
+      renderAnalyticsCard();
+      renderModelsView(state.view);
+    }
+    loadModelSpeedBadges(false);
+  }
+
   function scanLocalTokens(explicitProvider, options = {}) {
     const providerArg =
       explicitProvider ||
       (state.tokenScope === "all" ? "all" : getActiveProvider());
+    if (state.tokenRange === "last_180d") {
+      loadTokenRange180d(providerArg, {
+        force: !!options.force,
+        skipInitialRender: true,
+      });
+    }
     const seq = ++state.tokenScanSeq;
     const scopeChanged = providerArg !== state.lastTokenScopeKey;
     state.lastTokenScopeKey = providerArg;
@@ -8979,6 +9781,17 @@
         if (!nextRange || nextRange === state.shareRange) return;
         state.shareRange = nextRange;
         state.shareRangeLocked = true;
+        if (nextRange === "90d" || nextRange === "180d") {
+          loadCliRetentionStatus(false);
+        }
+        if (
+          nextRange === "180d" &&
+          !heatmapSupportsRange(state.heatmapReport, "180d") &&
+          !state.heatmapScanning
+        ) {
+          loadHeatmapUsage(true);
+          return;
+        }
         renderShareView(false);
       });
     });
@@ -9113,6 +9926,29 @@
         syncChromeStatus(state.view);
       }
     });
+
+    const openRetentionGuideBtn = $("btn-open-retention-guide");
+    if (openRetentionGuideBtn) {
+      openRetentionGuideBtn.addEventListener("click", () => {
+        openRetentionGuideModal("all");
+      });
+    }
+    const retentionCloseBtn = $("btn-retention-close");
+    if (retentionCloseBtn) {
+      retentionCloseBtn.addEventListener("click", () => closeRetentionGuideModal());
+    }
+    const retentionRecheckBtn = $("btn-retention-recheck");
+    if (retentionRecheckBtn) {
+      retentionRecheckBtn.addEventListener("click", () => loadCliRetentionStatus(true));
+    }
+    const retentionBackdrop = $("retention-guide-modal");
+    if (retentionBackdrop) {
+      retentionBackdrop.addEventListener("click", (e) => {
+        if (e.target === retentionBackdrop) {
+          closeRetentionGuideModal();
+        }
+      });
+    }
 
     $("btn-refresh").addEventListener("click", () => handleManualRefresh());
 
@@ -9603,6 +10439,10 @@
         return;
       }
       if (e.key === "Escape") {
+        if (state.retentionModalOpen) {
+          closeRetentionGuideModal();
+          return;
+        }
         if (document.activeElement?.tagName === "SELECT") {
           return;
         }

@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 pub(crate) const SCAN_DAYS: i64 = 30;
-/// 14 full ISO weeks (98 days) cleanly covers both 30D (5 ISO weeks) and 90D (13 ISO weeks)
-/// in the Share Studio while keeping full-history disk scans fast.
-pub const HEATMAP_SCAN_DAYS: i64 = 98;
-pub const HEATMAP_SCHEMA_VERSION: u32 = 7;
+pub const LONG_RANGE_DAYS: i64 = 180;
+/// 27 full ISO weeks (189 days) cleanly covers 30D (5 ISO weeks), 90D (13 ISO weeks),
+/// 180D (26 ISO weeks = 176..182 days) in Share Studio, and exact 180-day Overview/Models ranges.
+pub const HEATMAP_SCAN_DAYS: i64 = 189;
+pub const HEATMAP_SCHEMA_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TokenTotals {
@@ -145,6 +146,15 @@ pub struct LocalTokenUsageReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalTokenRangeReport {
+    pub provider_filter: String,
+    pub days: u32,
+    pub scanned_at: String,
+    pub scan_duration_ms: u64,
+    pub summary: RangeUsageSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeatmapDayPoint {
     pub date: String,
     pub totals: TokenTotals,
@@ -181,6 +191,8 @@ pub struct HeatmapUsageReport {
     pub models_30d: Vec<ModelUsageRow>,
     #[serde(default)]
     pub models_90d: Vec<ModelUsageRow>,
+    #[serde(default)]
+    pub models_180d: Vec<ModelUsageRow>,
 }
 
 #[derive(Debug, Clone)]
@@ -1423,6 +1435,7 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
             });
     }
 
+    let per_source_limit = if days > SCAN_DAYS { 12 } else { 8 };
     let mut models: Vec<ModelUsageRow> = Vec::new();
     for mut rows in by_source_models.into_values() {
         rows.sort_by(|a, b| {
@@ -1431,7 +1444,7 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
                 .cmp(&a.totals.total_tokens)
                 .then_with(|| a.model.cmp(&b.model))
         });
-        rows.truncate(8);
+        rows.truncate(per_source_limit);
         models.extend(rows);
     }
     models.sort_by(|a, b| {
@@ -2081,6 +2094,15 @@ pub(crate) fn aggregate_top_models(
     start_date: NaiveDate,
     today: NaiveDate,
 ) -> Vec<ModelUsageRow> {
+    aggregate_top_models_with_limit(events, start_date, today, 8)
+}
+
+pub(crate) fn aggregate_top_models_with_limit(
+    events: &[UsageEvent],
+    start_date: NaiveDate,
+    today: NaiveDate,
+    per_source_limit: usize,
+) -> Vec<ModelUsageRow> {
     let mut by_model: HashMap<(String, String), TokenTotals> = HashMap::new();
     for ev in events {
         if ev.local_date < start_date || ev.local_date > today {
@@ -2112,7 +2134,7 @@ pub(crate) fn aggregate_top_models(
                 .cmp(&a.totals.total_tokens)
                 .then_with(|| a.model.cmp(&b.model))
         });
-        rows.truncate(8);
+        rows.truncate(per_source_limit);
         models.extend(rows);
     }
     models.sort_by(|a, b| {
@@ -2361,6 +2383,12 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
         daily: aggregate_heatmap_daily(&events, today, HEATMAP_SCAN_DAYS),
         models_30d: aggregate_top_models(&events, today - ChronoDuration::days(29), today),
         models_90d: aggregate_top_models(&events, iso_weeks_start_date(today, 13), today),
+        models_180d: aggregate_top_models_with_limit(
+            &events,
+            iso_weeks_start_date(today, 26),
+            today,
+            12,
+        ),
     }
 }
 
@@ -2636,6 +2664,19 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
         let events = vec![
             UsageEvent {
+                local_date: today - ChronoDuration::days(150),
+                source: "kimi",
+                model: "kimi-k2.5".to_string(),
+                totals: TokenTotals {
+                    input_tokens: 2000,
+                    cached_input_tokens: 8000,
+                    output_tokens: 1200,
+                    reasoning_tokens: 300,
+                    total_tokens: 11500,
+                    turns: 4,
+                },
+            },
+            UsageEvent {
                 local_date: today - ChronoDuration::days(60),
                 source: "claude",
                 model: "claude-opus-4-6".to_string(),
@@ -2701,6 +2742,22 @@ mod tests {
         assert_eq!(m90.len(), 3);
         assert_eq!(m90[0].model, "claude-opus-4-6");
         assert_eq!(m90[0].totals.total_tokens, 10500);
+
+        let m180 = aggregate_top_models_with_limit(
+            &events,
+            iso_weeks_start_date(today, 26),
+            today,
+            12,
+        );
+        assert_eq!(m180.len(), 4);
+        assert_eq!(m180[0].model, "kimi-k2.5");
+        assert_eq!(m180[0].totals.total_tokens, 11500);
+
+        let older150 = daily
+            .iter()
+            .find(|d| d.date == "2026-07-04")
+            .expect("150 days prior should be present");
+        assert_eq!(older150.kimi.total_tokens, 11500);
     }
 
     #[test]
@@ -2920,12 +2977,13 @@ mod tests {
         let hm = scan_heatmap_token_usage();
         let hm_sum: u64 = hm.daily.iter().map(|d| d.totals.total_tokens).sum();
         println!(
-            "98D HEATMAP ({}ms): days={} total_tokens={} models_30d={} models_90d={}",
+            "189D HEATMAP ({}ms): days={} total_tokens={} models_30d={} models_90d={} models_180d={}",
             hm.scan_duration_ms,
             hm.daily.len(),
             hm_sum,
             hm.models_30d.len(),
-            hm.models_90d.len()
+            hm.models_90d.len(),
+            hm.models_180d.len()
         );
 
         let today_started = std::time::Instant::now();

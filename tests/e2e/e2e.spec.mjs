@@ -291,7 +291,93 @@ function installMockTauriInitScript(mockOptions = {}) {
 
   let launchAtLogin = false;
 
-  const makeRangeSummary = (mult) => ({
+  const emptyOlderSet = new Set(
+    Array.isArray(opts.emptyOlderThan30dProviders) ? opts.emptyOlderThan30dProviders : [],
+  );
+  const zeroTok = () => makeTotals(0, 0, 0, 0, 0, 0);
+
+  const makeCalendarDaily = (days, scale) => {
+    const baseNow = new Date(nowMs);
+    return Array.from({ length: days }, (_, i) => {
+      const daysAgo = days - 1 - i;
+      const isOlderThan30d = daysAgo >= 30;
+      const d = new Date(baseNow.getFullYear(), baseNow.getMonth(), baseNow.getDate());
+      d.setDate(d.getDate() - daysAgo);
+      const ds = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      const wave = (i % 7) + 1;
+      const agyTok =
+        isOlderThan30d && (emptyOlderSet.has("all") || emptyOlderSet.has("antigravity"))
+          ? zeroTok()
+          : makeTotals(
+              9_000 * wave * scale,
+              70_000 * wave * scale,
+              3_500 * wave * scale,
+              900 * wave * scale,
+              4 * wave,
+              1,
+            );
+      const codexTok =
+        isOlderThan30d && (emptyOlderSet.has("all") || emptyOlderSet.has("codex"))
+          ? zeroTok()
+          : makeTotals(
+              5_000 * wave * scale,
+              40_000 * wave * scale,
+              2_000 * wave * scale,
+              500 * wave * scale,
+              2 * wave,
+              1,
+            );
+      const claudeTok =
+        isOlderThan30d && (emptyOlderSet.has("all") || emptyOlderSet.has("claude"))
+          ? zeroTok()
+          : makeTotals(
+              4_000 * wave * scale,
+              30_000 * wave * scale,
+              1_500 * wave * scale,
+              400 * wave * scale,
+              2 * wave,
+              0,
+            );
+      const tot = makeTotals(
+        agyTok.input_tokens + codexTok.input_tokens + claudeTok.input_tokens,
+        agyTok.cached_input_tokens + codexTok.cached_input_tokens + claudeTok.cached_input_tokens,
+        agyTok.output_tokens + codexTok.output_tokens + claudeTok.output_tokens,
+        agyTok.reasoning_tokens + codexTok.reasoning_tokens + claudeTok.reasoning_tokens,
+        agyTok.turns + codexTok.turns + claudeTok.turns,
+        agyTok.sessions + codexTok.sessions + claudeTok.sessions,
+      );
+      return {
+        date: ds,
+        label: ds.slice(5),
+        total_tokens: tot.total_tokens,
+        antigravity_tokens: agyTok.total_tokens,
+        gemini_tokens: 0,
+        codex_tokens: codexTok.total_tokens,
+        claude_tokens: claudeTok.total_tokens,
+        grok_tokens: 0,
+        kimi_tokens: 0,
+        minimax_tokens: 0,
+        codebuddy_tokens: 0,
+        qoder_tokens: 0,
+        trae_tokens: 0,
+        commandcode_tokens: 0,
+        totals: tot,
+        antigravity: agyTok,
+        gemini: zeroTok(),
+        codex: codexTok,
+        claude: claudeTok,
+        grok: makeTotals(0, 0, 0, 0, 0, 0),
+        kimi: makeTotals(0, 0, 0, 0, 0, 0),
+        minimax: makeTotals(0, 0, 0, 0, 0, 0),
+        codebuddy: makeTotals(0, 0, 0, 0, 0, 0),
+        qoder: makeTotals(1_000 * wave * scale, 4_000 * wave * scale, 400 * wave * scale, 100 * wave * scale, wave, 0),
+        trae: makeTotals(900 * wave * scale, 3_500 * wave * scale, 350 * wave * scale, 120 * wave * scale, wave, 0),
+        commandcode: makeTotals(700 * wave * scale, 2_500 * wave * scale, 250 * wave * scale, 50 * wave * scale, wave, 0),
+      };
+    });
+  };
+
+  const makeRangeSummary = (mult, days = 7) => ({
     totals: makeTotals(120_000 * mult, 980_000 * mult, 45_000 * mult, 12_000 * mult, 48 * mult, 6 * mult),
     antigravity: makeTotals(60_000 * mult, 520_000 * mult, 22_000 * mult, 6_000 * mult, 20 * mult, 2 * mult),
     gemini: makeTotals(0, 0, 0, 0, 0, 0),
@@ -336,15 +422,7 @@ function installMockTauriInitScript(mockOptions = {}) {
         totals: makeTotals(2_500 * mult, 9_000 * mult, 900 * mult, 150 * mult, 2 * mult, 0),
       },
     ],
-    daily: Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(nowMs - (6 - i) * 86_400_000);
-      const ds = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-      return {
-        date: ds,
-        label: ds.slice(5),
-        totals: makeTotals(18_000 * (i + 1), 140_000 * (i + 1), 7_000 * (i + 1), 1_800 * (i + 1), 8 * (i + 1), 2),
-      };
-    }),
+    daily: makeCalendarDaily(days, 1),
   });
 
   const makeTokenReport = (providerFilter = "all") => ({
@@ -362,40 +440,70 @@ function installMockTauriInitScript(mockOptions = {}) {
     qoder_sessions: 4,
     trae_sessions: 3,
     commandcode_sessions: 2,
-    today: makeRangeSummary(1),
-    last_7d: makeRangeSummary(5),
-    last_30d: makeRangeSummary(18),
+    today: makeRangeSummary(1, 1),
+    last_7d: makeRangeSummary(5, 7),
+    last_30d: makeRangeSummary(18, 30),
   });
 
-  const makeHeatmapReport = () => ({
-    schema_version: 2,
-    today: todayStr,
-    days_scanned: 30,
-    scanned_at: nowIso,
-    scan_duration_ms: 18,
-    daily: Array.from({ length: 30 }, (_, i) => {
-      const d = new Date(nowMs - (29 - i) * 86_400_000);
-      const ds = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-      const base = (i % 7) + 1;
-      return {
-        date: ds,
-        totals: makeTotals(15_000 * base, 120_000 * base, 6_000 * base, 1_500 * base, 7 * base, 2),
-        antigravity: makeTotals(8_000 * base, 70_000 * base, 3_200 * base, 800 * base, 4 * base, 1),
-        gemini: makeTotals(0, 0, 0, 0, 0, 0),
-        codex: makeTotals(4_000 * base, 30_000 * base, 1_800 * base, 400 * base, 2 * base, 1),
-        claude: makeTotals(3_000 * base, 20_000 * base, 1_000 * base, 300 * base, 1 * base, 0),
-        grok: makeTotals(0, 0, 0, 0, 0, 0),
-        kimi: makeTotals(0, 0, 0, 0, 0, 0),
-        minimax: makeTotals(0, 0, 0, 0, 0, 0),
-        codebuddy: makeTotals(0, 0, 0, 0, 0, 0),
-        qoder: makeTotals(1_000 * base, 4_000 * base, 400 * base, 100 * base, 1 * base, 0),
-        trae: makeTotals(900 * base, 3_500 * base, 350 * base, 120 * base, 1 * base, 0),
-        commandcode: makeTotals(700 * base, 2_500 * base, 250 * base, 50 * base, 1 * base, 0),
-      };
-    }),
-    models_30d: makeRangeSummary(18).models,
-    models_90d: makeRangeSummary(40).models,
-  });
+  const makeHeatmapReport = () => {
+    const baseNow = new Date(nowMs);
+    return {
+      schema_version: 8,
+      today: todayStr,
+      days_scanned: 189,
+      scanned_at: nowIso,
+      scan_duration_ms: 18,
+      daily: Array.from({ length: 189 }, (_, i) => {
+        const daysAgo = 188 - i;
+        const isOlderThan30d = daysAgo >= 30;
+        const d = new Date(baseNow.getFullYear(), baseNow.getMonth(), baseNow.getDate());
+        d.setDate(d.getDate() - daysAgo);
+        const ds = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        const base = (i % 7) + 1;
+        const agyTok =
+          isOlderThan30d && (emptyOlderSet.has("all") || emptyOlderSet.has("antigravity"))
+            ? zeroTok()
+            : makeTotals(8_000 * base, 70_000 * base, 3_200 * base, 800 * base, 4 * base, 1);
+        const codexTok =
+          isOlderThan30d && (emptyOlderSet.has("all") || emptyOlderSet.has("codex"))
+            ? zeroTok()
+            : makeTotals(4_000 * base, 30_000 * base, 1_800 * base, 400 * base, 2 * base, 1);
+        const claudeTok =
+          isOlderThan30d && (emptyOlderSet.has("all") || emptyOlderSet.has("claude"))
+            ? zeroTok()
+            : makeTotals(3_000 * base, 20_000 * base, 1_000 * base, 300 * base, 1 * base, 0);
+        const qoderTok = makeTotals(1_000 * base, 4_000 * base, 400 * base, 100 * base, 1 * base, 0);
+        const traeTok = makeTotals(900 * base, 3_500 * base, 350 * base, 120 * base, 1 * base, 0);
+        const ccTok = makeTotals(700 * base, 2_500 * base, 250 * base, 50 * base, 1 * base, 0);
+        const tot = makeTotals(
+          agyTok.input_tokens + codexTok.input_tokens + claudeTok.input_tokens,
+          agyTok.cached_input_tokens + codexTok.cached_input_tokens + claudeTok.cached_input_tokens,
+          agyTok.output_tokens + codexTok.output_tokens + claudeTok.output_tokens,
+          agyTok.reasoning_tokens + codexTok.reasoning_tokens + claudeTok.reasoning_tokens,
+          agyTok.turns + codexTok.turns + claudeTok.turns,
+          agyTok.sessions + codexTok.sessions + claudeTok.sessions,
+        );
+        return {
+          date: ds,
+          totals: tot,
+          antigravity: agyTok,
+          gemini: zeroTok(),
+          codex: codexTok,
+          claude: claudeTok,
+          grok: zeroTok(),
+          kimi: zeroTok(),
+          minimax: zeroTok(),
+          codebuddy: zeroTok(),
+          qoder: qoderTok,
+          trae: traeTok,
+          commandcode: ccTok,
+        };
+      }),
+      models_30d: makeRangeSummary(18, 30).models,
+      models_90d: makeRangeSummary(40, 90).models,
+      models_180d: makeRangeSummary(82, 180).models,
+    };
+  };
 
   // Generate 75 realistic request log rows across two recent hour buckets so
   // pagination (50 + 25), bucket drilldown, and anomaly presets are all exercised.
@@ -763,9 +871,88 @@ function installMockTauriInitScript(mockOptions = {}) {
           case "get_cached_token_usage":
           case "get_local_token_usage":
             return makeTokenReport(args.provider || "all");
+          case "get_token_usage_range": {
+            const days = Number(args.days) || 180;
+            return {
+              provider_filter: args.provider || "all",
+              days,
+              scanned_at: nowIso,
+              scan_duration_ms: 16,
+              summary: makeRangeSummary(82, days),
+            };
+          }
           case "get_cached_heatmap_usage":
           case "get_heatmap_token_usage":
             return makeHeatmapReport();
+          case "inspect_cli_session_retention":
+            return Array.isArray(opts.cliRetentionList)
+              ? opts.cliRetentionList
+              : [
+                  {
+                    id: "claude",
+                    provider_id: "claude",
+                    label: "Claude Code",
+                    installed_or_present: !missingSet.has("claude"),
+                    settings_path: "/Users/demo/.claude/settings.json",
+                    display_path: "~/.claude/settings.json",
+                    settings_exists: true,
+                    status: "limited_default",
+                    effective_days: 30,
+                    needs_attention: !missingSet.has("claude"),
+                    config_key: "cleanupPeriodDays",
+                    snippet_json: '{\n  "cleanupPeriodDays": 180\n}',
+                    cli_command: null,
+                  },
+                  {
+                    id: "gemini",
+                    provider_id: "antigravity",
+                    label: "Gemini CLI",
+                    installed_or_present: false,
+                    settings_path: "/Users/demo/.gemini/settings.json",
+                    display_path: "~/.gemini/settings.json",
+                    settings_exists: false,
+                    status: "limited_default",
+                    effective_days: 30,
+                    needs_attention: false,
+                    config_key: "general.sessionRetention",
+                    snippet_json:
+                      '{\n  "general": {\n    "sessionRetention": {\n      "enabled": true,\n      "maxAge": "180d"\n    }\n  }\n}',
+                    cli_command: null,
+                  },
+                  {
+                    id: "codebuddy",
+                    provider_id: "codebuddy",
+                    label: "CodeBuddy CLI",
+                    installed_or_present: !missingSet.has("codebuddy"),
+                    settings_path: "/Users/demo/.codebuddy/settings.json",
+                    display_path: "~/.codebuddy/settings.json",
+                    settings_exists: false,
+                    status: "limited_default",
+                    effective_days: 30,
+                    needs_attention: !missingSet.has("codebuddy"),
+                    config_key: "cleanupPeriodDays",
+                    snippet_json: '{\n  "cleanupPeriodDays": 180\n}',
+                    cli_command: "codebuddy config set -g cleanupPeriodDays 180",
+                  },
+                  {
+                    id: "qoder",
+                    provider_id: "qoder",
+                    label: "Qoder CLI",
+                    installed_or_present: !missingSet.has("qoder"),
+                    settings_path: "/Users/demo/.qoder-cn/settings.json",
+                    display_path: "~/.qoder-cn/settings.json",
+                    settings_exists: false,
+                    status: "unlimited",
+                    effective_days: null,
+                    needs_attention: false,
+                    config_key: "general.sessionRetention",
+                    snippet_json:
+                      '{\n  "general": {\n    "sessionRetention": {\n      "enabled": false\n    }\n  }\n}',
+                    cli_command: null,
+                  },
+                ];
+          case "open_cli_retention_settings":
+            return `~/.${args.cliId || "claude"}/settings.json`;
           case "get_cached_request_metrics":
             return buildRequestMetricsReport(args.query || {}, true);
           case "get_request_metrics":
@@ -940,10 +1127,26 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       await page.click("#prov-claude");
       await page.waitForSelector('#prov-claude[aria-selected="true"]');
 
-      // 2. Models view + speed micro-badges
+      // Overview 180D range pill -> monthly capsule bucketing (6-7 clean bars, zero overlap)
+      await page.click('#analytics-card .range-btn[data-range="last_180d"]');
+      await page.waitForFunction(() => {
+        const bars = document.querySelectorAll("#analytics-card .bar-hit");
+        return bars.length >= 6 && bars.length <= 7;
+      });
+      await assertNoHorizontalOverflow(page, "overview 180d (light)");
+
+      // 2. Models view + interactive range switcher (180D -> 7D) + speed micro-badges
       await page.click("#nav-models");
       await page.waitForSelector("#view-models:not(.hidden)");
+      await page.waitForSelector("#leaderboard-card .leader-range-pills .range-btn.active[data-range='last_180d']");
       await page.waitForSelector(".model-speed-badge");
+      const badge180Text = await page.locator(".model-speed-badge").first().textContent();
+      assert.ok(
+        badge180Text && badge180Text.includes("30D"),
+        `Expected 180D Models speed badge to clarify 30D window, got: ${badge180Text}`,
+      );
+      await page.click('#leaderboard-card .leader-range-pills .range-btn[data-range="last_7d"]');
+      await page.waitForSelector("#leaderboard-card .leader-range-pills .range-btn.active[data-range='last_7d']");
       const badgeCount = await page.locator(".model-speed-badge").count();
       assert.ok(badgeCount > 0, "Expected model speed badges in Models view");
       await assertNoHorizontalOverflow(page, "models (light)");
@@ -1041,14 +1244,98 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       await page.click('#req-scope-all');
       await page.click('#req-range-24h');
 
-      // 4. Share Studio renders canvas
+      // 4. Share Studio renders canvas (30D, 90D, 180D) + crisp bottom-left GitHub logo & URL
       await page.click("#nav-share");
       await page.waitForSelector("#view-share:not(.hidden)");
       await page.waitForFunction(() => {
         const c = document.getElementById("share-canvas");
         return c && c.width > 0 && c.height > 0;
       });
-      await assertNoHorizontalOverflow(page, "share (light)");
+      await page.click("#share-range-180d");
+      await page.waitForSelector('#share-range-180d.active[aria-checked="true"]');
+      const share180Audit = await page.evaluate(() => {
+        const c = document.getElementById("share-canvas");
+        const ctx = c.getContext("2d");
+        // Verify 26-week 180D model + export PNG works in both light & dark themes
+        const pngLight = window.VibeBarShareCard.exportPngDataUrl({
+          report: {
+            today: "2026-12-09",
+            days_scanned: 189,
+            daily: [],
+            models_30d: [],
+            models_90d: [],
+            models_180d: [],
+          },
+          scope: "all",
+          range: "180d",
+          theme: "alabaster",
+          lang: "zh",
+        });
+        const model180 = window.VibeBarShareCard.buildShareModel(
+          { today: "2026-12-09", daily: [] },
+          "all",
+          "180d",
+        );
+        // Sample pixels inside bottom-left GitHub footer pill (logical x=74..280, y=545..561 -> 2x)
+        const img = ctx.getImageData(148, 1090, 400, 32).data;
+        let darkInkPixels = 0;
+        for (let i = 0; i < img.length; i += 4) {
+          const lum = 0.2126 * img[i] + 0.7152 * img[i + 1] + 0.0722 * img[i + 2];
+          if (lum < 110) darkInkPixels++;
+        }
+        return {
+          cols: model180.cols,
+          pngOk: pngLight.startsWith("data:image/png;base64,") && pngLight.length > 5000,
+          darkInkPixels,
+        };
+      });
+      assert.equal(share180Audit.cols, 26, "Expected 180D share heatmap to span 26 ISO weeks");
+      assert.equal(share180Audit.pngOk, true, "Expected 180D share card PNG export to succeed");
+      assert.ok(
+        share180Audit.darkInkPixels > 120,
+        `Expected high-contrast GitHub logo + URL pixels in bottom-left footer (got ${share180Audit.darkInkPixels})`,
+      );
+      await assertNoHorizontalOverflow(page, "share 180d (light)");
+
+      // Compact min-window (720x440) zero-clipping guard across Share, Overview & Models
+      await page.setViewportSize({ width: 720, height: 440 });
+      await page.waitForTimeout(80);
+      const shareRailClipped = await page.evaluate(() => {
+        const rail = document.querySelector(".share-rail");
+        const railRect = rail.getBoundingClientRect();
+        // `#share-scope-seg` intentionally scrolls horizontally across 10 CLIs when narrow,
+        // while the scope container itself and every range / theme / copy / save control must stay unclipped.
+        const items = [
+          document.querySelector("#share-scope-seg"),
+          ...document.querySelectorAll(
+            "#share-range-seg button:not(.hidden), #share-theme-toggle button:not(.hidden), .share-actions-right button:not(.hidden)",
+          ),
+        ].filter(Boolean);
+        return items
+          .filter((el) => el.getBoundingClientRect().right > railRect.right + 1.5)
+          .map((el) => el.id || el.textContent?.trim());
+      });
+      assert.deepEqual(
+        shareRailClipped,
+        [],
+        `Share rail clipped buttons at 720x440: ${shareRailClipped.join(", ")}`,
+      );
+      await page.click("#nav-overview");
+      await page.waitForSelector("#view-overview:not(.hidden)");
+      const overviewRangeClipped = await page.evaluate(() => {
+        const card = document.querySelector("#analytics-card");
+        const cardRect = card.getBoundingClientRect();
+        return Array.from(card.querySelectorAll(".range-btn"))
+          .filter((el) => el.getBoundingClientRect().right > cardRect.right + 1.5)
+          .map((el) => el.dataset.range);
+      });
+      assert.deepEqual(
+        overviewRangeClipped,
+        [],
+        `Overview range pills clipped at 720x440: ${overviewRangeClipped.join(", ")}`,
+      );
+      await page.setViewportSize({ width: 984, height: 584 });
+      await page.waitForTimeout(60);
 
       // 5. Settings 3-tab navigation + Dark theme + provider visibility toggle
       await page.click("#nav-settings");
@@ -1634,6 +1921,99 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       assert.equal(enTitle, "TRAE CLI not found");
 
       assert.deepEqual(errors, [], `Uninstalled TRAE E2E errors:\n${errors.join("\n")}`);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("guides users on >30D CLI session retention only when older data is absent and CLI is capped", async () => {
+    const { context, page, errors } = await openPage(
+      "index.html",
+      { width: 984, height: 650 },
+      {
+        activeProvider: "claude",
+        emptyOlderThan30dProviders: ["claude", "codex"],
+        hiddenProviders: [],
+        language: "zh",
+      },
+    );
+    try {
+      await page.waitForSelector("#view-overview:not(.hidden)");
+      // Switch Overview to 180D on Claude (0 tokens >30D + default 30d cap -> shows inline hint!)
+      await page.click('#analytics-card .range-btn[data-range="last_180d"]');
+      await page.waitForSelector("#analytics-card .analytics-retention-bar");
+      const claudeHint = (await page.textContent("#analytics-card .analytics-retention-bar")) || "";
+      assert.ok(
+        claudeHint.includes("Claude Code") && claudeHint.includes("30"),
+        `Expected Claude 30d retention hint in Overview 180D, got: ${claudeHint}`,
+      );
+      await assertNoHorizontalOverflow(page, "overview 180d retention hint");
+
+      // Switch to Codex 180D (also 0 tokens >30D, but Codex has NO 30d auto-delete -> zero false banner!)
+      await page.click("#prov-codex");
+      await page.waitForTimeout(80);
+      assert.equal(
+        await page.locator("#analytics-card .analytics-retention-bar").count(),
+        0,
+        "Codex must never show a false 30d session cleanup warning",
+      );
+
+      // Switch back to Claude, check Models Detail 180D shows leader retention bar
+      await page.click("#prov-claude");
+      await page.click("#nav-models");
+      await page.waitForSelector("#leaderboard-card .leader-retention-bar");
+
+      // Check Share Studio 180D on Claude shows share retention bar OUTSIDE <canvas>
+      await page.click("#nav-share");
+      await page.waitForSelector("#view-share:not(.hidden)");
+      await page.click('.share-seg-btn[data-share-scope="claude"]');
+      await page.click("#share-range-180d");
+      await page.waitForSelector("#share-retention-bar:not(.hidden)");
+
+      // Open pure read-only guide modal from the Share banner
+      await page.click("#share-retention-bar [data-open-retention-guide]");
+      await page.waitForSelector("#retention-guide-modal:not(.hidden)");
+      const modalText = (await page.textContent("#retention-guide-modal")) || "";
+      assert.ok(modalText.includes("cleanupPeriodDays"), "Modal must show cleanupPeriodDays snippet");
+      assert.ok(modalText.includes("~/.claude/settings.json"), "Modal must show Claude settings path");
+      assert.ok(
+        modalText.includes("codebuddy config set -g cleanupPeriodDays 180"),
+        "Modal must show CodeBuddy CLI command",
+      );
+
+      // Click Reveal File -> invokes allowlisted pure read-only IPC `open_cli_retention_settings`
+      await page.click('#retention-guide-modal [data-retention-open="claude"]');
+      await page.waitForFunction(() =>
+        window.__VIBEBAR_E2E_LOG__.some(
+          (e) => e.cmd === "open_cli_retention_settings" && e.args?.cliId === "claude",
+        ),
+      );
+
+      // Verify compact 720x440 modal layout has zero horizontal overflow
+      await page.setViewportSize({ width: 720, height: 440 });
+      await page.waitForTimeout(60);
+      await assertNoHorizontalOverflow(page, "retention modal 720x440");
+
+      // ESC closes modal cleanly (does not leave current view!)
+      await page.keyboard.press("Escape");
+      await page.waitForSelector("#retention-guide-modal", { state: "hidden" });
+      await page.waitForSelector("#view-share:not(.hidden)");
+
+      // Dismiss Claude banner -> hides across views, while Settings permanent entry still opens guide!
+      await page.click("#share-retention-bar [data-dismiss-retention]");
+      await page.waitForSelector("#share-retention-bar", { state: "hidden" });
+
+      await page.click("#nav-settings");
+      await page.click("#tab-settings-clis");
+      await page.waitForSelector("#settings-retention-group");
+      const badgeText = (await page.textContent("#badge-cli-retention"))?.trim() || "";
+      assert.ok(badgeText.includes("30"), `Expected Settings retention badge, got: ${badgeText}`);
+      await page.click("#btn-open-retention-guide");
+      await page.waitForSelector("#retention-guide-modal:not(.hidden)");
+      await page.click("#btn-retention-close");
+      await page.waitForSelector("#retention-guide-modal", { state: "hidden" });
+
+      assert.deepEqual(errors, [], `Retention guidance E2E errors:\n${errors.join("\n")}`);
     } finally {
       await context.close();
     }

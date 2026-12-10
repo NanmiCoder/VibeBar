@@ -20,14 +20,14 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::claude_quota::{self, ProviderTokenRecord as ClaudeTokenRecord};
-use crate::codebuddy_quota::{self, CodebuddyUsageRecord};
+use crate::claude_quota;
+use crate::codebuddy_quota;
 use crate::codex_quota;
-use crate::commandcode_quota::{self, CommandCodeUsageRecord};
+use crate::commandcode_quota;
 use crate::grok_quota;
 use crate::kimi_quota;
 use crate::minimax_quota::{self, MinimaxDbPaths};
-use crate::qoder_quota::{self, QoderMigrationLedger, QoderUsageRecord};
+use crate::qoder_quota::{self, QoderMigrationLedger};
 use crate::storage::{
     ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEBUDDY, PROVIDER_CODEX,
     PROVIDER_COMMANDCODE, PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX, PROVIDER_QODER,
@@ -35,23 +35,27 @@ use crate::storage::{
 };
 use crate::trae_quota;
 use crate::token_usage::{
-    self, AntigravityCandidate, HeatmapUsageReport, LocalTokenUsageReport, TokenTotals, UsageEvent,
-    HEATMAP_SCAN_DAYS, HEATMAP_SCHEMA_VERSION, SCAN_DAYS,
+    self, AntigravityCandidate, HeatmapUsageReport, LocalTokenRangeReport, LocalTokenUsageReport,
+    TokenTotals, UsageEvent, HEATMAP_SCAN_DAYS, HEATMAP_SCHEMA_VERSION, LONG_RANGE_DAYS, SCAN_DAYS,
 };
 
 // Re-alias chrono::Duration cleanly without colliding with std::time::Duration
 type Days = ChronoDuration;
 
 pub const TOKEN_INDEX_FILENAME: &str = "token-index-v1.json.zst";
-pub const TOKEN_INDEX_FORMAT_VERSION: u32 = 1;
-/// Retain turns from the last 105 days inside any parsed file entry so a file parsed during
-/// a Today or 30D scan never needs to be re-parsed when the user later opens 98D Share Studio.
-const PARSE_RETENTION_DAYS: i64 = 105;
+pub const TOKEN_INDEX_FORMAT_VERSION: u32 = 2;
+/// Retain turns from the last 200 days inside any parsed file entry so a file parsed during
+/// a Today or 30D scan never needs to be re-parsed when the user later opens 180D Overview/Share.
+const PARSE_RETENTION_DAYS: i64 = 200;
+/// Settled files whose mtime is at least 25 days old are compacted into post-dedup daily rollups
+/// and preserved inside the index if upstream CLIs (e.g. Claude Code / Gemini CLI 30d GC) remove
+/// the original session logs.
+const ARCHIVE_COMPACT_AGE_DAYS: i64 = 25;
 /// Files modified within 2 seconds of `scan_started` are parsed immediately for live accuracy
 /// and flagged `hot_on_last_scan = true` so they are re-verified once they settle (>2s old).
 const HOT_FILE_GRACE_SECS: u64 = 2;
-/// Maximum allowed decompressed index size (128 MiB) to guard against corrupt archives.
-const MAX_DECOMPRESSED_INDEX_BYTES: u64 = 128 * 1024 * 1024;
+/// Maximum allowed decompressed index size (256 MiB) to guard against corrupt archives.
+const MAX_DECOMPRESSED_INDEX_BYTES: u64 = 256 * 1024 * 1024;
 /// Strict upper bound on concurrent file-parsing worker threads to keep CPU & SSD IOPS gentle.
 const MAX_SCAN_WORKERS: usize = 4;
 /// Default freshness window for non-forced Overview / Models / Share queries (2.5 minutes).
@@ -280,6 +284,14 @@ pub enum IndexedPayload {
         path: String,
         turns: Vec<ClaudeIndexedTurn>,
     },
+    /// Post-dedup daily rollup for settled aged entries (>= 25d old). Keeps 180D index compact
+    /// and preserves historical usage if upstream CLIs delete old raw logs (e.g. 30d GC).
+    CompactedDaily {
+        source: String,
+        #[serde(default)]
+        session_key: String,
+        daily: Vec<DailyModelTotals>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -445,23 +457,17 @@ fn inspect_composite_paths(
 fn load_index_from_disk(path: &Path) -> Option<TokenIndex> {
     let file = File::open(path).ok()?;
     let decoder = zstd::stream::read::Decoder::new(file).ok()?;
-    let mut json_bytes = Vec::new();
-    decoder
-        .take(MAX_DECOMPRESSED_INDEX_BYTES + 1)
-        .read_to_end(&mut json_bytes)
-        .ok()?;
-    if json_bytes.len() as u64 > MAX_DECOMPRESSED_INDEX_BYTES {
+    let mut limited = decoder.take(MAX_DECOMPRESSED_INDEX_BYTES + 1);
+    let mut index: TokenIndex = serde_json::from_reader(&mut limited).ok()?;
+    if limited.limit() == 0 {
         return None;
     }
-    let mut index: TokenIndex = serde_json::from_slice(&json_bytes).ok()?;
     let _ = index.sanitize_versions();
     Some(index)
 }
 
-fn save_index_to_disk(path: &Path, index: &TokenIndex) -> Result<(), String> {
-    let json_bytes =
-        serde_json::to_vec(index).map_err(|e| format!("Failed to serialize token index: {e}"))?;
-    let compressed = zstd::stream::encode_all(json_bytes.as_slice(), 3)
+fn save_index_json_to_disk(path: &Path, json_bytes: &[u8]) -> Result<(), String> {
+    let compressed = zstd::stream::encode_all(json_bytes, 3)
         .map_err(|e| format!("Failed to compress token index: {e}"))?;
     crate::storage::write_atomic_bytes(path, &compressed)
 }
@@ -1053,14 +1059,44 @@ fn cutoff_sys_for_horizon(today: NaiveDate, horizon_days: i64, now_sys: SystemTi
             .checked_sub(Duration::from_secs((SCAN_DAYS as u64 + 1) * 86_400))
             .unwrap_or(SystemTime::UNIX_EPOCH)
     } else {
+        let days = horizon_days.max(HEATMAP_SCAN_DAYS) as u64;
         now_sys
-            .checked_sub(Duration::from_secs((HEATMAP_SCAN_DAYS as u64 + 2) * 86_400))
+            .checked_sub(Duration::from_secs((days + 2) * 86_400))
             .unwrap_or(SystemTime::UNIX_EPOCH)
     }
 }
 
-fn is_cache_hit(
-    existing: Option<&IndexedEntry>,
+struct CachedEntryMeta {
+    stamp: Vec<Option<FileStamp>>,
+    hot_on_last_scan: bool,
+    antigravity_db_path: Option<String>,
+}
+
+fn snapshot_section_meta(sec: Option<&ProviderIndexSection>) -> HashMap<String, CachedEntryMeta> {
+    let Some(sec) = sec else {
+        return HashMap::new();
+    };
+    sec.entries
+        .iter()
+        .map(|(k, e)| {
+            let antigravity_db_path = match &e.payload {
+                IndexedPayload::Antigravity { db_path, .. } => Some(db_path.clone()),
+                _ => None,
+            };
+            (
+                k.clone(),
+                CachedEntryMeta {
+                    stamp: e.stamp.clone(),
+                    hot_on_last_scan: e.hot_on_last_scan,
+                    antigravity_db_path,
+                },
+            )
+        })
+        .collect()
+}
+
+fn is_meta_cache_hit(
+    existing: Option<&CachedEntryMeta>,
     stamp: &[Option<FileStamp>],
     hot_now: bool,
 ) -> bool {
@@ -1077,6 +1113,7 @@ struct ProviderDiscoveryPlan {
     seen_keys: HashSet<String>,
     dirty_specs: Vec<DirtyJobSpec>,
     cached_hits: u64,
+    discovery_incomplete: bool,
 }
 
 fn discover_provider_plan(
@@ -1085,13 +1122,14 @@ fn discover_provider_plan(
     today: NaiveDate,
     scan_started: SystemTime,
     roots: &ScanRoots,
-    existing_section: &ProviderIndexSection,
+    existing_meta: &HashMap<String, CachedEntryMeta>,
 ) -> ProviderDiscoveryPlan {
     let scan_cutoff_sys = cutoff_sys_for_horizon(today, horizon_days, scan_started);
     let scan_cutoff_tuple = system_time_to_tuple(scan_cutoff_sys);
     let mut seen_keys = HashSet::new();
     let mut dirty_specs = Vec::new();
     let mut cached_hits = 0u64;
+    let mut discovery_incomplete = false;
 
     match provider {
         PROVIDER_ANTIGRAVITY => {
@@ -1111,14 +1149,13 @@ fn discover_provider_plan(
                         continue;
                     }
                     seen_keys.insert(entry_key.clone());
-                    let existing = existing_section.entries.get(&entry_key);
-                    let same_db_path = existing.is_some_and(|e| match &e.payload {
-                        IndexedPayload::Antigravity { db_path, .. } => {
-                            db_path == &cand.db_path.to_string_lossy()
-                        }
-                        _ => false,
+                    let existing = existing_meta.get(&entry_key);
+                    let same_db_path = existing.is_some_and(|e| {
+                        e.antigravity_db_path
+                            .as_deref()
+                            .is_some_and(|p| p == cand.db_path.to_string_lossy().as_ref())
                     });
-                    if same_db_path && is_cache_hit(existing, &stamp, hot) {
+                    if same_db_path && is_meta_cache_hit(existing, &stamp, hot) {
                         cached_hits += 1;
                     } else {
                         dirty_specs.push(DirtyJobSpec::Antigravity {
@@ -1138,8 +1175,8 @@ fn discover_provider_plan(
                         continue;
                     }
                     seen_keys.insert(entry_key.clone());
-                    let existing = existing_section.entries.get(&entry_key);
-                    if is_cache_hit(existing, &stamp, hot) {
+                    let existing = existing_meta.get(&entry_key);
+                    if is_meta_cache_hit(existing, &stamp, hot) {
                         cached_hits += 1;
                     } else {
                         dirty_specs.push(DirtyJobSpec::Gemini {
@@ -1164,8 +1201,8 @@ fn discover_provider_plan(
                         continue;
                     }
                     seen_keys.insert(entry_key.clone());
-                    let existing = existing_section.entries.get(&entry_key);
-                    if is_cache_hit(existing, &stamp, hot) {
+                    let existing = existing_meta.get(&entry_key);
+                    if is_meta_cache_hit(existing, &stamp, hot) {
                         cached_hits += 1;
                     } else {
                         dirty_specs.push(DirtyJobSpec::Codex {
@@ -1190,8 +1227,8 @@ fn discover_provider_plan(
                         continue;
                     }
                     seen_keys.insert(entry_key.clone());
-                    let existing = existing_section.entries.get(&entry_key);
-                    if is_cache_hit(existing, &stamp, hot) {
+                    let existing = existing_meta.get(&entry_key);
+                    if is_meta_cache_hit(existing, &stamp, hot) {
                         cached_hits += 1;
                     } else {
                         dirty_specs.push(DirtyJobSpec::Claude {
@@ -1219,8 +1256,8 @@ fn discover_provider_plan(
                     scan_started,
                 );
                 seen_keys.insert(entry_key.clone());
-                let existing = existing_section.entries.get(&entry_key);
-                if is_cache_hit(existing, &stamp, hot) {
+                let existing = existing_meta.get(&entry_key);
+                if is_meta_cache_hit(existing, &stamp, hot) {
                     cached_hits += 1;
                 } else {
                     dirty_specs.push(DirtyJobSpec::Grok {
@@ -1244,8 +1281,8 @@ fn discover_provider_plan(
                         continue;
                     }
                     seen_keys.insert(entry_key.clone());
-                    let existing = existing_section.entries.get(&entry_key);
-                    if is_cache_hit(existing, &stamp, hot) {
+                    let existing = existing_meta.get(&entry_key);
+                    if is_meta_cache_hit(existing, &stamp, hot) {
                         cached_hits += 1;
                     } else {
                         dirty_specs.push(DirtyJobSpec::Kimi {
@@ -1273,8 +1310,8 @@ fn discover_provider_plan(
                 if mtime.0 != i64::MIN {
                     let entry_key = String::from("minimax:dbs");
                     seen_keys.insert(entry_key.clone());
-                    let existing = existing_section.entries.get(&entry_key);
-                    if is_cache_hit(existing, &stamp, hot) {
+                    let existing = existing_meta.get(&entry_key);
+                    if is_meta_cache_hit(existing, &stamp, hot) {
                         cached_hits += 1;
                     } else {
                         dirty_specs.push(DirtyJobSpec::Minimax {
@@ -1299,8 +1336,8 @@ fn discover_provider_plan(
                     continue;
                 }
                 seen_keys.insert(entry_key.clone());
-                let existing = existing_section.entries.get(&entry_key);
-                if is_cache_hit(existing, &stamp, hot) {
+                let existing = existing_meta.get(&entry_key);
+                if is_meta_cache_hit(existing, &stamp, hot) {
                     cached_hits += 1;
                 } else {
                     dirty_specs.push(DirtyJobSpec::Codebuddy {
@@ -1318,40 +1355,52 @@ fn discover_provider_plan(
                 &roots.qoder_projects_dirs,
                 scan_cutoff_sys,
             );
-            // Include Qoder Desktop's `sessionMigration.sqlite` AND `-wal` stamps across all
-            // discovered migration DBs (e.g. Global + CN) so runtime imports and uncheckpointed
-            // WAL writes automatically trigger re-evaluation.
-            let migration_dbs = roots.effective_qoder_migration_dbs();
-            let migration_watch_paths = qoder_quota::migration_db_watch_paths(&migration_dbs);
-            let migration_watch_refs: Vec<&Path> =
-                migration_watch_paths.iter().map(PathBuf::as_path).collect();
-            let (migration_db_stamps, _, migration_hot) =
-                inspect_composite_paths(&migration_watch_refs, scan_started);
-            let mut shared_ledger: Option<Arc<QoderMigrationLedger>> = None;
-            for path in candidates {
-                let entry_key = path.to_string_lossy().into_owned();
-                let (mut stamp, mtime, file_hot) = inspect_composite_paths(&[&path], scan_started);
-                if mtime.0 == i64::MIN {
-                    continue;
-                }
-                let hot = file_hot || migration_hot;
-                stamp.extend(migration_db_stamps.iter().copied());
-                seen_keys.insert(entry_key.clone());
-                let existing = existing_section.entries.get(&entry_key);
-                if is_cache_hit(existing, &stamp, hot) {
-                    cached_hits += 1;
-                } else {
-                    let ledger = Arc::clone(shared_ledger.get_or_insert_with(|| {
-                        Arc::new(QoderMigrationLedger::load(&migration_dbs))
-                    }));
-                    dirty_specs.push(DirtyJobSpec::Qoder {
-                        entry_key,
-                        path,
-                        ledger,
-                        stamp,
-                        mtime,
-                        hot,
-                    });
+            if !candidates.is_empty() {
+                let migration_dbs = roots.effective_qoder_migration_dbs();
+                match QoderMigrationLedger::try_load(&migration_dbs) {
+                    Ok(loaded_ledger) => {
+                        let ledger = Arc::new(loaded_ledger);
+                        for path in candidates {
+                            let entry_key = path.to_string_lossy().into_owned();
+                            let (mut stamp, mtime, hot) =
+                                inspect_composite_paths(&[&path], scan_started);
+                            if mtime.0 == i64::MIN {
+                                continue;
+                            }
+                            // Per-file migration ledger stamp: only invalidates the specific JSONL
+                            // whose `migration_ledger` row (including uncheckpointed `-wal` writes)
+                            // changed, avoiding full-corpus cache thrashing on unrelated DB tables.
+                            let mig_stamp = ledger.entry_fingerprint(&path).map(
+                                |(imported_at_ms, emitted_lines, is_final)| FileStamp {
+                                    mtime_secs: imported_at_ms,
+                                    mtime_nanos: is_final as u32,
+                                    byte_len: emitted_lines,
+                                    inode: is_final,
+                                },
+                            );
+                            stamp.push(mig_stamp);
+                            seen_keys.insert(entry_key.clone());
+                            let existing = existing_meta.get(&entry_key);
+                            if is_meta_cache_hit(existing, &stamp, hot) {
+                                cached_hits += 1;
+                            } else {
+                                dirty_specs.push(DirtyJobSpec::Qoder {
+                                    entry_key,
+                                    path,
+                                    ledger: Arc::clone(&ledger),
+                                    stamp,
+                                    mtime,
+                                    hot,
+                                });
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        // Transient SQLite lock/busy/I/O error on `sessionMigration.sqlite`:
+                        // abort Qoder discovery for this tick and keep cached entries intact
+                        // rather than double-counting migrated external sessions as Qoder turns.
+                        discovery_incomplete = true;
+                    }
                 }
             }
         }
@@ -1364,8 +1413,8 @@ fn discover_provider_plan(
                     continue;
                 }
                 seen_keys.insert(entry_key.clone());
-                let existing = existing_section.entries.get(&entry_key);
-                if is_cache_hit(existing, &stamp, hot) {
+                let existing = existing_meta.get(&entry_key);
+                if is_meta_cache_hit(existing, &stamp, hot) {
                     cached_hits += 1;
                 } else {
                     dirty_specs.push(DirtyJobSpec::Trae {
@@ -1389,8 +1438,8 @@ fn discover_provider_plan(
                     continue;
                 }
                 seen_keys.insert(entry_key.clone());
-                let existing = existing_section.entries.get(&entry_key);
-                if is_cache_hit(existing, &stamp, hot) {
+                let existing = existing_meta.get(&entry_key);
+                if is_meta_cache_hit(existing, &stamp, hot) {
                     cached_hits += 1;
                 } else {
                     dirty_specs.push(DirtyJobSpec::CommandCode {
@@ -1413,7 +1462,15 @@ fn discover_provider_plan(
         seen_keys,
         dirty_specs,
         cached_hits,
+        discovery_incomplete,
     }
+}
+
+struct ParseBatchOutput {
+    plans: Vec<ProviderDiscoveryPlan>,
+    parsed_entries: Vec<(&'static str, String, IndexedEntry)>,
+    cached_hits: u64,
+    incomplete_providers: HashSet<&'static str>,
 }
 
 struct SyncOutcome {
@@ -1424,25 +1481,30 @@ struct SyncOutcome {
     incomplete_providers: HashSet<&'static str>,
 }
 
-fn execute_sync_plans<F>(
-    index: &mut TokenIndex,
+fn claude_turn_wins(candidate: &ClaudeIndexedTurn, existing: &ClaudeIndexedTurn) -> bool {
+    let new_out = candidate
+        .totals
+        .output_tokens
+        .saturating_add(candidate.totals.reasoning_tokens);
+    let old_out = existing
+        .totals
+        .output_tokens
+        .saturating_add(existing.totals.reasoning_tokens);
+    new_out > old_out
+        || (new_out == old_out && candidate.totals.total_tokens > existing.totals.total_tokens)
+}
+
+fn execute_parse_plans<F>(
     mut plans: Vec<ProviderDiscoveryPlan>,
     progress_providers: &[&'static str],
     scan_id: u64,
     today: NaiveDate,
-    scan_started: SystemTime,
     on_progress: F,
-) -> SyncOutcome
+) -> ParseBatchOutput
 where
     F: Fn(HeatmapScanProgressPayload) + Send + Sync,
 {
     let retention_cutoff_date = today - Days::days(PARSE_RETENTION_DAYS);
-    let retention_cutoff_sys = scan_started
-        .checked_sub(Duration::from_secs(
-            (PARSE_RETENTION_DAYS as u64 + 2) * 86_400,
-        ))
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-    let retention_cutoff_tuple = system_time_to_tuple(retention_cutoff_sys);
 
     // Order plans from fewest dirty files to most dirty files so fast/cached providers
     // complete immediately and advance progress indicators smoothly while heavier logs stream.
@@ -1577,16 +1639,525 @@ where
         })
     };
 
-    let parsed_files = parsed_entries.len() as u64;
+    let mut incomplete_providers = incomplete_providers;
+    for plan in &plans {
+        if plan.discovery_incomplete {
+            incomplete_providers.insert(plan.provider);
+        }
+    }
+
+    ParseBatchOutput {
+        plans,
+        parsed_entries,
+        cached_hits,
+        incomplete_providers,
+    }
+}
+
+/// Compact settled per-turn entries (older than `ARCHIVE_COMPACT_AGE_DAYS`) in-place into
+/// post-dedup daily rollups. Any aged entry sharing a dedup key with a recent (< 25d) entry is
+/// deferred until its recent sibling also settles, guaranteeing exact cross-file dedup.
+fn compact_settled_provider(
+    provider: &'static str,
+    section: &mut ProviderIndexSection,
+    compact_cutoff_tuple: (i64, u32),
+) -> bool {
+    match provider {
+        // Note: `PROVIDER_COMMANDCODE` intentionally stays uncompacted (like `PROVIDER_GROK`)
+        // because official `command-code` never auto-deletes session JSONLs and permits `/fork`
+        // or `/clone` of arbitrarily old sessions preserving `id:timestamp_ms` dedup keys.
+        PROVIDER_CLAUDE | PROVIDER_CODEBUDDY | PROVIDER_QODER => {
+            let has_candidate = section.entries.values().any(|e| {
+                !e.hot_on_last_scan
+                    && !e.modified_since(compact_cutoff_tuple)
+                    && matches!(
+                        (provider, &e.payload),
+                        (PROVIDER_CLAUDE, IndexedPayload::Claude { .. })
+                            | (PROVIDER_CODEBUDDY, IndexedPayload::Codebuddy { .. })
+                            | (PROVIDER_QODER, IndexedPayload::Qoder { .. })
+                    )
+            });
+            if !has_candidate {
+                return false;
+            }
+
+            let mut raw_entries: Vec<(&str, &str, bool, &[ClaudeIndexedTurn])> = section
+                .entries
+                .iter()
+                .filter_map(|(key, e)| {
+                    let is_aged = !e.hot_on_last_scan && !e.modified_since(compact_cutoff_tuple);
+                    match (provider, &e.payload) {
+                        (PROVIDER_CLAUDE, IndexedPayload::Claude { path, turns })
+                        | (PROVIDER_CODEBUDDY, IndexedPayload::Codebuddy { path, turns })
+                        | (PROVIDER_QODER, IndexedPayload::Qoder { path, turns }) => {
+                            Some((key.as_str(), path.as_str(), is_aged, turns.as_slice()))
+                        }
+                        _ => None,
+                    }
+                })
+                .collect();
+            raw_entries.sort_by(|a, b| a.1.cmp(b.1));
+
+            let mut recent_msg_ids: HashSet<&str> = HashSet::new();
+            for &(_, _, is_aged, turns) in &raw_entries {
+                if !is_aged {
+                    for turn in turns {
+                        if let Some(ref id) = turn.msg_id {
+                            recent_msg_ids.insert(id.as_str());
+                        }
+                    }
+                }
+            }
+
+            // Defer ANY aged entry that contains a `msg_id` also present in a recent (< 25d)
+            // sibling — even if the recent sibling sorted lexicographically earlier and won all
+            // turns in `deduped` — so deleting/rewinding that recent fork later never leaves
+            // the aged parent stuck with an empty `daily: []`.
+            let mut deferred_keys: HashSet<&str> = HashSet::new();
+            for &(key, _, is_aged, turns) in &raw_entries {
+                if !is_aged {
+                    continue;
+                }
+                if turns.iter().any(|turn| {
+                    turn.msg_id
+                        .as_deref()
+                        .is_some_and(|id| recent_msg_ids.contains(id))
+                }) {
+                    deferred_keys.insert(key);
+                }
+            }
+
+            let mut deduped: Vec<(&str, &str, bool, &ClaudeIndexedTurn)> = Vec::new();
+            let mut id_to_idx: HashMap<&str, usize> = HashMap::new();
+            for &(key, path, is_aged, turns) in &raw_entries {
+                for turn in turns {
+                    if turn.totals.total_tokens == 0 {
+                        continue;
+                    }
+                    if let Some(ref id) = turn.msg_id {
+                        if let Some(&idx) = id_to_idx.get(id.as_str()) {
+                            if claude_turn_wins(turn, deduped[idx].3) {
+                                deduped[idx] = (key, path, is_aged, turn);
+                            }
+                        } else {
+                            id_to_idx.insert(id.as_str(), deduped.len());
+                            deduped.push((key, path, is_aged, turn));
+                        }
+                    } else {
+                        deduped.push((key, path, is_aged, turn));
+                    }
+                }
+            }
+
+            let mut aged_tuples: HashMap<&str, Vec<(NaiveDate, String, TokenTotals)>> =
+                HashMap::new();
+            let mut aged_meta: Vec<(String, String)> = Vec::new();
+            for &(key, path, is_aged, _) in &raw_entries {
+                if is_aged {
+                    aged_tuples.entry(key).or_default();
+                    aged_meta.push((key.to_string(), path.to_string()));
+                }
+            }
+
+            for (owner_key, _, owner_is_aged, turn) in deduped {
+                if !owner_is_aged {
+                    continue;
+                }
+                if let Some(ref id) = turn.msg_id {
+                    if recent_msg_ids.contains(id.as_str()) {
+                        deferred_keys.insert(owner_key);
+                        continue;
+                    }
+                }
+                if let Some(list) = aged_tuples.get_mut(owner_key) {
+                    list.push((turn.local_date, turn.model.clone(), turn.totals.clone()));
+                }
+            }
+
+            let updates: Vec<(String, String, Vec<DailyModelTotals>)> = aged_meta
+                .into_iter()
+                .filter(|(k, _)| !deferred_keys.contains(k.as_str()))
+                .map(|(k, path)| {
+                    let tuples = aged_tuples.remove(k.as_str()).unwrap_or_default();
+                    let daily = aggregate_daily_models(tuples);
+                    let session_key = match provider {
+                        PROVIDER_CLAUDE => claude_quota::claude_session_key(Path::new(&path))
+                            .to_string_lossy()
+                            .into_owned(),
+                        PROVIDER_CODEBUDDY => {
+                            codebuddy_quota::codebuddy_session_key(Path::new(&path))
+                                .to_string_lossy()
+                                .into_owned()
+                        }
+                        _ => qoder_quota::qoder_session_key(Path::new(&path))
+                            .to_string_lossy()
+                            .into_owned(),
+                    };
+                    (k, session_key, daily)
+                })
+                .collect();
+
+            if updates.is_empty() {
+                return false;
+            }
+            let src = match provider {
+                PROVIDER_CLAUDE => "claude",
+                PROVIDER_CODEBUDDY => "codebuddy",
+                _ => "qoder",
+            };
+            for (k, session_key, daily) in updates {
+                if let Some(entry) = section.entries.get_mut(&k) {
+                    entry.payload = IndexedPayload::CompactedDaily {
+                        source: src.to_string(),
+                        session_key,
+                        daily,
+                    };
+                }
+            }
+            true
+        }
+        PROVIDER_CODEX | PROVIDER_TRAE => {
+            let is_codex = provider == PROVIDER_CODEX;
+            let has_candidate = section.entries.values().any(|e| {
+                !e.hot_on_last_scan
+                    && !e.modified_since(compact_cutoff_tuple)
+                    && matches!(
+                        (is_codex, &e.payload),
+                        (true, IndexedPayload::Codex { .. })
+                            | (false, IndexedPayload::Trae { .. })
+                    )
+            });
+            if !has_candidate {
+                return false;
+            }
+
+            type CodexRawEntry<'a> = (&'a str, &'a str, bool, &'a str, bool, &'a [CodexIndexedTurn]);
+            let mut raw_entries: Vec<CodexRawEntry<'_>> = section
+                .entries
+                .iter()
+                .filter_map(|(key, e)| {
+                    let is_aged = !e.hot_on_last_scan && !e.modified_since(compact_cutoff_tuple);
+                    match (is_codex, &e.payload) {
+                        (
+                            true,
+                            IndexedPayload::Codex {
+                                path,
+                                is_zstd,
+                                logical_name,
+                                turns,
+                            },
+                        )
+                        | (
+                            false,
+                            IndexedPayload::Trae {
+                                path,
+                                is_zstd,
+                                logical_name,
+                                turns,
+                            },
+                        ) => Some((
+                            key.as_str(),
+                            path.as_str(),
+                            *is_zstd,
+                            logical_name.as_str(),
+                            is_aged,
+                            turns.as_slice(),
+                        )),
+                        _ => None,
+                    }
+                })
+                .collect();
+            raw_entries.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.1.cmp(b.1)));
+
+            let mut recent_logical: HashSet<&str> = HashSet::new();
+            let mut recent_resp_ids: HashSet<&str> = HashSet::new();
+            for &(_, _, _, logical_name, is_aged, turns) in &raw_entries {
+                if !is_aged {
+                    if !logical_name.is_empty() {
+                        recent_logical.insert(logical_name);
+                    }
+                    for turn in turns {
+                        if let Some(ref id) = turn.resp_id {
+                            recent_resp_ids.insert(id.as_str());
+                        }
+                    }
+                }
+            }
+
+            let mut seen_logical: HashSet<&str> = HashSet::new();
+            for e in section.entries.values() {
+                if let IndexedPayload::CompactedDaily {
+                    session_key,
+                    daily,
+                    ..
+                } = &e.payload
+                {
+                    if !session_key.is_empty() && !daily.is_empty() {
+                        seen_logical.insert(session_key.as_str());
+                    }
+                }
+            }
+            let mut seen_resp_ids: HashSet<&str> = HashSet::new();
+            let mut updates: Vec<(String, String, Vec<DailyModelTotals>)> = Vec::new();
+
+            for &(key, path, _, logical_name, is_aged, turns) in &raw_entries {
+                let logical_dup = !logical_name.is_empty() && !seen_logical.insert(logical_name);
+                if logical_dup {
+                    if is_aged && !recent_logical.contains(logical_name) {
+                        updates.push((key.to_string(), logical_name.to_string(), Vec::new()));
+                    }
+                    continue;
+                }
+                let mut conflicts_recent =
+                    !logical_name.is_empty() && recent_logical.contains(logical_name);
+                let mut tuples: Vec<(NaiveDate, String, TokenTotals)> = Vec::new();
+                for turn in turns {
+                    if turn.totals.total_tokens == 0 {
+                        continue;
+                    }
+                    if let Some(ref id) = turn.resp_id {
+                        if !seen_resp_ids.insert(id.as_str()) {
+                            continue;
+                        }
+                        if is_aged && recent_resp_ids.contains(id.as_str()) {
+                            conflicts_recent = true;
+                        }
+                    }
+                    if is_aged {
+                        tuples.push((turn.local_date, turn.model.clone(), turn.totals.clone()));
+                    }
+                }
+                if is_aged && !conflicts_recent {
+                    let session_key = if !logical_name.is_empty() {
+                        logical_name.to_string()
+                    } else {
+                        path.to_string()
+                    };
+                    updates.push((key.to_string(), session_key, aggregate_daily_models(tuples)));
+                }
+            }
+
+            if updates.is_empty() {
+                return false;
+            }
+            let src = if is_codex { "codex" } else { "trae" };
+            for (k, session_key, daily) in updates {
+                if let Some(entry) = section.entries.get_mut(&k) {
+                    entry.payload = IndexedPayload::CompactedDaily {
+                        source: src.to_string(),
+                        session_key,
+                        daily,
+                    };
+                }
+            }
+            true
+        }
+        PROVIDER_ANTIGRAVITY => {
+            let has_candidate = section.entries.values().any(|e| {
+                !e.hot_on_last_scan
+                    && !e.modified_since(compact_cutoff_tuple)
+                    && matches!(e.payload, IndexedPayload::Gemini { .. })
+            });
+            if !has_candidate {
+                return false;
+            }
+
+            let mut gemini_jsonl_stems: HashSet<&str> = HashSet::new();
+            let mut recent_gemini_msgs: HashSet<(&str, &str)> = HashSet::new();
+            let mut recent_gemini_stems: HashSet<&str> = HashSet::new();
+            for (key, entry) in &section.entries {
+                let is_aged = !entry.hot_on_last_scan && !entry.modified_since(compact_cutoff_tuple);
+                if let Some(stem) = key.strip_prefix("gem:").and_then(|p| p.strip_suffix(".jsonl")) {
+                    gemini_jsonl_stems.insert(stem);
+                }
+                if let IndexedPayload::Gemini {
+                    path,
+                    session_id,
+                    turns,
+                } = &entry.payload
+                {
+                    if let Some(stem) = path.strip_suffix(".jsonl") {
+                        gemini_jsonl_stems.insert(stem);
+                        if !is_aged {
+                            recent_gemini_stems.insert(stem);
+                        }
+                    } else if !is_aged {
+                        if let Some(stem) = path.strip_suffix(".json") {
+                            recent_gemini_stems.insert(stem);
+                        }
+                    }
+                    if !is_aged && !session_id.is_empty() {
+                        for turn in turns {
+                            if let Some(ref msg_id) = turn.msg_id {
+                                recent_gemini_msgs.insert((session_id.as_str(), msg_id.as_str()));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut seen_gemini_msgs: HashSet<(&str, &str)> = HashSet::new();
+            let mut updates: Vec<(String, String, Vec<DailyModelTotals>)> = Vec::new();
+            for (key, entry) in &section.entries {
+                let is_aged = !entry.hot_on_last_scan && !entry.modified_since(compact_cutoff_tuple);
+                let IndexedPayload::Gemini {
+                    path,
+                    session_id,
+                    turns,
+                } = &entry.payload
+                else {
+                    continue;
+                };
+                if let Some(stem) = path.strip_suffix(".json") {
+                    if gemini_jsonl_stems.contains(stem) {
+                        if is_aged && !recent_gemini_stems.contains(stem) {
+                            updates.push((key.clone(), session_id.clone(), Vec::new()));
+                        }
+                        continue;
+                    }
+                }
+                let mut conflicts_recent = path
+                    .strip_suffix(".jsonl")
+                    .or_else(|| path.strip_suffix(".json"))
+                    .is_some_and(|stem| recent_gemini_stems.contains(stem));
+                let mut tuples: Vec<(NaiveDate, String, TokenTotals)> = Vec::new();
+                for turn in turns {
+                    if let Some(ref msg_id) = turn.msg_id {
+                        if !session_id.is_empty() {
+                            if !seen_gemini_msgs.insert((session_id.as_str(), msg_id.as_str())) {
+                                continue;
+                            }
+                            if is_aged
+                                && recent_gemini_msgs
+                                    .contains(&(session_id.as_str(), msg_id.as_str()))
+                            {
+                                conflicts_recent = true;
+                            }
+                        }
+                    }
+                    if is_aged && turn.totals.total_tokens > 0 {
+                        tuples.push((turn.local_date, turn.model.clone(), turn.totals.clone()));
+                    }
+                }
+                if is_aged && !conflicts_recent {
+                    let sk = if !session_id.is_empty() {
+                        session_id.clone()
+                    } else {
+                        path.clone()
+                    };
+                    updates.push((key.clone(), sk, aggregate_daily_models(tuples)));
+                }
+            }
+
+            if updates.is_empty() {
+                return false;
+            }
+            for (k, session_key, daily) in updates {
+                if let Some(entry) = section.entries.get_mut(&k) {
+                    entry.payload = IndexedPayload::CompactedDaily {
+                        source: "gemini".to_string(),
+                        session_key,
+                        daily,
+                    };
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn apply_sync_results(
+    index: &mut TokenIndex,
+    batch: ParseBatchOutput,
+    scan_started: SystemTime,
+) -> SyncOutcome {
+    let retention_cutoff_sys = scan_started
+        .checked_sub(Duration::from_secs(
+            (PARSE_RETENTION_DAYS as u64 + 2) * 86_400,
+        ))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let retention_cutoff_tuple = system_time_to_tuple(retention_cutoff_sys);
+
+    let archive_preserve_cutoff_sys = scan_started
+        .checked_sub(Duration::from_secs(
+            ARCHIVE_COMPACT_AGE_DAYS as u64 * 86_400,
+        ))
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let archive_preserve_cutoff_tuple = system_time_to_tuple(archive_preserve_cutoff_sys);
+
+    let parsed_files = batch.parsed_entries.len() as u64;
     let mut mutated = parsed_files > 0;
-    for (provider, key, entry) in parsed_entries {
+    for (provider, key, entry) in batch.parsed_entries {
         if let Some(section) = index.providers.get_mut(provider) {
             section.entries.insert(key, entry);
         }
     }
 
+    // Evict superseded vanished `CompactedDaily` entries for Codex / TRAE when a live raw
+    // rollout with the same `logical_name` exists on disk (e.g. an archived `.jsonl` / `.jsonl.zst`
+    // thread that was later unarchived/resumed under `sessions/`, or an older `.jsonl.zst` now
+    // superseded by its uncompressed `.jsonl`), preventing both 2× double-counting and dropped turns.
+    for plan in &batch.plans {
+        if plan.discovery_incomplete
+            || !matches!(plan.provider, PROVIDER_CODEX | PROVIDER_TRAE)
+        {
+            continue;
+        }
+        let Some(section) = index.providers.get_mut(plan.provider) else {
+            continue;
+        };
+        let live_logical: HashSet<String> = section
+            .entries
+            .iter()
+            .filter(|(key, _)| plan.seen_keys.contains(*key))
+            .filter_map(|(_, entry)| match &entry.payload {
+                IndexedPayload::Codex { logical_name, .. }
+                | IndexedPayload::Trae { logical_name, .. }
+                    if !logical_name.is_empty() =>
+                {
+                    Some(logical_name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        if !live_logical.is_empty() {
+            let before = section.entries.len();
+            section.entries.retain(|key, entry| {
+                if plan.seen_keys.contains(key) {
+                    return true;
+                }
+                if let IndexedPayload::CompactedDaily { session_key, .. } = &entry.payload {
+                    if !session_key.is_empty() && live_logical.contains(session_key) {
+                        return false;
+                    }
+                }
+                true
+            });
+            if section.entries.len() < before {
+                mutated = true;
+            }
+        }
+    }
+
+    // Compact settled aged entries (>= 25d old) BEFORE retaining/pruning so even a file that
+    // just vanished from upstream 30d GC is compacted into tiny post-dedup daily rollups first.
+    for plan in &batch.plans {
+        if plan.discovery_incomplete {
+            continue;
+        }
+        if let Some(section) = index.providers.get_mut(plan.provider) {
+            if compact_settled_provider(plan.provider, section, archive_preserve_cutoff_tuple) {
+                mutated = true;
+            }
+        }
+    }
+
     let mut pruned_entries = 0u64;
-    for plan in &plans {
+    for plan in &batch.plans {
+        if plan.discovery_incomplete {
+            continue;
+        }
         let Some(section) = index.providers.get_mut(plan.provider) else {
             continue;
         };
@@ -1602,6 +2173,12 @@ where
                 // `minimax:dbs` is only absent from `seen_keys` when both SQLite files are gone.
                 return false;
             }
+            // Preserve settled historical files (>= 25d old) within the 200d retention window
+            // so upstream 30-day CLI log rotation (Claude Code / Gemini CLI) never wipes
+            // already-indexed 180D usage history.
+            if !entry.modified_since(archive_preserve_cutoff_tuple) {
+                return true;
+            }
             if entry.modified_since(plan.scan_cutoff_tuple) {
                 return false;
             }
@@ -1612,7 +2189,9 @@ where
             pruned_entries += removed;
             mutated = true;
         }
-        if !incomplete_providers.contains(plan.provider) && plan.horizon_days > section.covered_days {
+        if !batch.incomplete_providers.contains(plan.provider)
+            && plan.horizon_days > section.covered_days
+        {
             section.covered_days = plan.horizon_days;
             mutated = true;
         }
@@ -1620,10 +2199,10 @@ where
 
     SyncOutcome {
         parsed_files,
-        cached_hits,
+        cached_hits: batch.cached_hits,
         pruned_entries,
         mutated,
-        incomplete_providers,
+        incomplete_providers: batch.incomplete_providers,
     }
 }
 
@@ -1665,10 +2244,13 @@ fn project_from_index(
 
     if want_agy {
         if let Some(sec) = index.providers.get(PROVIDER_ANTIGRAVITY) {
-            // Collect `.jsonl` Gemini paths so superseded `.json` siblings are skipped even across partial syncs.
+            // Collect `.jsonl` Gemini paths (including already-compacted entries) so superseded
+            // `.json` siblings are skipped even across partial syncs.
             let mut gemini_jsonl_stems: HashSet<String> = HashSet::new();
-            for entry in sec.entries.values() {
-                if let IndexedPayload::Gemini { path, .. } = &entry.payload {
+            for (key, entry) in &sec.entries {
+                if let Some(stem) = key.strip_prefix("gem:").and_then(|p| p.strip_suffix(".jsonl")) {
+                    gemini_jsonl_stems.insert(stem.to_string());
+                } else if let IndexedPayload::Gemini { path, .. } = &entry.payload {
                     if let Some(stem) = path.strip_suffix(".jsonl") {
                         gemini_jsonl_stems.insert(stem.to_string());
                     }
@@ -1734,6 +2316,33 @@ fn project_from_index(
                             out.gemini_sessions += 1;
                         }
                     }
+                    IndexedPayload::CompactedDaily { source, daily, .. } => {
+                        let mut has_any = false;
+                        let src_static: &'static str = if source == "gemini" {
+                            "gemini"
+                        } else {
+                            "antigravity"
+                        };
+                        for row in daily {
+                            if row.local_date < query_cutoff_date || row.totals.total_tokens == 0 {
+                                continue;
+                            }
+                            has_any = true;
+                            out.events.push(UsageEvent {
+                                local_date: row.local_date,
+                                source: src_static,
+                                model: row.model.clone(),
+                                totals: row.totals.clone(),
+                            });
+                        }
+                        if has_any {
+                            if src_static == "gemini" {
+                                out.gemini_sessions += 1;
+                            } else {
+                                out.antigravity_sessions += 1;
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1767,6 +2376,9 @@ fn project_from_index(
             let mut seen_logical: HashSet<&str> = HashSet::new();
             let mut seen_resp_ids: HashSet<&str> = HashSet::new();
 
+            // Live raw rollouts take precedence over `CompactedDaily` snapshots so unarchived or
+            // resumed sessions never lose newly appended turns and `.jsonl` + `.jsonl.zst` never
+            // double-count.
             for (_, _, logical_name, turns) in codex_entries {
                 if !logical_name.is_empty() && !seen_logical.insert(logical_name) {
                     continue;
@@ -1793,14 +2405,57 @@ fn project_from_index(
                     out.codex_sessions += 1;
                 }
             }
+
+            let mut compacted_codex: Vec<(&str, &str, &[DailyModelTotals])> = sec
+                .entries
+                .iter()
+                .filter(|(_, e)| e.modified_since(cutoff_tuple))
+                .filter_map(|(k, e)| match &e.payload {
+                    IndexedPayload::CompactedDaily {
+                        session_key,
+                        daily,
+                        ..
+                    } if !daily.is_empty() => {
+                        Some((k.as_str(), session_key.as_str(), daily.as_slice()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            compacted_codex.sort_by(|a, b| {
+                a.0.to_ascii_lowercase()
+                    .ends_with(".zst")
+                    .cmp(&b.0.to_ascii_lowercase().ends_with(".zst"))
+                    .then_with(|| a.0.cmp(b.0))
+            });
+            for (_, session_key, daily) in compacted_codex {
+                if !session_key.is_empty() && !seen_logical.insert(session_key) {
+                    continue;
+                }
+                let mut has_any = false;
+                for row in daily {
+                    if row.local_date < query_cutoff_date || row.totals.total_tokens == 0 {
+                        continue;
+                    }
+                    has_any = true;
+                    out.events.push(UsageEvent {
+                        local_date: row.local_date,
+                        source: "codex",
+                        model: row.model.clone(),
+                        totals: row.totals.clone(),
+                    });
+                }
+                if has_any {
+                    out.codex_sessions += 1;
+                }
+            }
         }
     }
 
     if want_claude {
         if let Some(sec) = index.providers.get(PROVIDER_CLAUDE) {
-            // Deduplicate `msg_id` globally across ALL indexed files (deterministically sorted by
-            // path) BEFORE filtering by `query_cutoff_date` so cross-midnight messages always pick
-            // the same winning record across Today, 7D, 30D, and 98D projections.
+            // Deduplicate `msg_id` globally across ALL raw indexed files (deterministically sorted
+            // by path) BEFORE filtering by `query_cutoff_date` using zero-copy references so
+            // cross-midnight messages always pick the same winning record across Today..189D.
             let mut claude_entries: Vec<(&str, &[ClaudeIndexedTurn])> = sec
                 .entries
                 .values()
@@ -1813,7 +2468,7 @@ fn project_from_index(
                 .collect();
             claude_entries.sort_by(|a, b| a.0.cmp(b.0));
 
-            let mut deduped: Vec<(&str, ClaudeTokenRecord)> = Vec::new();
+            let mut deduped: Vec<(&str, &ClaudeIndexedTurn)> = Vec::new();
             let mut id_to_idx: HashMap<&str, usize> = HashMap::new();
 
             for (path, turns) in claude_entries {
@@ -1821,50 +2476,64 @@ fn project_from_index(
                     if turn.totals.total_tokens == 0 {
                         continue;
                     }
-                    let rec = ClaudeTokenRecord {
-                        local_date: turn.local_date,
-                        model: turn.model.clone(),
-                        input_tokens: turn.totals.input_tokens,
-                        cached_input_tokens: turn.totals.cached_input_tokens,
-                        output_tokens: turn.totals.output_tokens,
-                        reasoning_tokens: turn.totals.reasoning_tokens,
-                        total_tokens: turn.totals.total_tokens,
-                        turns: turn.totals.turns,
-                    };
                     if let Some(ref id) = turn.msg_id {
                         if let Some(&idx) = id_to_idx.get(id.as_str()) {
-                            if claude_quota::claude_record_wins(&rec, &deduped[idx].1) {
-                                deduped[idx] = (path, rec);
+                            if claude_turn_wins(turn, deduped[idx].1) {
+                                deduped[idx] = (path, turn);
                             }
                         } else {
                             id_to_idx.insert(id.as_str(), deduped.len());
-                            deduped.push((path, rec));
+                            deduped.push((path, turn));
                         }
                     } else {
-                        deduped.push((path, rec));
+                        deduped.push((path, turn));
                     }
                 }
             }
 
-            let mut seen_sessions: HashSet<PathBuf> = HashSet::new();
-            for (owner_path, rec) in deduped {
-                if rec.local_date < query_cutoff_date {
+            let mut seen_sessions: HashSet<String> = HashSet::new();
+            for (owner_path, turn) in deduped {
+                if turn.local_date < query_cutoff_date {
                     continue;
                 }
-                seen_sessions.insert(claude_quota::claude_session_key(Path::new(owner_path)));
+                seen_sessions.insert(
+                    claude_quota::claude_session_key(Path::new(owner_path))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 out.events.push(UsageEvent {
-                    local_date: rec.local_date,
+                    local_date: turn.local_date,
                     source: "claude",
-                    model: rec.model,
-                    totals: TokenTotals {
-                        input_tokens: rec.input_tokens,
-                        cached_input_tokens: rec.cached_input_tokens,
-                        output_tokens: rec.output_tokens,
-                        reasoning_tokens: rec.reasoning_tokens,
-                        total_tokens: rec.total_tokens,
-                        turns: rec.turns,
-                    },
+                    model: turn.model.clone(),
+                    totals: turn.totals.clone(),
                 });
+            }
+
+            for entry in sec.entries.values() {
+                if !entry.modified_since(cutoff_tuple) {
+                    continue;
+                }
+                if let IndexedPayload::CompactedDaily {
+                    session_key, daily, ..
+                } = &entry.payload
+                {
+                    let mut has_any = false;
+                    for row in daily {
+                        if row.local_date < query_cutoff_date || row.totals.total_tokens == 0 {
+                            continue;
+                        }
+                        has_any = true;
+                        out.events.push(UsageEvent {
+                            local_date: row.local_date,
+                            source: "claude",
+                            model: row.model.clone(),
+                            totals: row.totals.clone(),
+                        });
+                    }
+                    if has_any && !session_key.is_empty() {
+                        seen_sessions.insert(session_key.clone());
+                    }
+                }
             }
             out.claude_sessions = seen_sessions.len() as u64;
         }
@@ -1993,8 +2662,8 @@ fn project_from_index(
 
     if want_codebuddy {
         if let Some(sec) = index.providers.get(PROVIDER_CODEBUDDY) {
-            // Deduplicate `msg_id` globally across ALL indexed files (sorted deterministically by
-            // path) BEFORE filtering by `query_cutoff_date`, matching Claude dedup semantics.
+            // Deduplicate `msg_id` globally across ALL raw indexed files (sorted deterministically
+            // by path) BEFORE filtering by `query_cutoff_date`, matching Claude dedup semantics.
             let mut codebuddy_entries: Vec<(&str, &[ClaudeIndexedTurn])> = sec
                 .entries
                 .values()
@@ -2007,57 +2676,71 @@ fn project_from_index(
                 .collect();
             codebuddy_entries.sort_by(|a, b| a.0.cmp(b.0));
 
-            let mut deduped: Vec<(&str, CodebuddyUsageRecord)> = Vec::new();
+            let mut deduped: Vec<(&str, &ClaudeIndexedTurn)> = Vec::new();
             let mut id_to_idx: HashMap<&str, usize> = HashMap::new();
             for (path, turns) in codebuddy_entries {
                 for turn in turns {
                     if turn.totals.total_tokens == 0 {
                         continue;
                     }
-                    let rec = CodebuddyUsageRecord {
-                        local_date: turn.local_date,
-                        model: turn.model.clone(),
-                        input_tokens: turn.totals.input_tokens,
-                        cached_input_tokens: turn.totals.cached_input_tokens,
-                        output_tokens: turn.totals.output_tokens,
-                        reasoning_tokens: turn.totals.reasoning_tokens,
-                        total_tokens: turn.totals.total_tokens,
-                        turns: turn.totals.turns,
-                    };
                     if let Some(ref id) = turn.msg_id {
                         if let Some(&idx) = id_to_idx.get(id.as_str()) {
-                            if codebuddy_quota::codebuddy_record_wins(&rec, &deduped[idx].1) {
-                                deduped[idx] = (path, rec);
+                            if claude_turn_wins(turn, deduped[idx].1) {
+                                deduped[idx] = (path, turn);
                             }
                         } else {
                             id_to_idx.insert(id.as_str(), deduped.len());
-                            deduped.push((path, rec));
+                            deduped.push((path, turn));
                         }
                     } else {
-                        deduped.push((path, rec));
+                        deduped.push((path, turn));
                     }
                 }
             }
 
-            let mut seen_sessions: HashSet<PathBuf> = HashSet::new();
-            for (owner_path, rec) in deduped {
-                if rec.local_date < query_cutoff_date {
+            let mut seen_sessions: HashSet<String> = HashSet::new();
+            for (owner_path, turn) in deduped {
+                if turn.local_date < query_cutoff_date {
                     continue;
                 }
-                seen_sessions.insert(codebuddy_quota::codebuddy_session_key(Path::new(owner_path)));
+                seen_sessions.insert(
+                    codebuddy_quota::codebuddy_session_key(Path::new(owner_path))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 out.events.push(UsageEvent {
-                    local_date: rec.local_date,
+                    local_date: turn.local_date,
                     source: "codebuddy",
-                    model: rec.model,
-                    totals: TokenTotals {
-                        input_tokens: rec.input_tokens,
-                        cached_input_tokens: rec.cached_input_tokens,
-                        output_tokens: rec.output_tokens,
-                        reasoning_tokens: rec.reasoning_tokens,
-                        total_tokens: rec.total_tokens,
-                        turns: rec.turns,
-                    },
+                    model: turn.model.clone(),
+                    totals: turn.totals.clone(),
                 });
+            }
+
+            for entry in sec.entries.values() {
+                if !entry.modified_since(cutoff_tuple) {
+                    continue;
+                }
+                if let IndexedPayload::CompactedDaily {
+                    session_key, daily, ..
+                } = &entry.payload
+                {
+                    let mut has_any = false;
+                    for row in daily {
+                        if row.local_date < query_cutoff_date || row.totals.total_tokens == 0 {
+                            continue;
+                        }
+                        has_any = true;
+                        out.events.push(UsageEvent {
+                            local_date: row.local_date,
+                            source: "codebuddy",
+                            model: row.model.clone(),
+                            totals: row.totals.clone(),
+                        });
+                    }
+                    if has_any && !session_key.is_empty() {
+                        seen_sessions.insert(session_key.clone());
+                    }
+                }
             }
             out.codebuddy_sessions = seen_sessions.len() as u64;
         }
@@ -2077,57 +2760,71 @@ fn project_from_index(
                 .collect();
             qoder_entries.sort_by(|a, b| a.0.cmp(b.0));
 
-            let mut deduped: Vec<(&str, QoderUsageRecord)> = Vec::new();
+            let mut deduped: Vec<(&str, &ClaudeIndexedTurn)> = Vec::new();
             let mut id_to_idx: HashMap<&str, usize> = HashMap::new();
             for (path, turns) in qoder_entries {
                 for turn in turns {
                     if turn.totals.total_tokens == 0 {
                         continue;
                     }
-                    let rec = QoderUsageRecord {
-                        local_date: turn.local_date,
-                        model: turn.model.clone(),
-                        input_tokens: turn.totals.input_tokens,
-                        cached_input_tokens: turn.totals.cached_input_tokens,
-                        output_tokens: turn.totals.output_tokens,
-                        reasoning_tokens: turn.totals.reasoning_tokens,
-                        total_tokens: turn.totals.total_tokens,
-                        turns: turn.totals.turns,
-                    };
                     if let Some(ref id) = turn.msg_id {
                         if let Some(&idx) = id_to_idx.get(id.as_str()) {
-                            if qoder_quota::qoder_record_wins(&rec, &deduped[idx].1) {
-                                deduped[idx] = (path, rec);
+                            if claude_turn_wins(turn, deduped[idx].1) {
+                                deduped[idx] = (path, turn);
                             }
                         } else {
                             id_to_idx.insert(id.as_str(), deduped.len());
-                            deduped.push((path, rec));
+                            deduped.push((path, turn));
                         }
                     } else {
-                        deduped.push((path, rec));
+                        deduped.push((path, turn));
                     }
                 }
             }
 
-            let mut seen_sessions: HashSet<PathBuf> = HashSet::new();
-            for (owner_path, rec) in deduped {
-                if rec.local_date < query_cutoff_date {
+            let mut seen_sessions: HashSet<String> = HashSet::new();
+            for (owner_path, turn) in deduped {
+                if turn.local_date < query_cutoff_date {
                     continue;
                 }
-                seen_sessions.insert(qoder_quota::qoder_session_key(Path::new(owner_path)));
+                seen_sessions.insert(
+                    qoder_quota::qoder_session_key(Path::new(owner_path))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
                 out.events.push(UsageEvent {
-                    local_date: rec.local_date,
+                    local_date: turn.local_date,
                     source: "qoder",
-                    model: rec.model,
-                    totals: TokenTotals {
-                        input_tokens: rec.input_tokens,
-                        cached_input_tokens: rec.cached_input_tokens,
-                        output_tokens: rec.output_tokens,
-                        reasoning_tokens: rec.reasoning_tokens,
-                        total_tokens: rec.total_tokens,
-                        turns: rec.turns,
-                    },
+                    model: turn.model.clone(),
+                    totals: turn.totals.clone(),
                 });
+            }
+
+            for entry in sec.entries.values() {
+                if !entry.modified_since(cutoff_tuple) {
+                    continue;
+                }
+                if let IndexedPayload::CompactedDaily {
+                    session_key, daily, ..
+                } = &entry.payload
+                {
+                    let mut has_any = false;
+                    for row in daily {
+                        if row.local_date < query_cutoff_date || row.totals.total_tokens == 0 {
+                            continue;
+                        }
+                        has_any = true;
+                        out.events.push(UsageEvent {
+                            local_date: row.local_date,
+                            source: "qoder",
+                            model: row.model.clone(),
+                            totals: row.totals.clone(),
+                        });
+                    }
+                    if has_any && !session_key.is_empty() {
+                        seen_sessions.insert(session_key.clone());
+                    }
+                }
             }
             out.qoder_sessions = seen_sessions.len() as u64;
         }
@@ -2160,6 +2857,9 @@ fn project_from_index(
             let mut seen_logical: HashSet<&str> = HashSet::new();
             let mut seen_resp_ids: HashSet<&str> = HashSet::new();
 
+            // Live raw rollouts take precedence over `CompactedDaily` snapshots so unarchived or
+            // resumed threads never lose newly appended turns and `.jsonl` + `.jsonl.zst` never
+            // double-count.
             for (_, _, logical_name, turns) in trae_entries {
                 if !logical_name.is_empty() && !seen_logical.insert(logical_name) {
                     continue;
@@ -2186,6 +2886,49 @@ fn project_from_index(
                     out.trae_sessions += 1;
                 }
             }
+
+            let mut compacted_trae: Vec<(&str, &str, &[DailyModelTotals])> = sec
+                .entries
+                .iter()
+                .filter(|(_, e)| e.modified_since(cutoff_tuple))
+                .filter_map(|(k, e)| match &e.payload {
+                    IndexedPayload::CompactedDaily {
+                        session_key,
+                        daily,
+                        ..
+                    } if !daily.is_empty() => {
+                        Some((k.as_str(), session_key.as_str(), daily.as_slice()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            compacted_trae.sort_by(|a, b| {
+                a.0.to_ascii_lowercase()
+                    .ends_with(".zst")
+                    .cmp(&b.0.to_ascii_lowercase().ends_with(".zst"))
+                    .then_with(|| a.0.cmp(b.0))
+            });
+            for (_, session_key, daily) in compacted_trae {
+                if !session_key.is_empty() && !seen_logical.insert(session_key) {
+                    continue;
+                }
+                let mut has_any = false;
+                for row in daily {
+                    if row.local_date < query_cutoff_date || row.totals.total_tokens == 0 {
+                        continue;
+                    }
+                    has_any = true;
+                    out.events.push(UsageEvent {
+                        local_date: row.local_date,
+                        source: "trae",
+                        model: row.model.clone(),
+                        totals: row.totals.clone(),
+                    });
+                }
+                if has_any {
+                    out.trae_sessions += 1;
+                }
+            }
         }
     }
 
@@ -2203,57 +2946,67 @@ fn project_from_index(
                 .collect();
             cc_entries.sort_by(|a, b| a.0.cmp(b.0));
 
-            let mut deduped: Vec<(&str, CommandCodeUsageRecord)> = Vec::new();
+            let mut deduped: Vec<(&str, &ClaudeIndexedTurn)> = Vec::new();
             let mut id_to_idx: HashMap<&str, usize> = HashMap::new();
             for (path, turns) in cc_entries {
                 for turn in turns {
                     if turn.totals.total_tokens == 0 {
                         continue;
                     }
-                    let rec = CommandCodeUsageRecord {
-                        local_date: turn.local_date,
-                        model: turn.model.clone(),
-                        input_tokens: turn.totals.input_tokens,
-                        cached_input_tokens: turn.totals.cached_input_tokens,
-                        output_tokens: turn.totals.output_tokens,
-                        reasoning_tokens: turn.totals.reasoning_tokens,
-                        total_tokens: turn.totals.total_tokens,
-                        turns: turn.totals.turns,
-                    };
                     if let Some(ref id) = turn.msg_id {
                         if let Some(&idx) = id_to_idx.get(id.as_str()) {
-                            if commandcode_quota::commandcode_record_wins(&rec, &deduped[idx].1) {
-                                deduped[idx] = (path, rec);
+                            if claude_turn_wins(turn, deduped[idx].1) {
+                                deduped[idx] = (path, turn);
                             }
                         } else {
                             id_to_idx.insert(id.as_str(), deduped.len());
-                            deduped.push((path, rec));
+                            deduped.push((path, turn));
                         }
                     } else {
-                        deduped.push((path, rec));
+                        deduped.push((path, turn));
                     }
                 }
             }
 
-            let mut seen_sessions: HashSet<&str> = HashSet::new();
-            for (owner_path, rec) in deduped {
-                if rec.local_date < query_cutoff_date {
+            let mut seen_sessions: HashSet<String> = HashSet::new();
+            for (owner_path, turn) in deduped {
+                if turn.local_date < query_cutoff_date {
                     continue;
                 }
-                seen_sessions.insert(owner_path);
+                seen_sessions.insert(owner_path.to_string());
                 out.events.push(UsageEvent {
-                    local_date: rec.local_date,
+                    local_date: turn.local_date,
                     source: "commandcode",
-                    model: rec.model,
-                    totals: TokenTotals {
-                        input_tokens: rec.input_tokens,
-                        cached_input_tokens: rec.cached_input_tokens,
-                        output_tokens: rec.output_tokens,
-                        reasoning_tokens: rec.reasoning_tokens,
-                        total_tokens: rec.total_tokens,
-                        turns: rec.turns,
-                    },
+                    model: turn.model.clone(),
+                    totals: turn.totals.clone(),
                 });
+            }
+
+            for entry in sec.entries.values() {
+                if !entry.modified_since(cutoff_tuple) {
+                    continue;
+                }
+                if let IndexedPayload::CompactedDaily {
+                    session_key, daily, ..
+                } = &entry.payload
+                {
+                    let mut has_any = false;
+                    for row in daily {
+                        if row.local_date < query_cutoff_date || row.totals.total_tokens == 0 {
+                            continue;
+                        }
+                        has_any = true;
+                        out.events.push(UsageEvent {
+                            local_date: row.local_date,
+                            source: "commandcode",
+                            model: row.model.clone(),
+                            totals: row.totals.clone(),
+                        });
+                    }
+                    if has_any && !session_key.is_empty() {
+                        seen_sessions.insert(session_key.clone());
+                    }
+                }
             }
             out.commandcode_sessions = seen_sessions.len() as u64;
         }
@@ -2477,7 +3230,31 @@ impl TokenIndexManager {
                 d
             };
 
-            let mut working_index = guard.index.clone();
+            // Snapshot only tiny file stamps (zero deep-cloning of turns or daily rollups)
+            // before dropping the lock for lock-free disk discovery and parallel file parsing.
+            let mut synced_horizons: Vec<(&'static str, i64)> = Vec::with_capacity(sync_provs.len());
+            let mut meta_by_provider: Vec<(&'static str, i64, HashMap<String, CachedEntryMeta>)> =
+                Vec::with_capacity(sync_provs.len());
+            for &prov in &sync_provs {
+                let sec = guard.index.providers.get(prov);
+                let already_covered = sec.map(|s| s.covered_days).unwrap_or(0);
+                // Keep Today watcher lightweight (`required_days <= 1` stays at horizon = 1)
+                // and avoid escalating Overview 30D manual refreshes to 189D across all CLIs
+                // unless a long-horizon scan (> SCAN_DAYS) was explicitly requested/coalesced.
+                let prov_horizon = if required_days <= 1 {
+                    1
+                } else if force {
+                    if base_days > SCAN_DAYS {
+                        base_days.max(already_covered).max(SCAN_DAYS)
+                    } else {
+                        base_days.max(SCAN_DAYS)
+                    }
+                } else {
+                    base_days
+                };
+                synced_horizons.push((prov, prov_horizon));
+                meta_by_provider.push((prov, prov_horizon, snapshot_section_meta(sec)));
+            }
             drop(guard);
 
             let scan_started_sys = SystemTime::now();
@@ -2485,48 +3262,24 @@ impl TokenIndexManager {
             let roots = self.resolve_roots();
             let scan_id = SCAN_ID_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
 
-            let mut plans = Vec::with_capacity(sync_provs.len());
-            let mut synced_horizons: Vec<(&'static str, i64)> = Vec::with_capacity(sync_provs.len());
-            for &prov in &sync_provs {
-                let already_covered = working_index
-                    .providers
-                    .get(prov)
-                    .map(|s| s.covered_days)
-                    .unwrap_or(0);
-                // Keep Today watcher lightweight: `required_days <= 1` ALWAYS stays at horizon = 1
-                // (even when `force == true`) so tray Today wakes only stat files modified since
-                // local midnight instead of upgrading to a 30D/98D full directory scan.
-                let prov_horizon = if required_days <= 1 {
-                    1
-                } else if force {
-                    base_days.max(already_covered).max(SCAN_DAYS)
-                } else {
-                    base_days
-                };
-                synced_horizons.push((prov, prov_horizon));
-                let existing_sec = working_index
-                    .providers
-                    .get(prov)
-                    .cloned()
-                    .unwrap_or_default();
+            let mut plans = Vec::with_capacity(meta_by_provider.len());
+            for (prov, prov_horizon, existing_meta) in &meta_by_provider {
                 plans.push(discover_provider_plan(
                     prov,
-                    prov_horizon,
+                    *prov_horizon,
                     scan_today,
                     scan_started_sys,
                     &roots,
-                    &existing_sec,
+                    existing_meta,
                 ));
             }
 
             let inner_ref = &self.inner;
-            let outcome = execute_sync_plans(
-                &mut working_index,
+            let batch = execute_parse_plans(
                 plans,
                 ALL_PROVIDERS,
                 scan_id,
                 scan_today,
-                scan_started_sys,
                 |payload| {
                     let listeners = {
                         let g = inner_ref.0.lock().unwrap();
@@ -2538,17 +3291,9 @@ impl TokenIndexManager {
                 },
             );
 
-            // Persist compressed index ONLY when at least 1 entry changed, was pruned, or expanded horizon.
-            let mut wrote_disk = false;
-            if outcome.mutated {
-                if save_index_to_disk(&self.index_path, &working_index).is_ok() {
-                    wrote_disk = true;
-                }
-            }
-
             let finished_instant = Instant::now();
             guard = lock.lock().unwrap();
-            guard.index = working_index;
+            let outcome = apply_sync_results(&mut guard.index, batch, scan_started_sys);
             if synced_horizons.len() == ALL_PROVIDERS.len()
                 && outcome.incomplete_providers.is_empty()
             {
@@ -2577,6 +3322,24 @@ impl TokenIndexManager {
             guard.stats.files_parsed += outcome.parsed_files;
             guard.stats.files_cached += outcome.cached_hits;
             guard.stats.entries_pruned += outcome.pruned_entries;
+
+            // Serialize mutated index while holding lock briefly, then compress & atomically
+            // write to disk outside the lock while `scan_in_flight` serializes writers.
+            let json_to_save = if outcome.mutated {
+                serde_json::to_vec(&guard.index).ok()
+            } else {
+                None
+            };
+            drop(guard);
+
+            let mut wrote_disk = false;
+            if let Some(json_bytes) = json_to_save {
+                if save_index_json_to_disk(&self.index_path, &json_bytes).is_ok() {
+                    wrote_disk = true;
+                }
+            }
+
+            guard = lock.lock().unwrap();
             if wrote_disk {
                 guard.stats.index_writes += 1;
             }
@@ -2637,7 +3400,47 @@ impl TokenIndexManager {
         (report, should_save)
     }
 
-    /// Query 98-day (14 ISO weeks) Share Studio heatmap + 30D/90D Top Models report,
+    /// Query an on-demand long-range token usage summary (e.g. 180D) for `"all"` or a single
+    /// provider, sharing the unified incremental index with Share Studio without bloating the
+    /// startup `LocalTokenUsageReport` caches.
+    pub fn range_token_usage(
+        &self,
+        provider_filter: Option<&str>,
+        days: Option<i64>,
+        force: bool,
+    ) -> LocalTokenRangeReport {
+        let started = Instant::now();
+        let filter = token_usage::normalize_provider_filter(provider_filter);
+        let clamped_days = days
+            .unwrap_or(LONG_RANGE_DAYS)
+            .clamp(1, HEATMAP_SCAN_DAYS);
+        let sync_horizon = if clamped_days > SCAN_DAYS {
+            HEATMAP_SCAN_DAYS
+        } else {
+            clamped_days
+        };
+        let targets = Self::providers_for_filter(filter);
+        let _ = self.ensure_synced(&targets, sync_horizon, force, self.freshness_ttl, None);
+
+        let today = Local::now().date_naive();
+        let cutoff_date = today - Days::days(clamped_days - 1);
+        let cutoff_sys = cutoff_sys_for_horizon(today, sync_horizon, SystemTime::now());
+
+        let projected = {
+            let guard = self.inner.0.lock().unwrap();
+            project_from_index(&guard.index, filter, cutoff_date, cutoff_sys)
+        };
+
+        LocalTokenRangeReport {
+            provider_filter: filter.to_string(),
+            days: clamped_days as u32,
+            scanned_at: Utc::now().to_rfc3339(),
+            scan_duration_ms: started.elapsed().as_millis() as u64,
+            summary: token_usage::aggregate_range(&projected.events, today, clamped_days),
+        }
+    }
+
+    /// Query 189-day (27 ISO weeks) Share Studio heatmap + 30D/90D/180D Top Models report,
     /// streaming per-provider completion events when a disk sync executes.
     /// Returns `(report, should_save_snapshot)`.
     pub fn heatmap_token_usage<F>(
@@ -2693,6 +3496,12 @@ impl TokenIndexManager {
                 &projected.events,
                 token_usage::iso_weeks_start_date(today, 13),
                 today,
+            ),
+            models_180d: token_usage::aggregate_top_models_with_limit(
+                &projected.events,
+                token_usage::iso_weeks_start_date(today, 26),
+                today,
+                12,
             ),
         };
         (report, should_save)
@@ -3683,5 +4492,764 @@ mod tests {
         assert!(!ticks_snapshot.is_empty());
         assert_eq!(warm_hm.daily.len(), cold_hm.daily.len());
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn aged_claude_session_is_compacted_and_survives_upstream_30d_deletion() {
+        let root = make_temp_test_dir("inc-claude-archive");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let aged_dt = Local::now() - Days::days(35);
+        let aged_ts = aged_dt.to_rfc3339();
+        let f1 = home.join(".claude/projects/proj_a/sess_aged_1.jsonl");
+        let f2 = home.join(".claude/projects/proj_a/sess_aged_2.jsonl");
+
+        // Shared msg_id across two 35-day-old files: f2 wins with output=900 > 100.
+        write_backdated_file(
+            &f1,
+            &format!(
+                "{}{}",
+                sample_claude_line_at(&aged_ts, "msg_dup_old", "claude-sonnet-4", 500, 1000, 100),
+                sample_claude_line_at(&aged_ts, "msg_only_f1", "claude-sonnet-4", 300, 200, 100),
+            ),
+            35 * 86_400,
+        );
+        write_backdated_file(
+            &f2,
+            &sample_claude_line_at(&aged_ts, "msg_dup_old", "claude-sonnet-4", 500, 1000, 900),
+            35 * 86_400,
+        );
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        let (hm1, _) = mgr.heatmap_token_usage(true, |_| {});
+        // Expected: msg_dup_old winner (500+1000+900 = 2400) + msg_only_f1 (300+200+100 = 600) = 3000
+        let total1: u64 = hm1.daily.iter().map(|d| d.claude.total_tokens).sum();
+        assert_eq!(total1, 3000);
+
+        // Verify both aged entries were compacted in-place to CompactedDaily
+        {
+            let guard = mgr.inner.0.lock().unwrap();
+            let sec = guard.index.providers.get(PROVIDER_CLAUDE).unwrap();
+            assert_eq!(sec.entries.len(), 2);
+            for entry in sec.entries.values() {
+                assert!(
+                    matches!(entry.payload, IndexedPayload::CompactedDaily { .. }),
+                    "35-day-old Claude entry should be compacted into CompactedDaily"
+                );
+            }
+        }
+
+        // Simulate Claude Code 30-day cleanup deleting both raw JSONL files from disk!
+        fs::remove_file(&f1).expect("remove f1");
+        fs::remove_file(&f2).expect("remove f2");
+
+        // Fresh manager simulates app restart after upstream 30d GC
+        let mgr2 = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        let (hm2, _) = mgr2.heatmap_token_usage(true, |_| {});
+        let total2: u64 = hm2.daily.iter().map(|d| d.claude.total_tokens).sum();
+        assert_eq!(
+            total2, 3000,
+            "compacted aged Claude history must survive upstream 30-day raw file deletion"
+        );
+        let range180 = mgr2.range_token_usage(Some("claude"), Some(180), false);
+        assert_eq!(range180.summary.claude.total_tokens, 3000);
+        assert_eq!(range180.summary.models.len(), 1);
+        assert_eq!(range180.summary.models[0].model, "claude-sonnet-4");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn range_token_usage_180d_covers_old_events_and_shares_heatmap_index() {
+        let root = make_temp_test_dir("inc-range-180d");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let old_ts_ms = (Utc::now() - Days::days(150)).timestamp_millis();
+        let old_kimi_line = format!(
+            "{{\"type\":\"usage.record\",\"agentId\":\"main\",\"model\":\"kimi-code/k2.5\",\"usage\":{{\"inputOther\":3000,\"output\":1000,\"inputCacheRead\":2000,\"inputCacheCreation\":0}},\"usageScope\":\"turn\",\"time\":{old_ts_ms}}}\n"
+        );
+        let f_old = home.join(".kimi-code/sessions/wd_a/sess_150d/agents/main/wire.jsonl");
+        let f_now = home.join(".kimi-code/sessions/wd_a/sess_now/agents/main/wire.jsonl");
+        write_backdated_file(&f_old, &old_kimi_line, 150 * 86_400);
+        write_backdated_file(&f_now, &sample_kimi_line("k3", 800, 200, 200), 60);
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(180),
+        );
+
+        // 180D range query captures both the 150-day-old session (6000) and today (1200)
+        let rep180 = mgr.range_token_usage(Some("all"), Some(180), false);
+        assert_eq!(rep180.days, 180);
+        assert_eq!(rep180.summary.daily.len(), 180);
+        assert_eq!(rep180.summary.kimi.total_tokens, 7200);
+        assert_eq!(mgr.stats().sync_runs, 1);
+
+        // Subsequent Share Studio heatmap call reuses the warm 189D index with 0 extra disk syncs
+        let (hm, _) = mgr.heatmap_token_usage(false, |_| {});
+        assert_eq!(hm.days_scanned, HEATMAP_SCAN_DAYS as u32);
+        assert_eq!(hm.daily.len(), HEATMAP_SCAN_DAYS as usize);
+        assert_eq!(hm.daily.iter().map(|d| d.kimi.total_tokens).sum::<u64>(), 7200);
+        assert_eq!(hm.models_30d.len(), 1);
+        assert_eq!(hm.models_90d.len(), 1);
+        assert_eq!(hm.models_180d.len(), 2);
+        assert_eq!(
+            mgr.stats().sync_runs,
+            1,
+            "heatmap_token_usage after range_token_usage(180) must reuse warm index within TTL"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn overview_force_refresh_does_not_escalate_to_189d_after_heatmap() {
+        let root = make_temp_test_dir("inc-no-escalate");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let f_now = home.join(".kimi-code/sessions/wd_a/sess_now/agents/main/wire.jsonl");
+        write_backdated_file(&f_now, &sample_kimi_line("k3", 500, 0, 100), 60);
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        // First run a 189D heatmap scan so covered_days == 189.
+        let _ = mgr.heatmap_token_usage(true, |_| {});
+        // Now drop a 120-day-old file onto disk.
+        let old_ts_ms = (Utc::now() - Days::days(120)).timestamp_millis();
+        let f_120d = home.join(".kimi-code/sessions/wd_a/sess_120d/agents/main/wire.jsonl");
+        write_backdated_file(
+            &f_120d,
+            &format!(
+                "{{\"type\":\"usage.record\",\"agentId\":\"main\",\"model\":\"kimi-code/k2\",\"usage\":{{\"inputOther\":9000,\"output\":0,\"inputCacheRead\":0,\"inputCacheCreation\":0}},\"usageScope\":\"turn\",\"time\":{old_ts_ms}}}\n"
+            ),
+            120 * 86_400,
+        );
+
+        let before_parsed = mgr.stats().files_parsed;
+        // Forced 30D Overview refresh must stay at 30D horizon and NOT scan the 120-day-old file.
+        let _ = mgr.local_token_usage(Some("kimi"), true);
+        assert_eq!(
+            mgr.stats().files_parsed,
+            before_parsed,
+            "forced 30D Overview refresh must not escalate to 189D disk scan"
+        );
+
+        // Explicit 180D refresh DOES pick up the 120-day-old file.
+        let rep180 = mgr.range_token_usage(Some("kimi"), Some(180), true);
+        assert_eq!(rep180.summary.kimi.total_tokens, 9600);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn write_backdated_zst_file(path: &Path, content: &str, secs_ago: u64) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create parent dirs");
+        }
+        let compressed = zstd::stream::encode_all(content.as_bytes(), 3).expect("compress zst");
+        fs::write(path, compressed).expect("write zst file");
+        let old = SystemTime::now()
+            .checked_sub(Duration::from_secs(secs_ago))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let f = fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open for set_modified");
+        let _ = f.set_modified(old);
+    }
+
+    #[test]
+    fn trae_and_codex_compacted_zst_and_unarchive_never_double_count_or_drop_turns() {
+        let root = make_temp_test_dir("inc-trae-codex-zst-unarchive");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let aged_ts = (Utc::now() - Days::days(35)).to_rfc3339();
+        let now_ts = Utc::now().to_rfc3339();
+
+        let make_turn = |ts: &str, model: &str, resp_id: &str, inp: u64, out: u64| {
+            format!(
+                concat!(
+                    r#"{{"timestamp":"{ts}","type":"turn_context","payload":{{"model":"{model}"}}}}"#,
+                    "\n",
+                    r#"{{"timestamp":"{ts}","type":"token_usage_record","payload":{{"thread_id":"t1","response_id":"{resp_id}","usage":{{"input_tokens":{inp},"cached_input_tokens":0,"output_tokens":{out},"reasoning_output_tokens":0,"total_tokens":{tot}}}}}}}"#,
+                    "\n"
+                ),
+                ts = ts,
+                model = model,
+                resp_id = resp_id,
+                inp = inp,
+                out = out,
+                tot = inp + out
+            )
+        };
+
+        // --- Scenario A (TRAE): aged archived `.jsonl.zst` compacted, then uncompressed `.jsonl`
+        // appears under `sessions/` -> must NOT double-count (total stays 1500, sessions == 1).
+        let trae_zst = home.join(".trae/cli/archived_sessions/rollout-2026-10-01-a.jsonl.zst");
+        let trae_body_old = make_turn(&aged_ts, "doubao-seed-code", "resp-t1", 1000, 500);
+        write_backdated_zst_file(&trae_zst, &trae_body_old, 35 * 86_400);
+
+        // --- Scenario B (Codex): aged archived `.jsonl` compacted, then unarchived to `sessions/`
+        // with a newly appended turn -> must NOT drop the new turn (total == 1500 + 800 = 2300).
+        let codex_arch = home.join(".codex/archived_sessions/rollout-2026-10-01-b.jsonl");
+        let codex_body_old = make_turn(&aged_ts, "gpt-5.4", "resp-c1", 1000, 500);
+        write_backdated_file(&codex_arch, &codex_body_old, 35 * 86_400);
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        let r1 = mgr.range_token_usage(Some("all"), Some(180), true);
+        assert_eq!(r1.summary.trae.total_tokens, 1500);
+        assert_eq!(r1.summary.codex.total_tokens, 1500);
+        {
+            let guard = mgr.inner.0.lock().unwrap();
+            let proj = project_from_index(
+                &guard.index,
+                "all",
+                Local::now().date_naive() - Days::days(180),
+                SystemTime::UNIX_EPOCH,
+            );
+            assert_eq!(proj.trae_sessions, 1);
+            assert_eq!(proj.codex_sessions, 1);
+        }
+
+        // Verify both aged entries were compacted to CompactedDaily
+        {
+            let guard = mgr.inner.0.lock().unwrap();
+            let t_sec = guard.index.providers.get(PROVIDER_TRAE).unwrap();
+            assert!(t_sec
+                .entries
+                .values()
+                .all(|e| matches!(e.payload, IndexedPayload::CompactedDaily { .. })));
+            let c_sec = guard.index.providers.get(PROVIDER_CODEX).unwrap();
+            assert!(c_sec
+                .entries
+                .values()
+                .all(|e| matches!(e.payload, IndexedPayload::CompactedDaily { .. })));
+        }
+
+        // Scenario A: uncompressed `.jsonl` appears alongside `.jsonl.zst`
+        let trae_live = home.join(".trae/cli/sessions/2026/10/01/rollout-2026-10-01-a.jsonl");
+        write_backdated_file(&trae_live, &trae_body_old, 60);
+
+        // Scenario B: Codex thread unarchived from `archived_sessions/` -> `sessions/` with new turn
+        fs::remove_file(&codex_arch).unwrap();
+        let codex_live = home.join(".codex/sessions/2026/10/01/rollout-2026-10-01-b.jsonl");
+        let codex_body_resumed = format!(
+            "{}{}",
+            codex_body_old,
+            make_turn(&now_ts, "gpt-5.4", "resp-c2", 600, 200)
+        );
+        write_backdated_file(&codex_live, &codex_body_resumed, 60);
+
+        let r2 = mgr.range_token_usage(Some("all"), Some(180), true);
+        assert_eq!(
+            r2.summary.trae.total_tokens, 1500,
+            "TRAE .jsonl + compacted .jsonl.zst must never 2x double-count"
+        );
+        assert_eq!(
+            r2.summary.codex.total_tokens, 2300,
+            "unarchived Codex session must preserve old turns and include newly appended turn"
+        );
+        {
+            let guard = mgr.inner.0.lock().unwrap();
+            let proj = project_from_index(
+                &guard.index,
+                "all",
+                Local::now().date_naive() - Days::days(180),
+                SystemTime::UNIX_EPOCH,
+            );
+            assert_eq!(proj.trae_sessions, 1);
+            assert_eq!(proj.codex_sessions, 1);
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn claude_lexicographic_fork_defers_aged_parent_and_commandcode_post_25d_fork_dedups() {
+        let root = make_temp_test_dir("inc-fork-compaction");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let aged_ts = (Utc::now() - Days::days(35)).to_rfc3339();
+        let now_ts = Utc::now().to_rfc3339();
+
+        // 1. Claude lexicographic fork (`aaa-fork.jsonl` < `zzz-orig.jsonl`):
+        //    Recent fork wins shared `msg_shared`, so `zzz-orig.jsonl` MUST be deferred from
+        //    compaction (not compacted to `daily: []` or losing `msg_shared` if fork is deleted).
+        let claude_orig = home.join(".claude/projects/p1/zzz-orig.jsonl");
+        let claude_fork = home.join(".claude/projects/p1/aaa-fork.jsonl");
+        write_backdated_file(
+            &claude_orig,
+            &format!(
+                "{}{}",
+                sample_claude_line_at(&aged_ts, "msg_shared", "claude-sonnet-4", 800, 0, 200),
+                sample_claude_line_at(&aged_ts, "msg_orig_only", "claude-sonnet-4", 400, 0, 100),
+            ),
+            35 * 86_400,
+        );
+        write_backdated_file(
+            &claude_fork,
+            &sample_claude_line_at(&aged_ts, "msg_shared", "claude-sonnet-4", 800, 0, 200),
+            60,
+        );
+
+        // 2. Command Code aged session (40d old) stays uncompacted so a later `/fork` sharing
+        //    `(id, timestamp)` still deduplicates cleanly without double-counting.
+        let cc_orig = home.join(".commandcode/projects/proj-cc/zzz-old.jsonl");
+        let cc_old_line = format!(
+            concat!(
+                r#"{{"type":"session","version":3,"id":"s-old","timestamp":"{aged_ts}"}}"#,
+                "\n",
+                r#"{{"type":"model_change","id":"mc1","parentId":null,"model":"anthropic/claude-sonnet-4-5","timestamp":"{aged_ts}"}}"#,
+                "\n",
+                r#"{{"type":"message","id":"e_old","parentId":"mc1","timestamp":"{aged_ts}","message":{{"role":"assistant","content":"old"}},"usage":{{"inputTokens":1600,"outputTokens":400,"cacheReadTokens":0,"cacheWriteTokens":0}}}}"#,
+                "\n"
+            ),
+            aged_ts = aged_ts
+        );
+        write_backdated_file(&cc_orig, &cc_old_line, 40 * 86_400);
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        let r1 = mgr.range_token_usage(Some("all"), Some(180), true);
+        assert_eq!(r1.summary.claude.total_tokens, 1500);
+        assert_eq!(r1.summary.commandcode.total_tokens, 2000);
+
+        // Verify Claude `zzz-orig.jsonl` was DEFERRED (still raw `IndexedPayload::Claude`)
+        // and Command Code `zzz-old.jsonl` stayed raw `IndexedPayload::CommandCode`.
+        {
+            let guard = mgr.inner.0.lock().unwrap();
+            let claude_entry = guard
+                .index
+                .providers
+                .get(PROVIDER_CLAUDE)
+                .unwrap()
+                .entries
+                .get(&claude_orig.to_string_lossy().into_owned())
+                .unwrap();
+            assert!(
+                matches!(claude_entry.payload, IndexedPayload::Claude { .. }),
+                "aged Claude parent sharing msg_id with lexicographically earlier recent fork must be deferred"
+            );
+            let cc_entry = guard
+                .index
+                .providers
+                .get(PROVIDER_COMMANDCODE)
+                .unwrap()
+                .entries
+                .get(&cc_orig.to_string_lossy().into_owned())
+                .unwrap();
+            assert!(
+                matches!(cc_entry.payload, IndexedPayload::CommandCode { .. }),
+                "Command Code entries must stay uncompacted to preserve post-25d /fork dedup keys"
+            );
+        }
+
+        // Delete the recent Claude fork -> aged parent must still deliver full 1500 tokens!
+        fs::remove_file(&claude_fork).unwrap();
+        // Now fork the 40-day-old Command Code session today (`aaa-fork.jsonl` < `zzz-old.jsonl`)
+        let cc_fork = home.join(".commandcode/projects/proj-cc/aaa-fork.jsonl");
+        let cc_fork_body = format!(
+            concat!(
+                r#"{{"type":"session","version":3,"id":"s-fork","timestamp":"{now_ts}"}}"#,
+                "\n",
+                r#"{{"type":"model_change","id":"mc1","parentId":null,"model":"anthropic/claude-sonnet-4-5","timestamp":"{aged_ts}"}}"#,
+                "\n",
+                r#"{{"type":"message","id":"e_old","parentId":"mc1","timestamp":"{aged_ts}","message":{{"role":"assistant","content":"old"}},"usage":{{"inputTokens":1600,"outputTokens":400,"cacheReadTokens":0,"cacheWriteTokens":0}}}}"#,
+                "\n",
+                r#"{{"type":"message","id":"e_new","parentId":"e_old","timestamp":"{now_ts}","message":{{"role":"assistant","content":"new"}},"usage":{{"inputTokens":600,"outputTokens":200,"cacheReadTokens":0,"cacheWriteTokens":0}}}}"#,
+                "\n"
+            ),
+            aged_ts = aged_ts,
+            now_ts = now_ts
+        );
+        write_backdated_file(&cc_fork, &cc_fork_body, 60);
+
+        let r2 = mgr.range_token_usage(Some("all"), Some(180), true);
+        assert_eq!(
+            r2.summary.claude.total_tokens, 1500,
+            "deleting recent Claude fork must never lose aged parent's shared turn"
+        );
+        assert_eq!(
+            r2.summary.commandcode.total_tokens, 2800,
+            "forking a 40-day-old Command Code session must dedup shared e_old (2000 + 800 = 2800, not 4800)"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn qoder_busy_migration_db_marks_incomplete_and_unrelated_table_writes_hit_cache() {
+        let root = make_temp_test_dir("inc-qoder-busy-and-cache");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let now = Utc::now();
+        let ts = now.to_rfc3339();
+        let imported_at_ms = now.timestamp_millis();
+
+        let imp_file = home.join(".qoder-cn/projects/p1/imp.jsonl");
+        write_backdated_file(
+            &imp_file,
+            &format!(
+                r#"{{"type":"assistant","uuid":"u1","timestamp":"{ts}","message":{{"id":"m_imp","role":"assistant","model":"gpt-5","content":[{{"type":"text","text":"imp"}}],"usage":{{"input_tokens":8000,"output_tokens":1000}}}}}}"#,
+                ts = ts
+            ),
+            60,
+        );
+        let native_file = home.join(".qoder-cn/projects/p1/native.jsonl");
+        write_backdated_file(
+            &native_file,
+            &format!(
+                r#"{{"type":"assistant","uuid":"u2","timestamp":"{ts}","message":{{"id":"m_nat","role":"assistant","model":"cmodel","content":[{{"type":"text","text":"nat"}}],"usage":{{"input_tokens":1200,"output_tokens":300}}}}}}"#,
+                ts = ts
+            ),
+            60,
+        );
+
+        let db_path =
+            home.join("Library/Application Support/com.qodercn.app.stable/sessionMigration.sqlite");
+        fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE migration_ledger (
+                     source_product TEXT NOT NULL,
+                     source_ref TEXT NOT NULL,
+                     target_session_id TEXT NOT NULL,
+                     target_jsonl_path TEXT NOT NULL,
+                     imported_at INTEGER NOT NULL,
+                     status TEXT NOT NULL,
+                     emitted_line_count INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE candidate_snapshot (id INTEGER PRIMARY KEY, payload TEXT);
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO migration_ledger VALUES ('codex','s1','imp',?1,?2,'imported',1)",
+                rusqlite::params![imp_file.to_string_lossy().as_ref(), imported_at_ms],
+            )
+            .unwrap();
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        let (r1, _) = mgr.local_token_usage(Some("qoder"), true);
+        assert_eq!(r1.today.qoder.total_tokens, 1500);
+        let parsed_after_r1 = mgr.stats().files_parsed;
+
+        // Write to an UNRELATED table (`candidate_snapshot`) in `-wal` -> must NOT trigger
+        // re-parsing any Qoder JSONL files!
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "INSERT INTO candidate_snapshot VALUES (1, 'desktop-heartbeat')",
+                [],
+            )
+            .unwrap();
+        }
+        let (r2, _) = mgr.local_token_usage(Some("qoder"), true);
+        assert_eq!(r2.today.qoder.total_tokens, 1500);
+        assert_eq!(
+            mgr.stats().files_parsed,
+            parsed_after_r1,
+            "writes to unrelated Qoder Desktop SQLite tables must not invalidate Qoder JSONL cache"
+        );
+
+        // Hold an EXCLUSIVE lock on `sessionMigration.sqlite` while adding a new 35-day-old
+        // migrated JSONL -> Qoder discovery must abort as incomplete, preserve cached `1500`,
+        // and NOT poison the index or compact the unreadable migrated file!
+        let aged_ts = (now - Days::days(35)).to_rfc3339();
+        let new_imp = home.join(".qoder-cn/projects/p1/new_imp_aged.jsonl");
+        write_backdated_file(
+            &new_imp,
+            &format!(
+                r#"{{"type":"assistant","uuid":"u3","timestamp":"{aged_ts}","message":{{"id":"m_new_imp","role":"assistant","model":"gpt-5","content":[{{"type":"text","text":"imp2"}}],"usage":{{"input_tokens":50000,"output_tokens":5000}}}}}}"#,
+                aged_ts = aged_ts
+            ),
+            35 * 86_400,
+        );
+        let lock_conn = rusqlite::Connection::open(&db_path).unwrap();
+        lock_conn
+            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+            .unwrap();
+        lock_conn
+            .execute(
+                "INSERT INTO migration_ledger VALUES ('codex','s2','new_imp_aged',?1,?2,'imported',1)",
+                rusqlite::params![new_imp.to_string_lossy().as_ref(), imported_at_ms],
+            )
+            .unwrap();
+        lock_conn.execute_batch("COMMIT;").unwrap();
+
+        let r_locked = mgr.range_token_usage(Some("qoder"), Some(180), true);
+        assert_eq!(
+            r_locked.summary.qoder.total_tokens, 1500,
+            "SQLITE_BUSY on sessionMigration.sqlite must preserve cached Qoder data and never ingest migrated files"
+        );
+
+        // Release exclusive lock -> next scan reads the ledger cleanly and skips `new_imp_aged` (stays 1500).
+        drop(lock_conn);
+        let r_recovered = mgr.range_token_usage(Some("qoder"), Some(180), true);
+        assert_eq!(r_recovered.summary.qoder.total_tokens, 1500);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn all_ten_providers_180d_matrix_with_compaction_and_empty_home() {
+        // 1. Empty home directory: all 10 providers must succeed cleanly with 0 tokens.
+        let empty_root = make_temp_test_dir("inc-10prov-empty");
+        let empty_home = empty_root.join("home");
+        fs::create_dir_all(&empty_home).unwrap();
+        let empty_mgr = TokenIndexManager::with_config(
+            empty_root.join("index.json.zst"),
+            Some(ScanRoots::under_home(&empty_home)),
+            Duration::from_secs(0),
+        );
+        let empty_180 = empty_mgr.range_token_usage(Some("all"), Some(180), true);
+        assert_eq!(empty_180.days, 180);
+        assert_eq!(empty_180.summary.daily.len(), 180);
+        assert_eq!(empty_180.summary.totals.total_tokens, 0);
+        let (empty_hm, _) = empty_mgr.heatmap_token_usage(false, |_| {});
+        assert_eq!(empty_hm.daily.len(), HEATMAP_SCAN_DAYS as usize);
+        let _ = fs::remove_dir_all(&empty_root);
+
+        // 2. Populated 10-provider 180D matrix (both aged >= 45d and today logs).
+        let root = make_temp_test_dir("inc-10prov-full");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let now = Utc::now();
+        let now_ts = now.to_rfc3339();
+        let now_ms = now.timestamp_millis();
+        let aged = now - Days::days(45);
+        let aged_ts = aged.to_rfc3339();
+        let aged_ms = aged.timestamp_millis();
+        let aged_secs_ago: u64 = 45 * 86_400;
+
+        // 1) Gemini CLI (1100 aged)
+        let gem_file = home.join(".gemini/tmp/proj-g/chats/session-2026-old.jsonl");
+        write_backdated_file(
+            &gem_file,
+            &format!(
+                concat!(
+                    r#"{{"sessionId":"gem-old","projectHash":"h1"}}"#,
+                    "\n",
+                    r#"{{"id":"g1","type":"gemini","model":"gemini-2.5-pro","timestamp":"{aged_ts}","tokens":{{"input":900,"cached":300,"output":150,"thoughts":50,"total":1100}}}}"#,
+                    "\n"
+                ),
+                aged_ts = aged_ts
+            ),
+            aged_secs_ago,
+        );
+
+        // 2) Codex (1200 aged)
+        let codex_file = home.join(".codex/sessions/2026/10/01/rollout-2026-10-01-c.jsonl");
+        write_backdated_file(
+            &codex_file,
+            &format!(
+                concat!(
+                    r#"{{"timestamp":"{aged_ts}","type":"turn_context","payload":{{"model":"gpt-5.4"}}}}"#,
+                    "\n",
+                    r#"{{"timestamp":"{aged_ts}","type":"token_usage_record","payload":{{"thread_id":"c1","response_id":"cr1","usage":{{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":200,"reasoning_output_tokens":0,"total_tokens":1200}}}}}}"#,
+                    "\n"
+                ),
+                aged_ts = aged_ts
+            ),
+            aged_secs_ago,
+        );
+
+        // 3) Claude (1300 aged)
+        let claude_file = home.join(".claude/projects/p1/c-old.jsonl");
+        write_backdated_file(
+            &claude_file,
+            &sample_claude_line_at(&aged_ts, "cm1", "claude-sonnet-4", 800, 300, 200),
+            aged_secs_ago,
+        );
+
+        // 4) Grok (1400 aged)
+        let grok_file = home.join(".grok/sessions/proj-x/sess-g/updates.jsonl");
+        write_backdated_file(
+            &grok_file,
+            &format!(
+                r#"{{"timestamp":{aged_ms},"method":"_x.ai/session/update","params":{{"sessionId":"gs1","update":{{"sessionUpdate":"turn_completed","prompt_id":"gp1","usage":{{"inputTokens":1100,"outputTokens":300,"totalTokens":1400,"cacheReadTokens":100,"reasoningTokens":50,"modelCalls":1,"modelUsage":{{"grok-4.6-build":{{"inputTokens":1100,"outputTokens":300,"totalTokens":1400,"cacheReadTokens":100,"reasoningTokens":50,"modelCalls":1}}}}}}}}}}}}"#,
+                aged_ms = aged_ms
+            ),
+            aged_secs_ago,
+        );
+
+        // 5) Kimi (1500 aged)
+        let kimi_file = home.join(".kimi-code/sessions/wd/s1/agents/main/wire.jsonl");
+        write_backdated_file(
+            &kimi_file,
+            &format!(
+                r#"{{"type":"usage.record","agentId":"main","model":"kimi-code/k2.5","usage":{{"inputOther":1000,"output":300,"inputCacheRead":200,"inputCacheCreation":0}},"usageScope":"turn","time":{aged_ms}}}"#,
+                aged_ms = aged_ms
+            ),
+            aged_secs_ago,
+        );
+
+        // 6) MiniMax (1600 aged)
+        let mm_db = home.join(".minimax/v2/sqlite/runtime-state.sqlite");
+        fs::create_dir_all(mm_db.parent().unwrap()).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&mm_db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE local_runtime_token_usage (
+                     session_id TEXT, turn_id TEXT, model TEXT, ts INTEGER,
+                     input_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER,
+                     cache_read_tokens INTEGER, cache_write_tokens INTEGER
+                 );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO local_runtime_token_usage VALUES ('ms1','mt1','MiniMax-M2.5',?1,1200,400,0,0,0)",
+                rusqlite::params![aged_ms],
+            )
+            .unwrap();
+        }
+
+        // 7) CodeBuddy (1700 aged)
+        let cb_file = home.join(".codebuddy/projects/p1/cb-old.jsonl");
+        write_backdated_file(
+            &cb_file,
+            &sample_claude_line_at(&aged_ts, "cbm1", "glm-4.7", 1200, 200, 300),
+            aged_secs_ago,
+        );
+
+        // 8) Qoder (1800 aged)
+        let qoder_file = home.join(".qoder-cn/projects/p1/q-old.jsonl");
+        write_backdated_file(
+            &qoder_file,
+            &format!(
+                r#"{{"type":"assistant","uuid":"qu1","timestamp":"{aged_ts}","message":{{"id":"qm1","role":"assistant","model":"qwen3-coder-plus","content":[{{"type":"text","text":"ok"}}],"usage":{{"input_tokens":1300,"cache_read_input_tokens":200,"cache_creation_input_tokens":0,"output_tokens":300}}}}}}"#,
+                aged_ts = aged_ts
+            ),
+            aged_secs_ago,
+        );
+
+        // 9) TRAE (1900 aged)
+        let trae_file = home.join(".trae/cli/sessions/2026/10/01/rollout-2026-10-01-t.jsonl");
+        write_backdated_file(
+            &trae_file,
+            &format!(
+                concat!(
+                    r#"{{"timestamp":"{aged_ts}","type":"turn_context","payload":{{"model":"doubao-seed-code"}}}}"#,
+                    "\n",
+                    r#"{{"timestamp":"{aged_ts}","type":"token_usage_record","payload":{{"thread_id":"tt1","response_id":"tr1","usage":{{"input_tokens":1500,"cached_input_tokens":300,"output_tokens":400,"reasoning_output_tokens":0,"total_tokens":1900}}}}}}"#,
+                    "\n"
+                ),
+                aged_ts = aged_ts
+            ),
+            aged_secs_ago,
+        );
+
+        // 10) Command Code (2000 aged + 500 today)
+        let cc_aged = home.join(".commandcode/projects/p1/cc-old.jsonl");
+        write_backdated_file(
+            &cc_aged,
+            &format!(
+                concat!(
+                    r#"{{"type":"session","version":3,"id":"cc1","timestamp":"{aged_ts}"}}"#,
+                    "\n",
+                    r#"{{"type":"message","id":"cc_m1","parentId":null,"timestamp":"{aged_ts}","message":{{"role":"assistant","model":"anthropic/claude-opus-4-6","content":"old"}},"usage":{{"inputTokens":1600,"outputTokens":400,"cacheReadTokens":0,"cacheWriteTokens":0}}}}"#,
+                    "\n"
+                ),
+                aged_ts = aged_ts
+            ),
+            aged_secs_ago,
+        );
+        let cc_today = home.join(".commandcode/projects/p1/cc-today.jsonl");
+        write_backdated_file(
+            &cc_today,
+            &format!(
+                concat!(
+                    r#"{{"type":"session","version":3,"id":"cc2","timestamp":"{now_ts}"}}"#,
+                    "\n",
+                    r#"{{"type":"message","id":"cc_m2","parentId":null,"timestamp":"{now_ts}","message":{{"role":"assistant","model":"deepseek/deepseek-r1","content":"now"}},"usage":{{"inputTokens":400,"outputTokens":100,"cacheReadTokens":0,"cacheWriteTokens":0}}}}"#,
+                    "\n"
+                ),
+                now_ts = now_ts
+            ),
+            60,
+        );
+        let _ = now_ms;
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        let r180 = mgr.range_token_usage(Some("all"), Some(180), true);
+        assert_eq!(r180.summary.gemini.total_tokens, 1100);
+        assert_eq!(r180.summary.codex.total_tokens, 1200);
+        assert_eq!(r180.summary.claude.total_tokens, 1300);
+        assert_eq!(r180.summary.grok.total_tokens, 1400);
+        assert_eq!(r180.summary.kimi.total_tokens, 1500);
+        assert_eq!(r180.summary.minimax.total_tokens, 1600);
+        assert_eq!(r180.summary.codebuddy.total_tokens, 1700);
+        assert_eq!(r180.summary.qoder.total_tokens, 1800);
+        assert_eq!(r180.summary.trae.total_tokens, 1900);
+        assert_eq!(r180.summary.commandcode.total_tokens, 2500);
+        let expected_total = 1100 + 1200 + 1300 + 1400 + 1500 + 1600 + 1700 + 1800 + 1900 + 2500;
+        assert_eq!(r180.summary.totals.total_tokens, expected_total);
+
+        let (hm, _) = mgr.heatmap_token_usage(false, |_| {});
+        assert_eq!(
+            hm.models_30d.len(),
+            1,
+            "only today's Command Code model should appear in 30D model breakdown"
+        );
+        assert_eq!(
+            hm.models_180d.len(),
+            11,
+            "all 10 aged provider models + 1 today model must appear in 180D breakdown"
+        );
+
+        // Simulate upstream GC deleting all aged raw JSONLs across compacted providers ->
+        // persisted v2 index must retain the exact 180D totals after restart!
+        for p in [&gem_file, &codex_file, &claude_file, &cb_file, &qoder_file, &trae_file] {
+            fs::remove_file(p).unwrap();
+        }
+        let mgr2 = TokenIndexManager::with_config(
+            index_path,
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        let r180_after = mgr2.range_token_usage(Some("all"), Some(180), true);
+        assert_eq!(
+            r180_after.summary.totals.total_tokens, expected_total,
+            "all compacted aged providers must survive upstream log deletion across restarts"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

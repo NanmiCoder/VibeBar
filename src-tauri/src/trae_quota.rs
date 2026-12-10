@@ -33,6 +33,22 @@ pub(crate) const TRAE_DEFAULT_MODEL: &str = "trae-unknown";
 
 fn trae_extra_bin_dirs() -> Vec<PathBuf> {
     let mut dirs_out = Vec::new();
+    for env_key in ["TRAECLI_INSTALL_DIR", "XDG_BIN_HOME"] {
+        if let Ok(val) = env::var(env_key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                dirs_out.push(expand_tilde(trimmed));
+            }
+        }
+    }
+    if let Ok(state_dir) = env::var("TRAECLI_STATE_DIR") {
+        let trimmed = state_dir.trim();
+        if !trimmed.is_empty() {
+            let base = expand_tilde(trimmed);
+            dirs_out.push(base.join("current"));
+            dirs_out.push(base.join("current").join("bin"));
+        }
+    }
     if let Some(home) = dirs::home_dir() {
         let local_share = env::var_os("XDG_DATA_HOME")
             .filter(|v| !v.is_empty())
@@ -46,23 +62,46 @@ fn trae_extra_bin_dirs() -> Vec<PathBuf> {
         {
             if let Some(local_appdata) = env::var_os("LOCALAPPDATA") {
                 let base = PathBuf::from(local_appdata);
+                dirs_out.push(base.join("Programs").join("TraeCLI").join("bin"));
+                dirs_out.push(base.join("Programs").join("TraeX").join("bin"));
+                dirs_out.push(base.join("TraeCLI").join("current").join("bin"));
+                dirs_out.push(base.join("trae-cli").join("bin"));
                 dirs_out.push(base.join("traecli"));
                 dirs_out.push(base.join("traecli").join("current"));
                 dirs_out.push(base.join("traecli").join("bin"));
                 dirs_out.push(base.join("traex").join("current"));
             }
+            let trae_cli_pkgs = home.join(".trae").join("cli").join("packages");
+            dirs_out.push(trae_cli_pkgs.join("standalone").join("current"));
+            dirs_out.push(
+                trae_cli_pkgs
+                    .join("app-server-daemon")
+                    .join("current")
+                    .join("bin"),
+            );
         }
     }
     dirs_out
 }
 
-/// Locate the user's official TRAE CLI binary (`traecli`, `trae-cli`, or `traex`).
-/// Deliberately excludes bare `trae` so the TRAE Desktop IDE launcher is never misdetected.
-pub fn find_trae_binary(custom_path: Option<&str>) -> Result<PathBuf, String> {
+fn trae_not_found_message() -> String {
+    #[cfg(windows)]
+    {
+        "Official TRAE CLI (`traecli`) not found. Install via `irm https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/install_v2.ps1 | iex` or set its path in Settings."
+            .to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        "Official TRAE CLI (`traecli`) not found. Install via `curl -fsSL https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/install_v2.sh | sh` or set its path in Settings."
+            .to_string()
+    }
+}
+
+fn find_trae_binary_candidates(custom_path: Option<&str>) -> Result<Vec<PathBuf>, String> {
     if let Some(raw) = custom_path.map(str::trim).filter(|s| !s.is_empty()) {
         let p = expand_tilde(raw);
         if is_executable_file(&p) {
-            return Ok(p);
+            return Ok(vec![p]);
         }
         return Err(format!(
             "Custom traecli path does not exist or is not executable: {}",
@@ -70,15 +109,28 @@ pub fn find_trae_binary(custom_path: Option<&str>) -> Result<PathBuf, String> {
         ));
     }
 
-    const NAMES: &[&str] = &["traecli", "trae-cli", "traex"];
+    // Prefer official `traecli` and `traex` over `trae-cli` (which can collide with Python
+    // `bytedance/trae-agent` on machines where both are installed).
+    const NAMES: &[&str] = &["traecli", "traex", "trae-cli"];
+    let mut candidates = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_unique = |p: PathBuf| {
+        let key = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if seen.insert(key) {
+            candidates.push(p);
+        }
+    };
+
     for name in NAMES {
         if let Some(found) = find_in_path(name) {
-            return Ok(found);
+            push_unique(found);
         }
     }
 
-    let mut search_dirs = trae_extra_bin_dirs();
-    search_dirs.extend(candidate_install_dirs());
+    // Search standard install dirs (`~/.local/bin`, Homebrew, etc.) before state/extra dirs so
+    // the official `install_v2.sh` symlink is found first.
+    let mut search_dirs = candidate_install_dirs();
+    search_dirs.extend(trae_extra_bin_dirs());
     for dir in search_dirs {
         for name in NAMES {
             #[cfg(windows)]
@@ -86,21 +138,28 @@ pub fn find_trae_binary(custom_path: Option<&str>) -> Result<PathBuf, String> {
                 for ext in ["exe", "cmd", "bat"] {
                     let p = dir.join(format!("{name}.{ext}"));
                     if is_executable_file(&p) {
-                        return Ok(p);
+                        push_unique(p);
                     }
                 }
             }
             let p = dir.join(name);
             if is_executable_file(&p) {
-                return Ok(p);
+                push_unique(p);
             }
         }
     }
 
-    Err(
-        "Official TRAE CLI (`traecli`) not found. Install via `curl -fsSL https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/install_v2.sh | sh` or set its path in Settings."
-            .to_string(),
-    )
+    if candidates.is_empty() {
+        Err(trae_not_found_message())
+    } else {
+        Ok(candidates)
+    }
+}
+
+/// Locate the user's official TRAE CLI binary (`traecli`, `traex`, or `trae-cli`).
+/// Deliberately excludes bare `trae` so the TRAE Desktop IDE launcher is never misdetected.
+pub fn find_trae_binary(custom_path: Option<&str>) -> Result<PathBuf, String> {
+    find_trae_binary_candidates(custom_path).map(|mut c| c.remove(0))
 }
 
 /// Parse `traecli --version` output while rejecting VS Code / TRAE Desktop IDE launcher output
@@ -202,27 +261,46 @@ pub fn fetch_trae_quota(
     timeout: Duration,
 ) -> Result<QuotaSnapshot, String> {
     let has_custom = custom_path.map(str::trim).is_some_and(|s| !s.is_empty());
-    match find_trae_binary(custom_path) {
-        Ok(binary) => {
-            let binary_display = binary.to_string_lossy().into_owned();
-            let Some(cli_version) = probe_cli_raw_version_output_with_env(&binary, timeout, &[])
-                .and_then(|raw| parse_trae_version(&raw))
-            else {
-                return Err(format!(
-                    "TRAE CLI failed to execute (`{binary_display} --version`). Verify that the path points to `traecli` (not the TRAE Desktop IDE launcher)."
-                ));
-            };
-            Ok(QuotaSnapshot {
-                provider: "trae".to_string(),
-                source: TRAE_LOCAL_SOURCE.to_string(),
-                agy_binary: binary_display,
-                cli_version: Some(cli_version),
-                account: None,
-                plan: Some("Local Tokens".to_string()),
-                fetched_at: Utc::now().to_rfc3339(),
-                cached: false,
-                groups: Vec::new(),
-            })
+    match find_trae_binary_candidates(custom_path) {
+        Ok(candidates) => {
+            let mut last_failed: Option<String> = None;
+            for binary in candidates {
+                let binary_display = binary.to_string_lossy().into_owned();
+                if let Some(cli_version) =
+                    probe_cli_raw_version_output_with_env(&binary, timeout, &[])
+                        .and_then(|raw| parse_trae_version(&raw))
+                {
+                    return Ok(QuotaSnapshot {
+                        provider: "trae".to_string(),
+                        source: TRAE_LOCAL_SOURCE.to_string(),
+                        agy_binary: binary_display,
+                        cli_version: Some(cli_version),
+                        account: None,
+                        plan: Some("Local Tokens".to_string()),
+                        fetched_at: Utc::now().to_rfc3339(),
+                        cached: false,
+                        groups: Vec::new(),
+                    });
+                }
+                last_failed = Some(binary_display);
+            }
+            if !has_custom && has_local_trae_logs() {
+                return Ok(QuotaSnapshot {
+                    provider: "trae".to_string(),
+                    source: TRAE_LOCAL_SOURCE.to_string(),
+                    agy_binary: String::new(),
+                    cli_version: None,
+                    account: None,
+                    plan: Some("Local Tokens".to_string()),
+                    fetched_at: Utc::now().to_rfc3339(),
+                    cached: false,
+                    groups: Vec::new(),
+                });
+            }
+            let failed_display = last_failed.unwrap_or_else(|| "traecli".to_string());
+            Err(format!(
+                "TRAE CLI failed to execute (`{failed_display} --version`). Verify that the path points to `traecli` (not the TRAE Desktop IDE launcher)."
+            ))
         }
         Err(err) => {
             if !has_custom && has_local_trae_logs() {
@@ -413,5 +491,14 @@ mod tests {
         assert_eq!(parsed[0].1.model, TRAE_DEFAULT_MODEL);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trae_not_found_message_matches_platform_installer() {
+        let msg = trae_not_found_message();
+        #[cfg(windows)]
+        assert!(msg.contains("install_v2.ps1"), "Windows install hint should use install_v2.ps1");
+        #[cfg(not(windows))]
+        assert!(msg.contains("install_v2.sh"), "Unix install hint should use install_v2.sh");
     }
 }
