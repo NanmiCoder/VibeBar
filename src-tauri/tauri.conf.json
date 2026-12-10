@@ -21,8 +21,8 @@
         "fullscreen": false,
         "decorations": false,
         "alwaysOnTop": false,
-        "skipTaskbar": true,
-        "center": false,
+        "skipTaskbar": false,
+        "center": true,
         "visible": false,
         "backgroundColor": "#f3f4f6"
       }

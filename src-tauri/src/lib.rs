@@ -41,6 +41,8 @@ use storage::{
     PROVIDER_CODEBUDDY, PROVIDER_CODEX, PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX,
 };
 use tauri::image::Image;
+#[cfg(target_os = "macos")]
+use tauri::menu::Submenu;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
@@ -62,8 +64,6 @@ const GITHUB_REPO_URL: &str = "https://github.com/NanmiCoder/VibeBar";
 const MANUAL_DEBOUNCE_SECS: u64 = 10;
 const AUTO_COOLDOWN_SECS: u64 = 60;
 const QUERY_TIMEOUT_SECS: u64 = 22;
-const BLUR_TOGGLE_SUPPRESS_MS: u64 = 450;
-const SHOW_BLUR_GRACE_MS: u64 = 280;
 const TRAY_TOKEN_REFRESH_SECS: u64 = 60;
 const TRAY_TOKEN_IDLE_MID_SECS: u64 = 75;
 const TRAY_TOKEN_IDLE_MAX_SECS: u64 = 90;
@@ -182,14 +182,13 @@ struct SharedState {
     providers: BTreeMap<String, ProviderRuntimeState>,
     settings: AppSettings,
     last_auto_sweep_utc: Option<DateTime<Utc>>,
-    last_blur_hide: Option<Instant>,
-    last_show_at: Option<Instant>,
-    /// Monotonic counter bumped on focus gain, explicit reveal, explicit hide, or pin-on
-    /// so stale deferred blur checks never hide a newly focused or newly revealed window.
-    window_focus_epoch: u64,
-    /// Last position set programmatically when anchoring to the tray icon
-    /// (logical points on macOS for mixed-DPI stability; physical pixels on Windows/Linux).
-    last_anchored_pos: Option<(i32, i32)>,
+    /// Whether the main window has already been positioned once (preserving user drags/resizes).
+    has_positioned_main_window: bool,
+    /// One-shot flag set when launched with `--autostart` so initial UI hydration stays quiet in tray.
+    start_hidden_pending: bool,
+    /// Timestamp of the latest `WindowEvent::Focused(false)` while the main window was visible,
+    /// used to distinguish "clicking the tray icon stole focus" from "window was behind another app".
+    last_focus_lost_at: Option<Instant>,
     /// Incremented whenever schedule settings or a completed refresh requires replanning.
     schedule_epoch: u64,
     /// Consecutive auto-refreshes with identical quota percentages (idle gradient backoff).
@@ -882,7 +881,7 @@ fn build_tray_menu<R: tauri::Runtime, M: Manager<R>>(
     lang: &str,
 ) -> tauri::Result<Menu<R>> {
     let is_zh = lang == "zh";
-    let toggle_label = if is_zh { "显示 / 隐藏面板" } else { "Show / Hide Panel" };
+    let toggle_label = if is_zh { "显示 / 隐藏主窗口" } else { "Show / Hide Window" };
     let refresh_label = if is_zh { "立即刷新额度" } else { "Refresh Quota Now" };
     let refresh_all_label = if is_zh { "刷新全部 CLI" } else { "Refresh All CLIs" };
     let quit_label = if is_zh { "退出 VibeBar" } else { "Quit VibeBar" };
@@ -894,6 +893,85 @@ fn build_tray_menu<R: tauri::Runtime, M: Manager<R>>(
     let sep = PredefinedMenuItem::separator(manager)?;
     let quit_i = MenuItem::with_id(manager, "quit", quit_label, true, None::<&str>)?;
     Menu::with_items(manager, &[&toggle_i, &refresh_i, &refresh_all_i, &sep, &quit_i])
+}
+
+#[cfg(target_os = "macos")]
+fn build_macos_app_menu<R: tauri::Runtime, M: Manager<R>>(
+    manager: &M,
+    lang: &str,
+) -> tauri::Result<Menu<R>> {
+    let is_zh = lang == "zh";
+    let about_label = if is_zh { "关于 VibeBar" } else { "About VibeBar" };
+    let hide_label = if is_zh { "隐藏 VibeBar" } else { "Hide VibeBar" };
+    let hide_others_label = if is_zh { "隐藏其他" } else { "Hide Others" };
+    let show_all_label = if is_zh { "全部显示" } else { "Show All" };
+    let quit_label = if is_zh { "退出 VibeBar" } else { "Quit VibeBar" };
+
+    let edit_title = if is_zh { "编辑" } else { "Edit" };
+    let window_title = if is_zh { "窗口" } else { "Window" };
+    let show_win_label = if is_zh { "显示主窗口" } else { "Show Main Window" };
+    let minimize_label = if is_zh { "最小化" } else { "Minimize" };
+    let close_to_tray_label = if is_zh { "隐藏到状态栏" } else { "Hide to Menu Bar" };
+
+    let app_about = PredefinedMenuItem::about(manager, Some(about_label), None)?;
+    let app_sep1 = PredefinedMenuItem::separator(manager)?;
+    let app_hide = PredefinedMenuItem::hide(manager, Some(hide_label))?;
+    let app_hide_others = PredefinedMenuItem::hide_others(manager, Some(hide_others_label))?;
+    let app_show_all = PredefinedMenuItem::show_all(manager, Some(show_all_label))?;
+    let app_sep2 = PredefinedMenuItem::separator(manager)?;
+    let app_quit = PredefinedMenuItem::quit(manager, Some(quit_label))?;
+    let app_submenu = Submenu::with_items(
+        manager,
+        "VibeBar",
+        true,
+        &[
+            &app_about,
+            &app_sep1,
+            &app_hide,
+            &app_hide_others,
+            &app_show_all,
+            &app_sep2,
+            &app_quit,
+        ],
+    )?;
+
+    let undo = PredefinedMenuItem::undo(manager, None)?;
+    let redo = PredefinedMenuItem::redo(manager, None)?;
+    let edit_sep = PredefinedMenuItem::separator(manager)?;
+    let cut = PredefinedMenuItem::cut(manager, None)?;
+    let copy = PredefinedMenuItem::copy(manager, None)?;
+    let paste = PredefinedMenuItem::paste(manager, None)?;
+    let select_all = PredefinedMenuItem::select_all(manager, None)?;
+    let edit_submenu = Submenu::with_items(
+        manager,
+        edit_title,
+        true,
+        &[&undo, &redo, &edit_sep, &cut, &copy, &paste, &select_all],
+    )?;
+
+    let show_i = MenuItem::with_id(manager, "app_show", show_win_label, true, None::<&str>)?;
+    let minimize_i = MenuItem::with_id(
+        manager,
+        "app_minimize",
+        minimize_label,
+        true,
+        Some("CmdOrCtrl+M"),
+    )?;
+    let close_i = MenuItem::with_id(
+        manager,
+        "app_close_to_tray",
+        close_to_tray_label,
+        true,
+        Some("CmdOrCtrl+W"),
+    )?;
+    let window_submenu = Submenu::with_items(
+        manager,
+        window_title,
+        true,
+        &[&show_i, &minimize_i, &close_i],
+    )?;
+
+    Menu::with_items(manager, &[&app_submenu, &edit_submenu, &window_submenu])
 }
 
 fn trim_trailing_zero(mut s: String) -> String {
@@ -2816,20 +2894,6 @@ fn position_popover_fallback(window: &WebviewWindow) -> Option<(i32, i32)> {
     }
 }
 
-fn current_anchor_point(window: &WebviewWindow) -> Option<(i32, i32)> {
-    let pos = window.outer_position().ok()?;
-    #[cfg(target_os = "macos")]
-    {
-        let scale = window.scale_factor().unwrap_or(1.0);
-        let logical = pos.to_logical::<f64>(scale);
-        Some((logical.x.round() as i32, logical.y.round() as i32))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Some((pos.x, pos.y))
-    }
-}
-
 fn is_window_visible_on_any_monitor(
     window: &WebviewWindow,
     pos: PhysicalPosition<i32>,
@@ -2882,86 +2946,181 @@ fn is_window_visible_on_any_monitor(
     }
 }
 
-/// Anchor the popover window near the tray icon across all entry points (startup, tray click,
-/// tray menu, alert toast), while preserving the user's custom dragged position when pinned
-/// (as long as it remains visible on a connected monitor).
-fn anchor_popover_to_tray(
-    app: &AppHandle,
-    window: &WebviewWindow,
-    state: &AppStateHandle,
-    explicit_rect: Option<tauri::Rect>,
-) {
-    let (pinned, last_anchored) = {
-        let guard = state.inner.0.lock().unwrap();
-        (guard.settings.pinned, guard.last_anchored_pos)
-    };
-
-    if pinned {
-        if let (Some(prev), Some(cur_anchor), Ok(cur_phys)) = (
-            last_anchored,
-            current_anchor_point(window),
-            window.outer_position(),
-        ) {
-            let moved_by_user =
-                (cur_anchor.0 - prev.0).abs() > 6 || (cur_anchor.1 - prev.1).abs() > 6;
-            if moved_by_user && is_window_visible_on_any_monitor(window, cur_phys) {
-                return;
-            }
-        }
+fn center_main_window_on_active_monitor(window: &WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(monitor) = find_monitor_for_cursor(window)
+            .or_else(|| window.primary_monitor().ok().flatten())
+            .or_else(|| window.current_monitor().ok().flatten())
+        else {
+            let _ = window.center();
+            return;
+        };
+        ensure_popover_fits_work_area(window, &monitor);
+        let win_scale = window.scale_factor().unwrap_or(1.0);
+        let Ok(outer_size) = window.outer_size() else {
+            let _ = window.center();
+            return;
+        };
+        let win_size = outer_size.to_logical::<f64>(win_scale);
+        let area = monitor_to_logical(&monitor).work_area;
+        let (x, y) = macos_window::compute_centered_logical_position(
+            (win_size.width, win_size.height),
+            area,
+            12.0,
+        );
+        let _ = window.set_position(tauri::LogicalPosition::new(x, y));
     }
 
-    let rect = explicit_rect.or_else(|| {
-        #[cfg(target_os = "macos")]
-        {
-            // On macOS, `tray.rect()` reflects the primary display's status item even when
-            // invoked from another display (e.g. menu bar on secondary monitor or alert toast).
-            // Only reuse `tray.rect()` when the cursor is on the primary monitor; otherwise
-            // anchor to the cursor's monitor via `position_popover_fallback`.
-            if let (Some(cursor_mon), Some(primary_mon)) = (
-                find_monitor_for_cursor(window),
-                window.primary_monitor().ok().flatten(),
-            ) {
-                if cursor_mon.position() != primary_mon.position()
-                    || cursor_mon.size() != primary_mon.size()
-                {
-                    return None;
-                }
-            }
-        }
-        app.tray_by_id(TRAY_ID)
-            .and_then(|tray| tray.rect().ok().flatten())
-    });
+    #[cfg(not(target_os = "macos"))]
+    {
+        let Some(monitor) = window
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| window.current_monitor().ok().flatten())
+        else {
+            let _ = window.center();
+            return;
+        };
+        ensure_popover_fits_work_area(window, &monitor);
+        let Ok(win_size) = window.outer_size() else {
+            let _ = window.center();
+            return;
+        };
+        let scale = monitor.scale_factor();
+        let current_scale = window.scale_factor().unwrap_or(scale);
+        let ratio = if current_scale > 0.0 {
+            scale / current_scale
+        } else {
+            1.0
+        };
+        let win_w = (win_size.width as f64 * ratio).round() as i32;
+        let win_h = (win_size.height as f64 * ratio).round() as i32;
+        let area = monitor.work_area();
+        let margin = (12.0 * scale).round() as i32;
 
-    let target = rect
-        .as_ref()
-        .and_then(|r| position_popover_near_tray(window, r))
-        .or_else(|| position_popover_fallback(window));
+        let raw_x = area.position.x + (area.size.width as i32 - win_w) / 2;
+        let raw_y = area.position.y + (area.size.height as i32 - win_h) / 2;
 
-    if let Some(pos) = target.or_else(|| current_anchor_point(window)) {
-        state.inner.0.lock().unwrap().last_anchored_pos = Some(pos);
+        let min_x = area.position.x + margin;
+        let max_x = area.position.x + area.size.width as i32 - win_w - margin;
+        let x = if max_x >= min_x {
+            raw_x.clamp(min_x, max_x)
+        } else {
+            area.position.x
+        };
+
+        let min_y = area.position.y + margin;
+        let max_y = area.position.y + area.size.height as i32 - win_h - margin;
+        let y = if max_y >= min_y {
+            raw_y.clamp(min_y, max_y)
+        } else {
+            area.position.y
+        };
+
+        let _ = window.set_position(PhysicalPosition::new(x, y));
     }
 }
 
-fn reveal_window(
-    window: &WebviewWindow,
+/// Position the main desktop window cleanly on first open or recover it when stranded off a
+/// disconnected monitor, while preserving the user's dragged position & resized dimensions.
+fn ensure_main_window_placed(window: &WebviewWindow, state: &AppStateHandle) {
+    let has_positioned = state.inner.0.lock().unwrap().has_positioned_main_window;
+    let visible_on_monitor = if has_positioned {
+        window
+            .outer_position()
+            .ok()
+            .map(|pos| is_window_visible_on_any_monitor(window, pos))
+            .unwrap_or(false)
+    } else {
+        false
+    };
+
+    if !has_positioned || !visible_on_monitor {
+        center_main_window_on_active_monitor(window);
+        state.inner.0.lock().unwrap().has_positioned_main_window = true;
+    }
+}
+
+fn should_skip_initial_startup_reveal(is_initial: bool, start_hidden_pending: &mut bool) -> bool {
+    let skip = is_initial && *start_hidden_pending;
+    *start_hidden_pending = false;
+    skip
+}
+
+fn apply_dock_taskbar_policy(
+    app: &AppHandle,
+    hide_dock_icon: bool,
+    pinned: bool,
+    refocus_if_visible: bool,
+) {
+    if let Some(window) = app.get_webview_window("main") {
+        macos_window::apply_activation_policy_and_window_mode(
+            &window,
+            hide_dock_icon,
+            pinned,
+            refocus_if_visible,
+        );
+    } else {
+        #[cfg(target_os = "macos")]
+        {
+            let policy = if hide_dock_icon {
+                tauri::ActivationPolicy::Accessory
+            } else {
+                tauri::ActivationPolicy::Regular
+            };
+            let _ = app.set_activation_policy(policy);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (hide_dock_icon, pinned, refocus_if_visible);
+    }
+}
+
+fn hide_main_window(app: &AppHandle, state: &AppStateHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        state.inner.0.lock().unwrap().last_focus_lost_at = None;
+        macos_window::hide_main_window_native(&window);
+    }
+}
+
+fn minimize_main_window(app: &AppHandle, state: &AppStateHandle) {
+    let hide_dock_icon = state.inner.0.lock().unwrap().settings.hide_dock_icon;
+    if hide_dock_icon {
+        // Without a Dock / Taskbar entry there is no place to minimize into; hide to tray cleanly.
+        hide_main_window(app, state);
+        return;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        state.inner.0.lock().unwrap().last_focus_lost_at = None;
+        macos_window::minimize_main_window_native(&window);
+    }
+}
+
+fn reveal_main_window(
+    app: &AppHandle,
     state: &AppStateHandle,
     forward_pending_alert: bool,
 ) {
-    let pending_alert = {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let (hide_dock_icon, pinned, pending_alert) = {
         let mut guard = state.inner.0.lock().unwrap();
-        guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
-        guard.last_show_at = Some(Instant::now());
-        guard.last_blur_hide = None;
+        guard.start_hidden_pending = false;
+        guard.last_focus_lost_at = None;
+        let hide_dock = guard.settings.hide_dock_icon;
+        let pinned = guard.settings.pinned;
         let theme = guard.settings.theme.clone();
         let resolved_theme = guard.effective_theme();
-        guard.pending_toast_alert.take().map(|mut p| {
+        let pending = guard.pending_toast_alert.take().map(|mut p| {
             p.theme = theme;
             p.resolved_theme = resolved_theme;
             p
-        })
+        });
+        (hide_dock, pinned, pending)
     };
     let seq = pending_alert.as_ref().map(|p| p.seq);
-    let app = window.app_handle();
     dismiss_tray_hover_preview(app, state, false);
     if app.get_webview_window(TOAST_WINDOW_LABEL).is_some() {
         let _ = app.emit_to(
@@ -2971,8 +3130,9 @@ fn reveal_window(
         );
         hide_toast_window_if_cleared(app, state);
     }
-    macos_window::reveal_popover_window(window);
-    state.inner.0.lock().unwrap().last_show_at = Some(Instant::now());
+    macos_window::prepare_main_window_for_active_space(&window, hide_dock_icon, pinned);
+    ensure_main_window_placed(&window, state);
+    macos_window::reveal_main_window_native(&window, hide_dock_icon, pinned);
     if forward_pending_alert {
         if let Some(payload) = pending_alert {
             let _ = app.emit_to("main", "quota-alert", &payload);
@@ -2980,7 +3140,7 @@ fn reveal_window(
     }
 }
 
-fn toggle_popover(app: &AppHandle, state: &AppStateHandle, tray_rect: Option<tauri::Rect>) {
+fn toggle_main_window(app: &AppHandle, state: &AppStateHandle, from_tray_menu: bool) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -2997,35 +3157,42 @@ fn toggle_popover(app: &AppHandle, state: &AppStateHandle, tray_rect: Option<tau
         true
     };
 
-    let recent_blur_hide_ms = {
-        let mut guard = state.inner.0.lock().unwrap();
-        guard
-            .last_blur_hide
-            .take()
-            .map(|ts| ts.elapsed().as_millis().min(u64::MAX as u128) as u64)
+    let action = if from_tray_menu {
+        if macos_window::is_effectively_visible_on_active_space(
+            is_visible,
+            is_minimized,
+            is_on_active_space,
+        ) && is_on_any_monitor
+        {
+            macos_window::TrayToggleAction::Hide
+        } else {
+            macos_window::TrayToggleAction::Reveal
+        }
+    } else {
+        let is_focused = window.is_focused().unwrap_or(false);
+        let recent_focus_loss_ms = {
+            let guard = state.inner.0.lock().unwrap();
+            guard
+                .last_focus_lost_at
+                .map(|ts| ts.elapsed().as_millis().min(u64::MAX as u128) as u64)
+        };
+        macos_window::decide_tray_toggle(
+            is_visible,
+            is_minimized,
+            is_on_active_space,
+            is_on_any_monitor,
+            is_focused,
+            recent_focus_loss_ms,
+            macos_window::TRAY_CLICK_FOCUS_GRACE_MS,
+        )
     };
 
-    match macos_window::decide_popover_toggle(
-        is_visible,
-        is_minimized,
-        is_on_active_space,
-        is_on_any_monitor,
-        recent_blur_hide_ms,
-        BLUR_TOGGLE_SUPPRESS_MS,
-    ) {
-        macos_window::PopoverToggleAction::Hide => {
-            {
-                let mut guard = state.inner.0.lock().unwrap();
-                guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
-                guard.last_blur_hide = None;
-            }
-            let _ = window.hide();
+    match action {
+        macos_window::TrayToggleAction::Hide => {
+            hide_main_window(app, state);
         }
-        macos_window::PopoverToggleAction::SuppressRecentBlur => {}
-        macos_window::PopoverToggleAction::Reveal => {
-            macos_window::prepare_popover_for_active_space(&window);
-            anchor_popover_to_tray(app, &window, state, tray_rect);
-            reveal_window(&window, state, true);
+        macos_window::TrayToggleAction::Reveal => {
+            reveal_main_window(app, state, true);
             let active_provider = state
                 .inner
                 .0
@@ -3383,6 +3550,7 @@ async fn update_settings(
     show_tray_title: Option<bool>,
     show_tray_tokens: Option<bool>,
     pinned: Option<bool>,
+    hide_dock_icon: Option<bool>,
     mask_account: Option<bool>,
     tray_provider: Option<String>,
     tray_quota_providers: Option<Vec<String>>,
@@ -3398,7 +3566,16 @@ async fn update_settings(
 ) -> Result<AppStateSnapshot, String> {
     // Serialize file persistence and in-memory mutation inside a scoped block so the
     // std::sync::MutexGuard is dropped before any `.await`.
-    let (pinned_val, notify_workers, lang_changed, pinned_changed, notify_updater, theme_epoch) = {
+    let (
+        pinned_val,
+        hide_dock_icon_val,
+        notify_workers,
+        lang_changed,
+        pinned_changed,
+        hide_dock_icon_changed,
+        notify_updater,
+        theme_epoch,
+    ) = {
         let _io_guard = state.settings_io_lock.lock().unwrap();
 
         let clean = if let Some(full) = settings {
@@ -3460,6 +3637,7 @@ async fn update_settings(
                     .unwrap_or(current.tray_quota_providers),
                 tray_quota_metric: tray_quota_metric.unwrap_or(current.tray_quota_metric),
                 pinned: pinned.unwrap_or(current.pinned),
+                hide_dock_icon: hide_dock_icon.unwrap_or(current.hide_dock_icon),
                 mask_account: mask_account.unwrap_or(current.mask_account),
                 low_quota_alert_enabled: low_quota_alert_enabled
                     .unwrap_or(current.low_quota_alert_enabled),
@@ -3484,7 +3662,15 @@ async fn update_settings(
         storage::save_settings(&clean)?;
 
         let pinned_val = clean.pinned;
-        let (notify_workers, lang_changed, pinned_changed, notify_updater, theme_epoch) = {
+        let hide_dock_icon_val = clean.hide_dock_icon;
+        let (
+            notify_workers,
+            lang_changed,
+            pinned_changed,
+            hide_dock_icon_changed,
+            notify_updater,
+            theme_epoch,
+        ) = {
             let mut guard = state.inner.0.lock().unwrap();
             let schedule_changed = guard.settings.refresh_mode != clean.refresh_mode
                 || guard.settings.random_refresh_tier != clean.random_refresh_tier
@@ -3504,6 +3690,7 @@ async fn update_settings(
             let lang_changed = guard.settings.language != clean.language;
             let theme_changed = guard.settings.theme != clean.theme;
             let pinned_changed = guard.settings.pinned != clean.pinned;
+            let hide_dock_icon_changed = guard.settings.hide_dock_icon != clean.hide_dock_icon;
             let alert_changed = guard.settings.low_quota_alert_enabled
                 != clean.low_quota_alert_enabled
                 || guard.settings.alert_thresholds != clean.alert_thresholds;
@@ -3555,15 +3742,18 @@ async fn update_settings(
                 schedule_changed || (tray_tokens_changed && tray_tokens_enabled),
                 lang_changed,
                 pinned_changed,
+                hide_dock_icon_changed,
                 notify_updater,
                 theme_epoch,
             )
         };
         (
             pinned_val,
+            hide_dock_icon_val,
             notify_workers,
             lang_changed,
             pinned_changed,
+            hide_dock_icon_changed,
             notify_updater,
             theme_epoch,
         )
@@ -3577,21 +3767,26 @@ async fn update_settings(
     }
 
     if lang_changed {
+        let lang = state.effective_lang();
         if let Some(tray) = app.tray_by_id(TRAY_ID) {
-            if let Ok(menu) = build_tray_menu(&app, state.effective_lang()) {
+            if let Ok(menu) = build_tray_menu(&app, lang) {
                 let _ = tray.set_menu(Some(menu));
             }
         }
+        #[cfg(target_os = "macos")]
+        if let Ok(app_menu) = build_macos_app_menu(&app, lang) {
+            let _ = app.set_menu(app_menu);
+        }
+    }
+
+    if hide_dock_icon_changed {
+        apply_dock_taskbar_policy(&app, hide_dock_icon_val, pinned_val, true);
     }
 
     if pinned_changed {
-        if pinned_val {
-            let mut guard = state.inner.0.lock().unwrap();
-            guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
-        }
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.set_always_on_top(pinned_val);
-            macos_window::configure_main_popover_window(&window);
+            macos_window::configure_main_window(&window, hide_dock_icon_val, pinned_val);
         }
     }
 
@@ -4187,12 +4382,9 @@ fn set_tray_hover_card_hovered(app: AppHandle, state: State<'_, AppStateHandle>,
 
 #[tauri::command]
 fn open_main_from_hover_preview(app: AppHandle, state: State<'_, AppStateHandle>) {
-    let tray_rect = state.inner.0.lock().unwrap().tray_hover.tray_rect;
     dismiss_tray_hover_preview(&app, state.inner(), true);
-    if let Some(main_win) = app.get_webview_window("main") {
-        macos_window::prepare_popover_for_active_space(&main_win);
-        anchor_popover_to_tray(&app, &main_win, state.inner(), tray_rect);
-        reveal_window(&main_win, state.inner(), true);
+    if app.get_webview_window("main").is_some() {
+        reveal_main_window(&app, state.inner(), true);
         let active_provider = state
             .inner
             .0
@@ -4291,10 +4483,8 @@ fn open_main_from_toast(app: AppHandle, state: State<'_, AppStateHandle>) {
             }
         }
     }
-    if let Some(main_win) = app.get_webview_window("main") {
-        macos_window::prepare_popover_for_active_space(&main_win);
-        anchor_popover_to_tray(&app, &main_win, state.inner(), None);
-        reveal_window(&main_win, state.inner(), false);
+    if app.get_webview_window("main").is_some() {
+        reveal_main_window(&app, state.inner(), false);
         let _ = app.emit_to("main", "navigate-view", "models");
     } else {
         let seq = state.inner.0.lock().unwrap().pending_toast_alert.take().map(|p| p.seq);
@@ -4310,26 +4500,33 @@ fn open_main_from_toast(app: AppHandle, state: State<'_, AppStateHandle>) {
 }
 
 #[tauri::command]
-fn show_main_window(app: AppHandle, state: State<'_, AppStateHandle>) {
+fn show_main_window(app: AppHandle, state: State<'_, AppStateHandle>, initial: Option<bool>) {
+    let should_skip = {
+        let mut guard = state.inner.0.lock().unwrap();
+        should_skip_initial_startup_reveal(
+            initial.unwrap_or(false),
+            &mut guard.start_hidden_pending,
+        )
+    };
+    if should_skip {
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
-        if !is_main_window_effectively_visible_here(&window) {
-            macos_window::prepare_popover_for_active_space(&window);
-            anchor_popover_to_tray(&app, &window, state.inner(), None);
-            reveal_window(&window, state.inner(), true);
+        if !is_main_window_effectively_visible_here(&window) || !window.is_focused().unwrap_or(false)
+        {
+            reveal_main_window(&app, state.inner(), true);
         }
     }
 }
 
 #[tauri::command]
+fn minimize_window(app: AppHandle, state: State<'_, AppStateHandle>) {
+    minimize_main_window(&app, state.inner());
+}
+
+#[tauri::command]
 fn hide_window(app: AppHandle, state: State<'_, AppStateHandle>) {
-    if let Some(window) = app.get_webview_window("main") {
-        {
-            let mut guard = state.inner.0.lock().unwrap();
-            guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
-            guard.last_blur_hide = None;
-        }
-        let _ = window.hide();
-    }
+    hide_main_window(&app, state.inner());
 }
 
 #[tauri::command]
@@ -4398,7 +4595,9 @@ pub fn run() {
     }
 
     let initial_pinned = initial_settings.pinned;
+    let initial_hide_dock_icon = initial_settings.hide_dock_icon;
     let initial_theme = initial_settings.theme.clone();
+    let started_from_autostart = autostart::has_autostart_arg(std::env::args());
     let initial_has_any_cache = initial_providers
         .iter()
         .filter(|(id, _)| !is_provider_hidden(&initial_settings, id))
@@ -4423,10 +4622,9 @@ pub fn run() {
         settings: initial_settings,
         // Leave None so `resolve_scheduler_anchor` naturally picks the stalest cached provider.
         last_auto_sweep_utc: None,
-        last_blur_hide: None,
-        last_show_at: None,
-        window_focus_epoch: 0,
-        last_anchored_pos: None,
+        has_positioned_main_window: false,
+        start_hidden_pending: started_from_autostart,
+        last_focus_lost_at: None,
         schedule_epoch: 0,
         idle_streak: 0,
         failure_streak: 0,
@@ -4456,16 +4654,53 @@ pub fn run() {
     let update_manager = UpdateManager::default();
     let update_manager_setup = update_manager.clone();
 
-    tauri::Builder::default()
+    let state_for_single_instance = shared.clone();
+    let state_for_run = shared.clone();
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(move |app, argv, _cwd| {
+            if autostart::has_autostart_arg(argv.iter()) {
+                return;
+            }
+            let app_clone = app.clone();
+            let state_clone = state_for_single_instance.clone();
+            let _ = app.run_on_main_thread(move || {
+                reveal_main_window(&app_clone, &state_clone, true);
+            });
+        }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(shared.clone())
         .manage(token_index)
         .manage(request_metrics)
         .manage(update_manager)
         .setup(move |app| {
-            // Hide Dock icon on macOS so it behaves like a pure menu bar utility
+            // Standalone desktop app by default (visible in Dock / Taskbar), with optional
+            // "Hide Dock / Taskbar Icon" menu-bar/tray-only mode.
             #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            {
+                let policy = if initial_hide_dock_icon {
+                    tauri::ActivationPolicy::Accessory
+                } else {
+                    tauri::ActivationPolicy::Regular
+                };
+                app.set_activation_policy(policy);
+                if let Ok(app_menu) = build_macos_app_menu(app, shared.effective_lang()) {
+                    let _ = app.set_menu(app_menu);
+                }
+                let state_for_app_menu = shared.clone();
+                app.on_menu_event(move |app_handle, event| match event.id.as_ref() {
+                    "app_show" => {
+                        reveal_main_window(app_handle, &state_for_app_menu, true);
+                    }
+                    "app_minimize" => {
+                        minimize_main_window(app_handle, &state_for_app_menu);
+                    }
+                    "app_close_to_tray" => {
+                        hide_main_window(app_handle, &state_for_app_menu);
+                    }
+                    _ => {}
+                });
+            }
 
             if let Some(window) = app.get_webview_window("main") {
                 // 1. Read the genuine OS theme BEFORE calling `set_theme(...)`.
@@ -4479,22 +4714,27 @@ pub fn run() {
                 let resolved_initial_theme = shared.effective_theme();
                 let main_bg = main_window_bg_color(&resolved_initial_theme);
                 #[cfg(not(target_os = "macos"))]
-                let _ = window.set_background_color(Some(main_bg));
+                {
+                    let _ = window.set_background_color(Some(main_bg));
+                    // Keep out of taskbar while still hidden at startup (especially `--autostart`);
+                    // `reveal_main_window_native` restores taskbar visibility on reveal.
+                    let _ = window.set_skip_taskbar(true);
+                }
 
                 let _ = window.set_always_on_top(initial_pinned);
-                macos_window::configure_main_popover_window(&window);
+                macos_window::configure_main_window(&window, initial_hide_dock_icon, initial_pinned);
                 #[cfg(target_os = "macos")]
                 macos_window::apply_main_window_theme_chrome(
                     &window,
                     (main_bg.0, main_bg.1, main_bg.2),
                 );
-                let state_for_blur = shared.clone();
+                let state_for_window = shared.clone();
                 let win_clone = window.clone();
                 window.on_window_event(move |event| match event {
                     WindowEvent::ThemeChanged(new_theme) => {
                         let next_observed = tauri_theme_to_str(*new_theme);
                         let action = {
-                            let mut guard = state_for_blur.inner.0.lock().unwrap();
+                            let mut guard = state_for_window.inner.0.lock().unwrap();
                             let action = decide_window_theme_changed_action(
                                 &guard.settings.theme,
                                 &guard.observed_system_theme,
@@ -4518,7 +4758,7 @@ pub fn run() {
                             WindowThemeChangedAction::ApplySystem(resolved) => {
                                 let app_handle = win_clone.app_handle();
                                 apply_window_theme_backgrounds(app_handle, &resolved);
-                                emit_state(app_handle, &state_for_blur);
+                                emit_state(app_handle, &state_for_window);
                             }
                             WindowThemeChangedAction::ReassertLocked { locked_pref, .. } => {
                                 let app_handle = win_clone.app_handle();
@@ -4530,95 +4770,15 @@ pub fn run() {
                     }
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
-                        {
-                            let mut guard = state_for_blur.inner.0.lock().unwrap();
-                            guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
-                            guard.last_blur_hide = None;
-                        }
-                        let _ = win_clone.hide();
+                        hide_main_window(win_clone.app_handle(), &state_for_window);
                     }
                     WindowEvent::Focused(true) => {
-                        let mut guard = state_for_blur.inner.0.lock().unwrap();
-                        guard.window_focus_epoch = guard.window_focus_epoch.wrapping_add(1);
+                        state_for_window.inner.0.lock().unwrap().last_focus_lost_at = None;
                     }
                     WindowEvent::Focused(false) => {
-                        let is_visible = win_clone.is_visible().unwrap_or(false);
-                        let blur_epoch = {
-                            let guard = state_for_blur.inner.0.lock().unwrap();
-                            let elapsed_since_show_ms = guard
-                                .last_show_at
-                                .map(|t| t.elapsed().as_millis().min(u64::MAX as u128) as u64);
-                            if !macos_window::should_start_blur_hide(
-                                is_visible,
-                                guard.settings.pinned,
-                                elapsed_since_show_ms,
-                                SHOW_BLUR_GRACE_MS,
-                            ) {
-                                return;
-                            }
-                            guard.window_focus_epoch
-                        };
-
-                        #[cfg(any(target_os = "windows", target_os = "macos"))]
-                        {
-                            // Deferred focus-loss confirmation absorbs transient blur events:
-                            // - macOS: Space transitions, status-bar updates, or CLI/Keychain spawns
-                            //   during quota refresh (`windowDidResignKey:` flicker).
-                            // - Windows: WebView2 COM LostFocus during taskbar / overflow handoff.
-                            // Confirm & hide on the main thread so `toggle_popover` cannot race
-                            // with `last_blur_hide`, and only record `last_blur_hide` when hidden.
-                            #[cfg(target_os = "macos")]
-                            let confirm_delay_ms = macos_window::MACOS_BLUR_CONFIRM_DELAY_MS;
-                            #[cfg(target_os = "windows")]
-                            let confirm_delay_ms = macos_window::WINDOWS_BLUR_CONFIRM_DELAY_MS;
-
-                            let win_deferred = win_clone.clone();
-                            let state_deferred = state_for_blur.clone();
-                            thread::spawn(move || {
-                                thread::sleep(Duration::from_millis(confirm_delay_ms));
-                                let win_main = win_deferred.clone();
-                                let _ = win_deferred.run_on_main_thread(move || {
-                                    let is_visible = win_main.is_visible().unwrap_or(false);
-                                    let is_focused = win_main.is_focused().unwrap_or(false);
-                                    let confirmed = {
-                                        let guard = state_deferred.inner.0.lock().unwrap();
-                                        let elapsed_since_show_ms = guard.last_show_at.map(|t| {
-                                            t.elapsed().as_millis().min(u64::MAX as u128) as u64
-                                        });
-                                        macos_window::should_confirm_blur_hide(
-                                            is_visible,
-                                            is_focused,
-                                            guard.settings.pinned,
-                                            guard.window_focus_epoch == blur_epoch,
-                                            elapsed_since_show_ms,
-                                            SHOW_BLUR_GRACE_MS,
-                                        )
-                                    };
-                                    if !confirmed {
-                                        return;
-                                    }
-                                    if win_main.hide().is_ok() {
-                                        let mut guard = state_deferred.inner.0.lock().unwrap();
-                                        if guard.window_focus_epoch == blur_epoch {
-                                            guard.last_blur_hide = Some(Instant::now());
-                                        }
-                                    }
-                                });
-                            });
-                        }
-
-                        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-                        {
-                            let confirmed = {
-                                let guard = state_for_blur.inner.0.lock().unwrap();
-                                !guard.settings.pinned && guard.window_focus_epoch == blur_epoch
-                            };
-                            if confirmed && win_clone.hide().is_ok() {
-                                let mut guard = state_for_blur.inner.0.lock().unwrap();
-                                if guard.window_focus_epoch == blur_epoch {
-                                    guard.last_blur_hide = Some(Instant::now());
-                                }
-                            }
+                        if win_clone.is_visible().unwrap_or(false) {
+                            state_for_window.inner.0.lock().unwrap().last_focus_lost_at =
+                                Some(Instant::now());
                         }
                     }
                     _ => {}
@@ -4649,8 +4809,7 @@ pub fn run() {
                     dismiss_tray_hover_preview(app, &state_for_menu, true);
                     match event.id.as_ref() {
                         "toggle" => {
-                            state_for_menu.inner.0.lock().unwrap().last_blur_hide = None;
-                            toggle_popover(app, &state_for_menu, None);
+                            toggle_main_window(app, &state_for_menu, true);
                         }
                         "refresh" => {
                             let active = state_for_menu
@@ -4688,12 +4847,11 @@ pub fn run() {
                         TrayIconEvent::Click {
                             button,
                             button_state,
-                            rect,
                             ..
                         } => {
                             dismiss_tray_hover_preview(app, &state_for_click, true);
                             if button == MouseButton::Left && button_state == expected_state {
-                                toggle_popover(app, &state_for_click, Some(rect));
+                                toggle_main_window(app, &state_for_click, false);
                             }
                         }
                         TrayIconEvent::Enter { rect, .. } => {
@@ -4837,11 +4995,21 @@ pub fn run() {
             check_for_updates,
             download_and_install_update,
             show_main_window,
+            minimize_window,
             hide_window,
             quit_app
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running VibeBar");
+        .build(tauri::generate_context!())
+        .expect("error while building VibeBar");
+
+    app.run(move |app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            reveal_main_window(app_handle, &state_for_run, true);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app_handle, event, &state_for_run);
+    });
 }
 
 #[cfg(test)]
@@ -5423,10 +5591,9 @@ mod tests {
                 ..AppSettings::default()
             },
             last_auto_sweep_utc: None,
-            last_blur_hide: None,
-            last_show_at: None,
-            window_focus_epoch: 0,
-            last_anchored_pos: None,
+            has_positioned_main_window: false,
+            start_hidden_pending: false,
+            last_focus_lost_at: None,
             schedule_epoch: 0,
             idle_streak: 0,
             failure_streak: 0,
@@ -5515,5 +5682,26 @@ mod tests {
             decide_window_theme_changed_action("light", "dark", "light", true),
             WindowThemeChangedAction::Noop
         );
+    }
+
+    #[test]
+    fn initial_startup_reveal_skips_once_only_when_launched_with_autostart() {
+        // Normal manual launch: initial reveal is allowed.
+        let mut pending = false;
+        assert!(!should_skip_initial_startup_reveal(true, &mut pending));
+        assert!(!pending);
+
+        // Launch at Login (`--autostart`): initial hydration stays quiet in tray once,
+        // then subsequent reveals show the window normally.
+        let mut pending_autostart = true;
+        assert!(should_skip_initial_startup_reveal(true, &mut pending_autostart));
+        assert!(!pending_autostart);
+        assert!(!should_skip_initial_startup_reveal(true, &mut pending_autostart));
+
+        // Explicit non-initial reveal (e.g., error banner or Dock/Spotlight click before init finishes)
+        // clears the pending flag and reveals immediately.
+        let mut pending_early_open = true;
+        assert!(!should_skip_initial_startup_reveal(false, &mut pending_early_open));
+        assert!(!pending_early_open);
     }
 }

@@ -1,18 +1,14 @@
-//! macOS multi-Space / focus / mixed-DPI window helpers and cross-platform popover decision logic.
+//! macOS multi-Space / focus / mixed-DPI window helpers and cross-platform tray toggle decision logic.
 //!
 //! Only public AppKit APIs are used (`macOSPrivateApi: false` in `tauri.conf.json`).
 
 use tauri::WebviewWindow;
 
-/// Deferred blur confirmation delay on macOS before auto-hiding an unpinned popover.
-/// Absorbs transient `windowDidResignKey:` events fired during quota CLI launches,
-/// menu bar updates, or macOS Space transitions without breaking click-outside dismiss.
-#[allow(dead_code)]
-pub const MACOS_BLUR_CONFIRM_DELAY_MS: u64 = 120;
-
-/// Deferred blur confirmation delay on Windows (WebView2 COM LostFocus handoff).
-#[allow(dead_code)]
-pub const WINDOWS_BLUR_CONFIRM_DELAY_MS: u64 = 90;
+/// Focus-loss grace window when clicking the tray icon:
+/// clicking the taskbar (or menu bar on another display) can steal foreground focus milliseconds
+/// before the tray click event arrives, so a window that was focused just before the click
+/// should toggle closed rather than re-focus.
+pub const TRAY_CLICK_FOCUS_GRACE_MS: u64 = 350;
 
 // Public AppKit `NSWindowCollectionBehavior` bit flags (macOS 10.5 - 13.0+, safe across modern macOS versions).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -46,13 +42,42 @@ pub const BEHAVIOR_AUXILIARY: usize = 1 << 17;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const BEHAVIOR_CAN_JOIN_ALL_APPLICATIONS: usize = 1 << 18;
 
-/// Compute the AppKit `NSWindowCollectionBehavior` bitmask for the main tray popover window.
+/// Compute the AppKit `NSWindowCollectionBehavior` bitmask for the main window in standard
+/// standalone desktop app mode (`ActivationPolicy::Regular`, visible in Dock & Mission Control).
+///
+/// Clears popover-specific / mutually exclusive flags before setting:
+/// - `MoveToActiveSpace` (clears `CanJoinAllSpaces`): lives on its Space like a normal app, and
+///   follows smoothly to the active Space when revealed from the menu bar or Dock.
+/// - `Managed` (clears `Transient`, `Stationary`): appears properly in Mission Control & Exposé.
+/// - `ParticipatesInCycle` (clears `IgnoresCycle`): participates in `Cmd+\`` window cycling.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn desktop_collection_behavior(existing: usize) -> usize {
+    let conflicting = BEHAVIOR_CAN_JOIN_ALL_SPACES
+        | BEHAVIOR_TRANSIENT
+        | BEHAVIOR_STATIONARY
+        | BEHAVIOR_IGNORES_CYCLE
+        | BEHAVIOR_FULL_SCREEN_PRIMARY
+        | BEHAVIOR_FULL_SCREEN_AUXILIARY
+        | BEHAVIOR_FULL_SCREEN_NONE
+        | BEHAVIOR_FULL_SCREEN_ALLOWS_TILING
+        | BEHAVIOR_FULL_SCREEN_DISALLOWS_TILING
+        | BEHAVIOR_PRIMARY
+        | BEHAVIOR_AUXILIARY
+        | BEHAVIOR_CAN_JOIN_ALL_APPLICATIONS;
+
+    let desired = BEHAVIOR_MOVE_TO_ACTIVE_SPACE | BEHAVIOR_MANAGED | BEHAVIOR_PARTICIPATES_IN_CYCLE;
+
+    (existing & !conflicting) | desired
+}
+
+/// Compute the AppKit `NSWindowCollectionBehavior` bitmask for the main window in menu-bar-only
+/// mode (`hide_dock_icon == true`, running as `ActivationPolicy::Accessory` without a Dock icon).
 ///
 /// Always clears mutually exclusive AppKit flags first to guarantee no `NSInvalidArgumentException`:
-/// - `CanJoinAllSpaces` (clears `MoveToActiveSpace`): never traps the popover on Space 1 when
-///   running as `ActivationPolicy::Accessory` without a Dock icon.
-/// - `Transient` (clears `Managed`, `Stationary`): floats cleanly in Spaces and stays out of Mission Control.
-/// - `IgnoresCycle` (clears `ParticipatesInCycle`): excludes utility popover from Cmd+` window cycling.
+/// - `CanJoinAllSpaces` (clears `MoveToActiveSpace`): never traps the window on Space 1 when
+///   running without a Dock icon.
+/// - `Transient` (clears `Managed`, `Stationary`): floats cleanly across Spaces.
+/// - `IgnoresCycle` (clears `ParticipatesInCycle`): excludes utility window from Cmd+` cycling.
 /// - `FullScreenAuxiliary` (clears `FullScreenPrimary`, `FullScreenNone`): allows surfacing over
 ///   native fullscreen Spaces without kicking the user back to Desktop 1.
 /// - `FullScreenDisallowsTiling` (clears `FullScreenAllowsTiling`): prevents Split View tiling.
@@ -117,86 +142,79 @@ pub fn is_effectively_visible_on_active_space(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PopoverToggleAction {
-    /// Window is already visible on the active Space and on a connected monitor -> hide it.
+pub enum TrayToggleAction {
+    /// Window is already visible and frontmost on the active Space & monitor -> hide it to tray.
     Hide,
-    /// Window is hidden, minimized, trapped on another Space, or off-screen -> re-anchor & reveal it.
+    /// Window is hidden, minimized, behind another app, on another Space, or off-screen -> reveal & focus it.
     Reveal,
-    /// Window was just hidden by blur moments ago (blur->tray click race) -> keep hidden.
-    SuppressRecentBlur,
 }
 
-/// Decide how a tray click should toggle the popover window.
+/// Decide how clicking the tray / menu bar icon should toggle the main desktop window.
 ///
-/// Crucial multi-Space invariant: if `is_visible == true` ONLY on another Space
-/// (`!is_on_active_space`), or minimized (`is_minimized`), or stranded off disconnected monitors
-/// (`!is_on_any_monitor`), we MUST `Reveal` it on the current Space instead of hiding it.
-pub fn decide_popover_toggle(
+/// Crucial desktop invariants:
+/// - If hidden, minimized, stranded on another Space (`!is_on_active_space`), or off disconnected
+///   monitors (`!is_on_any_monitor`) -> `Reveal`.
+/// - If visible on the active Space & monitor AND currently focused (or just lost focus moments
+///   ago when the taskbar intercepted the tray click) -> `Hide`.
+/// - If visible on the active Space & monitor BUT covered behind another application -> `Reveal`
+///   (bring to front instead of silently hiding an occluded window).
+pub fn decide_tray_toggle(
     is_visible: bool,
     is_minimized: bool,
     is_on_active_space: bool,
     is_on_any_monitor: bool,
-    recent_blur_hide_ms: Option<u64>,
-    suppress_ms: u64,
-) -> PopoverToggleAction {
-    if is_effectively_visible_on_active_space(is_visible, is_minimized, is_on_active_space)
-        && is_on_any_monitor
+    is_focused: bool,
+    recent_focus_loss_ms: Option<u64>,
+    tray_focus_grace_ms: u64,
+) -> TrayToggleAction {
+    if !is_effectively_visible_on_active_space(is_visible, is_minimized, is_on_active_space)
+        || !is_on_any_monitor
     {
-        return PopoverToggleAction::Hide;
+        return TrayToggleAction::Reveal;
     }
 
-    if is_visible {
-        // Window is visible in OS state, yet unreachable to the user here (other Space /
-        // minimized / disconnected monitor). Never suppress or hide — recover it here.
-        return PopoverToggleAction::Reveal;
+    if is_focused {
+        return TrayToggleAction::Hide;
     }
 
-    if let Some(elapsed_ms) = recent_blur_hide_ms {
-        if elapsed_ms < suppress_ms {
-            return PopoverToggleAction::SuppressRecentBlur;
+    if let Some(elapsed_ms) = recent_focus_loss_ms {
+        if elapsed_ms < tray_focus_grace_ms {
+            return TrayToggleAction::Hide;
         }
     }
 
-    PopoverToggleAction::Reveal
+    TrayToggleAction::Reveal
 }
 
-/// Decide whether a `WindowEvent::Focused(false)` event should schedule/trigger an auto-hide.
-pub fn should_start_blur_hide(
-    is_visible: bool,
-    pinned: bool,
-    elapsed_since_show_ms: Option<u64>,
-    grace_ms: u64,
-) -> bool {
-    if !is_visible || pinned {
-        return false;
-    }
-    match elapsed_since_show_ms {
-        Some(elapsed) => elapsed >= grace_ms,
-        None => true,
-    }
-}
+/// Compute a centered top-left logical position inside `work_area`, clamped to keep a `margin`
+/// inside the monitor work area when the window is nearly as large as the screen.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn compute_centered_logical_position(
+    win_logical_size: (f64, f64),
+    work_area: LogicalRect,
+    margin: f64,
+) -> (f64, f64) {
+    let (win_w, win_h) = win_logical_size;
+    let raw_x = work_area.x + (work_area.width - win_w) * 0.5;
+    let raw_y = work_area.y + (work_area.height - win_h) * 0.5;
 
-/// Final confirmation check after the deferred blur delay elapses.
-///
-/// Any focus recovery (`is_focused`), explicit show/hide/focus event (`!focus_epoch_matches`),
-/// pinning (`pinned`), window already hidden (`!is_visible`), or fresh reveal within `grace_ms`
-/// cancels the auto-hide cleanly.
-#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
-pub fn should_confirm_blur_hide(
-    is_visible: bool,
-    is_focused: bool,
-    pinned: bool,
-    focus_epoch_matches: bool,
-    elapsed_since_show_ms: Option<u64>,
-    grace_ms: u64,
-) -> bool {
-    if !is_visible || is_focused || pinned || !focus_epoch_matches {
-        return false;
-    }
-    match elapsed_since_show_ms {
-        Some(elapsed) => elapsed >= grace_ms,
-        None => true,
-    }
+    let min_x = work_area.x + margin;
+    let max_x = work_area.x + work_area.width - win_w - margin;
+    let x = if max_x >= min_x {
+        raw_x.clamp(min_x, max_x)
+    } else {
+        work_area.x
+    };
+
+    let min_y = work_area.y + margin;
+    let max_y = work_area.y + work_area.height - win_h - margin;
+    let y = if max_y >= min_y {
+        raw_y.clamp(min_y, max_y)
+    } else {
+        work_area.y
+    };
+
+    (x.round(), y.round())
 }
 
 /// Axis-aligned rectangle in macOS top-left global logical coordinates (points).
@@ -397,8 +415,8 @@ mod platform {
     use super::*;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
-        NSApplication, NSColor, NSEvent, NSFloatingWindowLevel, NSScreen, NSWindow,
-        NSWindowCollectionBehavior,
+        NSApplication, NSApplicationActivationPolicy, NSColor, NSEvent, NSFloatingWindowLevel,
+        NSNormalWindowLevel, NSScreen, NSWindow, NSWindowCollectionBehavior,
     };
     use objc2_quartz_core::kCACornerCurveContinuous;
     use std::sync::mpsc;
@@ -508,19 +526,25 @@ mod platform {
         ns_window.invalidateShadow();
     }
 
-    fn apply_popover_behavior(ns_window: &NSWindow) {
+    fn apply_main_window_behavior(ns_window: &NSWindow, hide_dock_icon: bool, pinned: bool) {
         let current = ns_window.collectionBehavior().bits();
-        let updated = NSWindowCollectionBehavior::from_bits_retain(popover_collection_behavior(
-            current,
-        ));
+        let target_bits = if hide_dock_icon {
+            popover_collection_behavior(current)
+        } else {
+            desktop_collection_behavior(current)
+        };
+        let updated = NSWindowCollectionBehavior::from_bits_retain(target_bits);
         if updated != ns_window.collectionBehavior() {
             ns_window.setCollectionBehavior(updated);
         }
         ns_window.setHidesOnDeactivate(false);
-        // Float cleanly above fullscreen apps & Stage Manager even when unpinned
-        // (unpinned popovers still auto-hide cleanly on blur).
-        if ns_window.level() < NSFloatingWindowLevel {
-            ns_window.setLevel(NSFloatingWindowLevel);
+        let desired_level = if pinned {
+            NSFloatingWindowLevel
+        } else {
+            NSNormalWindowLevel
+        };
+        if ns_window.level() != desired_level {
+            ns_window.setLevel(desired_level);
         }
         apply_rounded_window_chrome(ns_window, MAIN_WINDOW_CORNER_RADIUS, None);
     }
@@ -551,9 +575,9 @@ mod platform {
         });
     }
 
-    pub fn configure_main_popover_window(window: &WebviewWindow) {
-        run_with_ns_window_async(window, |ns_window, _mtm| {
-            apply_popover_behavior(ns_window);
+    pub fn configure_main_window(window: &WebviewWindow, hide_dock_icon: bool, pinned: bool) {
+        run_with_ns_window_async(window, move |ns_window, _mtm| {
+            apply_main_window_behavior(ns_window, hide_dock_icon, pinned);
         });
     }
 
@@ -567,21 +591,25 @@ mod platform {
         query_with_ns_window(window, true, |ns_window, _mtm| ns_window.isOnActiveSpace())
     }
 
-    /// Re-apply multi-Space behavior and detach from any stale Space before repositioning.
-    pub fn prepare_popover_for_active_space(window: &WebviewWindow) {
-        query_with_ns_window(window, (), |ns_window, _mtm| {
-            apply_popover_behavior(ns_window);
+    /// Re-apply collection behavior & window level, and detach from any stale Space before repositioning.
+    pub fn prepare_main_window_for_active_space(
+        window: &WebviewWindow,
+        hide_dock_icon: bool,
+        pinned: bool,
+    ) {
+        query_with_ns_window(window, (), move |ns_window, _mtm| {
+            apply_main_window_behavior(ns_window, hide_dock_icon, pinned);
             if ns_window.isVisible() && !ns_window.isOnActiveSpace() {
                 ns_window.orderOut(None);
             }
         });
     }
 
-    /// Reveal and focus the main popover cleanly on the current active Space (including over
-    /// fullscreen Spaces) without triggering macOS Space-switching back to Space 1.
-    pub fn reveal_popover_window(window: &WebviewWindow) {
-        query_with_ns_window(window, (), |ns_window, mtm| {
-            apply_popover_behavior(ns_window);
+    /// Reveal and focus the main window cleanly on the current active Space without triggering
+    /// unwanted macOS Space-switching back to another Desktop.
+    pub fn reveal_main_window_native(window: &WebviewWindow, hide_dock_icon: bool, pinned: bool) {
+        query_with_ns_window(window, (), move |ns_window, mtm| {
+            apply_main_window_behavior(ns_window, hide_dock_icon, pinned);
             if ns_window.isMiniaturized() {
                 ns_window.deminiaturize(None);
             }
@@ -596,6 +624,44 @@ mod platform {
             #[allow(deprecated)]
             app.activateIgnoringOtherApps(true);
             ns_window.makeKeyAndOrderFront(None);
+        });
+    }
+
+    /// Switch macOS `NSApplication` activation policy directly via AppKit on the main thread,
+    /// update the main window's collection behavior & level, and optionally re-focus it if visible.
+    pub fn apply_activation_policy_and_window_mode(
+        window: &WebviewWindow,
+        hide_dock_icon: bool,
+        pinned: bool,
+        refocus_if_visible: bool,
+    ) {
+        query_with_ns_window(window, (), move |ns_window, mtm| {
+            let app = NSApplication::sharedApplication(mtm);
+            let policy = if hide_dock_icon {
+                NSApplicationActivationPolicy::Accessory
+            } else {
+                NSApplicationActivationPolicy::Regular
+            };
+            let _ = app.setActivationPolicy(policy);
+            apply_main_window_behavior(ns_window, hide_dock_icon, pinned);
+            if refocus_if_visible && ns_window.isVisible() {
+                ns_window.orderFrontRegardless();
+                #[allow(deprecated)]
+                app.activateIgnoringOtherApps(true);
+                ns_window.makeKeyAndOrderFront(None);
+            }
+        });
+    }
+
+    pub fn hide_main_window_native(window: &WebviewWindow) {
+        run_with_ns_window_async(window, |ns_window, _mtm| {
+            ns_window.orderOut(None);
+        });
+    }
+
+    pub fn minimize_main_window_native(window: &WebviewWindow) {
+        run_with_ns_window_async(window, |ns_window, _mtm| {
+            ns_window.miniaturize(None);
         });
     }
 
@@ -650,7 +716,7 @@ mod platform {
 mod platform {
     use super::*;
 
-    pub fn configure_main_popover_window(_window: &WebviewWindow) {}
+    pub fn configure_main_window(_window: &WebviewWindow, _hide_dock_icon: bool, _pinned: bool) {}
 
     pub fn configure_toast_window(_window: &WebviewWindow) {}
 
@@ -664,14 +730,45 @@ mod platform {
         true
     }
 
-    pub fn prepare_popover_for_active_space(_window: &WebviewWindow) {}
+    pub fn prepare_main_window_for_active_space(
+        _window: &WebviewWindow,
+        _hide_dock_icon: bool,
+        _pinned: bool,
+    ) {
+    }
 
-    pub fn reveal_popover_window(window: &WebviewWindow) {
+    pub fn reveal_main_window_native(
+        window: &WebviewWindow,
+        hide_dock_icon: bool,
+        _pinned: bool,
+    ) {
+        let _ = window.set_skip_taskbar(hide_dock_icon);
         if window.is_minimized().unwrap_or(false) {
             let _ = window.unminimize();
         }
         let _ = window.show();
         let _ = window.set_focus();
+    }
+
+    pub fn apply_activation_policy_and_window_mode(
+        window: &WebviewWindow,
+        hide_dock_icon: bool,
+        _pinned: bool,
+        _refocus_if_visible: bool,
+    ) {
+        let visible = window.is_visible().unwrap_or(false);
+        let skip = !visible || hide_dock_icon;
+        let _ = window.set_skip_taskbar(skip);
+    }
+
+    pub fn hide_main_window_native(window: &WebviewWindow) {
+        let _ = window.hide();
+        let _ = window.set_skip_taskbar(true);
+    }
+
+    pub fn minimize_main_window_native(window: &WebviewWindow) {
+        let _ = window.set_skip_taskbar(false);
+        let _ = window.minimize();
     }
 
     pub fn reveal_toast_window(window: &WebviewWindow) {
@@ -691,8 +788,9 @@ mod platform {
 }
 
 pub use platform::{
-    configure_main_popover_window, configure_toast_window, is_main_thread, is_on_active_space,
-    prepare_popover_for_active_space, reveal_popover_window, reveal_toast_window,
+    apply_activation_policy_and_window_mode, configure_main_window, configure_toast_window,
+    hide_main_window_native, is_main_thread, is_on_active_space, minimize_main_window_native,
+    prepare_main_window_for_active_space, reveal_main_window_native, reveal_toast_window,
 };
 
 #[cfg(target_os = "macos")]
@@ -718,6 +816,33 @@ mod tests {
         // Main popover is visible on active space -> never show desktop toast on top.
         assert!(!should_reveal_toast(Some(5), Some(5), true));
         assert!(!should_reveal_toast(Some(5), None, true));
+    }
+
+    #[test]
+    fn desktop_collection_behavior_sets_managed_flags_and_clears_popover_flags() {
+        let popover_existing = popover_collection_behavior(0);
+        let result = desktop_collection_behavior(popover_existing);
+
+        assert_ne!(result & BEHAVIOR_MOVE_TO_ACTIVE_SPACE, 0);
+        assert_ne!(result & BEHAVIOR_MANAGED, 0);
+        assert_ne!(result & BEHAVIOR_PARTICIPATES_IN_CYCLE, 0);
+
+        // Popover-only and mutually exclusive bits must all be cleared.
+        assert_eq!(result & BEHAVIOR_CAN_JOIN_ALL_SPACES, 0);
+        assert_eq!(result & BEHAVIOR_TRANSIENT, 0);
+        assert_eq!(result & BEHAVIOR_STATIONARY, 0);
+        assert_eq!(result & BEHAVIOR_IGNORES_CYCLE, 0);
+        assert_eq!(result & BEHAVIOR_FULL_SCREEN_PRIMARY, 0);
+        assert_eq!(result & BEHAVIOR_FULL_SCREEN_AUXILIARY, 0);
+        assert_eq!(result & BEHAVIOR_FULL_SCREEN_NONE, 0);
+        assert_eq!(result & BEHAVIOR_FULL_SCREEN_ALLOWS_TILING, 0);
+        assert_eq!(result & BEHAVIOR_FULL_SCREEN_DISALLOWS_TILING, 0);
+        assert_eq!(result & BEHAVIOR_PRIMARY, 0);
+        assert_eq!(result & BEHAVIOR_AUXILIARY, 0);
+        assert_eq!(result & BEHAVIOR_CAN_JOIN_ALL_APPLICATIONS, 0);
+
+        // Idempotent when applied repeatedly.
+        assert_eq!(desktop_collection_behavior(result), result);
     }
 
     #[test]
@@ -827,76 +952,74 @@ mod tests {
     }
 
     #[test]
-    fn toggle_reveals_instead_of_hiding_when_visible_on_other_space() {
-        // Core Issue #7 scenario: window is visible on Space 1, user clicks tray on Space 2.
+    fn toggle_reveals_when_hidden_minimized_other_space_offscreen_or_occluded() {
+        // Hidden -> reveal.
         assert_eq!(
-            decide_popover_toggle(true, false, false, true, None, 450),
-            PopoverToggleAction::Reveal
+            decide_tray_toggle(false, false, true, true, false, None, 350),
+            TrayToggleAction::Reveal
         );
-        // Even if blur happened recently, an unreachable visible window should be recovered.
+        // Visible on Space 1, user clicks tray on Space 2 -> reveal on active Space.
         assert_eq!(
-            decide_popover_toggle(true, false, false, true, Some(50), 450),
-            PopoverToggleAction::Reveal
+            decide_tray_toggle(true, false, false, true, true, None, 350),
+            TrayToggleAction::Reveal
         );
-    }
-
-    #[test]
-    fn toggle_reveals_when_minimized_or_off_disconnected_monitor() {
+        // Minimized -> reveal/deminiaturize.
         assert_eq!(
-            decide_popover_toggle(true, true, true, true, None, 450),
-            PopoverToggleAction::Reveal
+            decide_tray_toggle(true, true, true, true, false, None, 350),
+            TrayToggleAction::Reveal
         );
+        // Stranded off disconnected monitor -> reveal/recover.
         assert_eq!(
-            decide_popover_toggle(true, false, true, false, None, 450),
-            PopoverToggleAction::Reveal
+            decide_tray_toggle(true, false, true, false, true, None, 350),
+            TrayToggleAction::Reveal
         );
-    }
-
-    #[test]
-    fn toggle_hides_only_when_genuinely_visible_on_active_space_and_monitor() {
+        // Visible on active Space, but buried behind another app -> bring to front instead of hiding.
         assert_eq!(
-            decide_popover_toggle(true, false, true, true, None, 450),
-            PopoverToggleAction::Hide
-        );
-    }
-
-    #[test]
-    fn toggle_suppresses_immediate_reopen_after_blur_hide_and_allows_later_open() {
-        assert_eq!(
-            decide_popover_toggle(false, false, false, true, Some(120), 450),
-            PopoverToggleAction::SuppressRecentBlur
+            decide_tray_toggle(true, false, true, true, false, None, 350),
+            TrayToggleAction::Reveal
         );
         assert_eq!(
-            decide_popover_toggle(false, false, false, true, Some(450), 450),
-            PopoverToggleAction::Reveal
-        );
-        assert_eq!(
-            decide_popover_toggle(false, false, false, true, None, 450),
-            PopoverToggleAction::Reveal
+            decide_tray_toggle(true, false, true, true, false, Some(600), 350),
+            TrayToggleAction::Reveal
         );
     }
 
     #[test]
-    fn deferred_blur_confirmation_cancels_on_transient_focus_recovery_or_epoch_change() {
-        // Start blur hide allowed only when visible, unpinned, and past grace window.
-        assert!(!should_start_blur_hide(false, false, Some(500), 280));
-        assert!(!should_start_blur_hide(true, true, Some(500), 280));
-        assert!(!should_start_blur_hide(true, false, Some(100), 280));
-        assert!(should_start_blur_hide(true, false, Some(280), 280));
-        assert!(should_start_blur_hide(true, false, None, 280));
+    fn toggle_hides_when_frontmost_or_just_focused_before_taskbar_tray_click() {
+        // Visible & focused on active Space -> hide to tray.
+        assert_eq!(
+            decide_tray_toggle(true, false, true, true, true, None, 350),
+            TrayToggleAction::Hide
+        );
+        // Windows/Linux tray click steals focus moments before click callback -> hide to tray.
+        assert_eq!(
+            decide_tray_toggle(true, false, true, true, false, Some(120), 350),
+            TrayToggleAction::Hide
+        );
+        // Boundary: elapsed == grace_ms is no longer treated as taskbar focus-steal -> reveal.
+        assert_eq!(
+            decide_tray_toggle(true, false, true, true, false, Some(350), 350),
+            TrayToggleAction::Reveal
+        );
+    }
 
-        // Transient focus loss during quota query: focus returns before 120ms check -> cancel.
-        assert!(!should_confirm_blur_hide(true, true, false, true, Some(500), 280));
-        // Focus epoch bumped by Focused(true) or reveal_window during 120ms sleep -> cancel.
-        assert!(!should_confirm_blur_hide(true, false, false, false, Some(500), 280));
-        // Window pinned during 120ms sleep -> cancel.
-        assert!(!should_confirm_blur_hide(true, false, true, true, Some(500), 280));
-        // Already hidden by tray click during 120ms sleep -> cancel (don't record last_blur_hide).
-        assert!(!should_confirm_blur_hide(false, false, false, true, Some(500), 280));
-        // Re-shown within grace window -> cancel.
-        assert!(!should_confirm_blur_hide(true, false, false, true, Some(200), 280));
-        // Genuine click outside to another app -> confirm hide.
-        assert!(should_confirm_blur_hide(true, false, false, true, Some(500), 280));
+    #[test]
+    fn centered_logical_position_centers_and_clamps_within_work_area() {
+        let area = LogicalRect {
+            x: 0.0,
+            y: 37.0,
+            width: 1512.0,
+            height: 945.0,
+        };
+        assert_eq!(
+            compute_centered_logical_position((984.0, 584.0), area, 12.0),
+            (264.0, 218.0)
+        );
+        // Oversized window clamps cleanly to top-left of work area.
+        assert_eq!(
+            compute_centered_logical_position((1600.0, 1000.0), area, 12.0),
+            (0.0, 37.0)
+        );
     }
 
     #[test]

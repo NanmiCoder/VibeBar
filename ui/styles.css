@@ -1080,6 +1080,14 @@ summary:focus-visible {
   justify-content: flex-end;
 }
 
+.top-actions-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
 .circle-btn {
   width: 30px;
   height: 30px;
