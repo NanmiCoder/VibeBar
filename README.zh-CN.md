@@ -5,7 +5,7 @@
 <h1 align="center">VibeBar</h1>
 
 <p align="center">
-  <strong>零 OAuth、零封号风险的跨平台 AI 编程 CLI 托盘监控器 —— 统一支持 6 大官方 CLI 实时额度、文件级增量离线 Token 与缓存命中率分析、热力图分享卡片及验签在线更新。</strong>
+  <strong>零 OAuth、零封号风险的跨平台 AI 编程 CLI 桌面与托盘监控器 —— 统一支持 10 款官方 CLI（6 款实时额度 + 4 款离线 Token 统计）、文件级增量 Token 与缓存命中分析、单次请求测速、热力图分享卡片及验签在线更新。</strong>
 </p>
 
 <p align="center">
@@ -15,29 +15,47 @@
 <div align="center">
 <table>
   <tr>
-    <td align="center" width="132">
+    <td align="center" width="144">
       <img src="./ui/icons/antigravity-color.svg" width="28" height="28" alt="Google Antigravity" /><br />
       <strong>Antigravity</strong><br /><sub><code>agy</code> · <code>gemini</code></sub>
     </td>
-    <td align="center" width="132">
+    <td align="center" width="144">
       <img src="./ui/icons/codex-color.svg" width="28" height="28" alt="OpenAI Codex" /><br />
       <strong>Codex</strong><br /><sub><code>codex</code></sub>
     </td>
-    <td align="center" width="132">
+    <td align="center" width="144">
       <img src="./ui/icons/claude-color.svg" width="28" height="28" alt="Anthropic Claude Code" /><br />
       <strong>Claude Code</strong><br /><sub><code>claude</code></sub>
     </td>
-    <td align="center" width="132">
+    <td align="center" width="144">
       <img src="./ui/icons/grok-color.svg" width="28" height="28" alt="xAI Grok" /><br />
       <strong>Grok</strong><br /><sub><code>grok</code></sub>
     </td>
-    <td align="center" width="132">
+    <td align="center" width="144">
       <img src="./ui/icons/kimi-color.svg" width="28" height="28" alt="Kimi Code" /><br />
       <strong>Kimi Code</strong><br /><sub><code>kimi</code></sub>
     </td>
-    <td align="center" width="132">
+  </tr>
+  <tr>
+    <td align="center" width="144">
       <img src="./ui/icons/minimax-color.svg" width="28" height="28" alt="MiniMax" /><br />
       <strong>MiniMax</strong><br /><sub><code>mmx</code></sub>
+    </td>
+    <td align="center" width="144">
+      <img src="./ui/icons/codebuddy-color.svg" width="28" height="28" alt="Tencent CodeBuddy" /><br />
+      <strong>CodeBuddy</strong><br /><sub><code>codebuddy</code></sub>
+    </td>
+    <td align="center" width="144">
+      <img src="./ui/icons/qoder-color.svg" width="28" height="28" alt="Alibaba Qoder" /><br />
+      <strong>Qoder</strong><br /><sub><code>qodercli</code></sub>
+    </td>
+    <td align="center" width="144">
+      <img src="./ui/icons/trae-color.svg" width="28" height="28" alt="ByteDance TRAE CLI" /><br />
+      <strong>TRAE CLI</strong><br /><sub><code>traecli</code></sub>
+    </td>
+    <td align="center" width="144">
+      <img src="./ui/icons/commandcode-color.svg" width="28" height="28" alt="Command Code" /><br />
+      <strong>Command Code</strong><br /><sub><code>command-code</code></sub>
     </td>
   </tr>
 </table>
@@ -61,13 +79,14 @@
 
 ## 核心特性
 
-- **原生 Rust + Tauri v2**：零 `node_modules`、零前端打包器、约 11 MB 轻量体积，macOS 版经 Developer ID 签名与 Apple 公证（同步提供 Windows x64 / ARM64 安装包），配合持久化本地缓存实现秒开即显。
-- **6 大官方 AI 编程 CLI 统一侧栏（支持自定义隐藏）**：集中管理 **Google Antigravity (`agy`)**、**OpenAI Codex (`codex`)**、**Anthropic Claude Code (`claude`)**、**xAI Grok (`grok`)**、**Kimi Code (`kimi`)** 与 **MiniMax (`mmx`)**，内置官方品牌图标、每周优先余量条与一键并发刷新。没有某些账号？悬浮点击卡片右上角 `×`，或在 **设置 → 显示 CLI 厂商** 中一键「隐藏未安装」，同步从侧栏、后台调度、顶栏与分享页过滤。
-- **统一文件级增量 Token 索引（不伤机器性能）**：采用 zstd 压缩的文件级增量索引（`token-index-v1.json.zst`），基于 `(mtime, size)` 精确跳过未变动的历史会话文件，并支持超过 25 天的历史数据按日压实归档（即便 Claude Code / Gemini CLI 30 天自动清理旧日志也不会丢失已统计历史），**最多 4 线程温和并发**、**Single-Flight 合并**、**150 秒新鲜度 TTL**、**空闲 0 写盘**。概览（今日/7D/30D/180D）、模型详情排行（支持直接切换 今日/7D/30D/180D）、分享热力图（30D/90D/180D）与顶栏今日统计共用同一套索引，切页毫秒级内存出图，空闲托盘轮询 **0ms** 无解析开销。
+- **原生 Rust + Tauri v2**：零 `node_modules`、零前端打包器、约 11 MB 轻量体积，macOS 版经 Developer ID 签名与 Apple 公证（同步提供 Windows x64 / ARM64 安装包）；支持独立 Dock/任务栏桌面应用与后台托盘常驻（可选仅托盘模式）、浅色/深色/跟随系统主题，配合持久化本地缓存实现秒开即显。
+- **10 款官方 AI 编程 CLI 统一侧栏（支持自定义隐藏）**：支持 **Google Antigravity (`agy` · `gemini`)**、**OpenAI Codex (`codex`)**、**Anthropic Claude Code (`claude`)**、**xAI Grok (`grok`)**、**Kimi Code (`kimi`)** 与 **MiniMax (`mmx`)** 实时额度 + 离线 Token，同时支持 **CodeBuddy (`codebuddy`)**、**Qoder / Qoder CN (`qodercli`)**、**TRAE CLI (`traecli`)** 与 **Command Code (`command-code`)** 纯离线本地 Token 与请求测速。全新安装默认展示 Antigravity、Codex、Claude Code 及本机已检测到的 CLI，其余可通过 **+ 添加更多 CLI** 或 **设置 → 显示 CLI 厂商**（含「隐藏未安装」）随时增删。
+- **统一文件级增量 Token 索引与 >30 天留存引导（不伤机器性能）**：采用 zstd 压缩的文件级增量索引（`token-index-v1.json.zst`），基于 `(mtime, size)` 精确跳过未变动的历史会话文件，并支持超过 25 天的历史数据按日压实归档（即便 Claude Code / Gemini CLI 30 天自动清理旧日志也不会丢失已统计历史），**最多 4 线程温和并发**、**Single-Flight 合并**、**150 秒新鲜度 TTL**、**空闲 0 写盘**。概览（今日/7D/30D/180D）、模型详情排行（支持直接切换 今日/7D/30D/180D）、分享热力图（30D/90D/180D）与顶栏今日统计共用同一套索引，内置纯只读的 **>30 天 CLI 会话留存检测与引导**（Claude Code / Gemini CLI / CodeBuddy / Qoder）。
+- **单次请求测速与 TTFT 基准（「请求」页）**：纯离线解析每次请求的 tok/s、TTFT、总耗时与缓存命中率，拆清 **端到端 / 流式吐字** 双测速口径，支持 `近15m` / `近20次` 实时速、时段柱状图下钻、异常筛选与 15 秒静默增量刷新。
 - **macOS 顶部状态栏显示（额度 + 今日 Token）**：支持 **关闭 / 额度 / Token / 额度+Token** 四档切换，可实时展示所有 CLI 今日 Token 总消耗（与「全部 → 今日」完全一致）。
 - **分享卡片工作室（30 天 / 90 天 / 180 天热力图）**：纯离线本地绘制 `1920×1200` 高清 PNG，默认 **瑞士纸白** 主题（可切换 **暗夜曜石** 并记住偏好），含 Top 5 模型消耗排行、最高 26 周 P90 活跃热力图、缓存命中仪表、清晰醒目的 GitHub Logo 与仓库地址底栏、扫描中实时进度与流畅动效，支持一键复制（`⌘⇧C` / `Ctrl+Shift+C`）或保存至下载目录。
 - **验签在线自动更新 + 系统代理自适应**：内置基于 GitHub Releases 的 Ed25519 验签一键更新，自动识别 macOS（`scutil`）与 Windows 系统代理，支持自定义 HTTP/HTTPS/SOCKS5 代理及不可达自动直连回退。
-- **低余额悬浮预警与双语细节**：支持每周/5H 双窗口多档阈值（`20%` / `10%` / `5%`）不抢焦点桌面浮窗提醒，自动跟随系统语言（中文原生 **亿/万** · 英文 `B/M/K`），并支持点击邮箱一键隐私遮罩。
+- **低余额悬浮预警、过期缓存提示与双语细节**：支持每周/5H 双窗口多档阈值（`20%` / `10%` / `5%`）不抢焦点桌面浮窗提醒；刷新失败时清晰标注过期缓存额度与上次同步时间；自动跟随系统语言（中文原生 **亿/万** · 英文 `B/M/K`），并支持点击邮箱一键隐私遮罩。
 
 ---
 
@@ -83,6 +102,10 @@ VibeBar **绝不向任何 AI 厂商发起 HTTP 请求**，也**不读取系统�
 | <img src="./ui/icons/grok-color.svg" width="16" height="16" align="absmiddle" alt="Grok" /> **xAI Grok** | `grok` | 拉起官方 `grok` Build ACP 服务，通过本地 stdio JSON-RPC 读取套餐与会话额度池。 | `~/.grok/sessions/` 与 `~/.grok/archived_sessions/`（`updates.jsonl` + `summary.json`，支持分叉会话 `prompt_id` 去重） |
 | <img src="./ui/icons/kimi-color.svg" width="16" height="16" align="absmiddle" alt="Kimi Code" /> **Kimi Code** | `kimi` | 在隔离沙箱中经 `portable-pty` + `vt100` 拉起原版 `kimi` 并发送 `/usage`，解析 5 小时限额与每周限额及重置倒计时，安全释放 PTY 与进程组。 | `~/.kimi-code/sessions/*/*/agents/*/wire.jsonl`（解析 `usage.record` 对话与上下文压缩记录） |
 | <img src="./ui/icons/minimax-color.svg" width="16" height="16" align="absmiddle" alt="MiniMax" /> **MiniMax** | `mmx` | 调用官方 `mmx auth status --output json --quiet --non-interactive` 与 `mmx quota show --output json --quiet --non-interactive`（解析通用与视频 5H/周额度及加速倍率）。 | `~/.minimax/v2/sqlite/runtime-state.sqlite`（`local_runtime_token_usage`）与旧版 `~/.minimax/sqlite.db`（`token_usage`，只读去重） |
+| <img src="./ui/icons/codebuddy-color.svg" width="16" height="16" align="absmiddle" alt="CodeBuddy" /> **腾讯 CodeBuddy** | `codebuddy` | 离线本地统计模式：仅通过 `codebuddy --version` 校验本机 CLI（不调用厂商额度接口）。 | `~/.codebuddy/projects/**/*.jsonl`（含子代理日志，对齐 `/cost` 口径，兼容 `CODEBUDDY_CONFIG_DIR`） |
+| <img src="./ui/icons/qoder-color.svg" width="16" height="16" align="absmiddle" alt="Qoder" /> **阿里 Qoder / Qoder CN** | `qodercli` | 离线本地统计模式：仅通过 `qodercli --version` / `qoderclicn --version` 校验本机 CLI（不调用厂商额度接口）。 | `~/.qoder-cn/projects/` 与 `~/.qoder/projects/`（支持精确用量与托管模型内容长度估算，只读 `sessionMigration.sqlite` 避免外部导入记录重复统计） |
+| <img src="./ui/icons/trae-color.svg" width="16" height="16" align="absmiddle" alt="TRAE CLI" /> **字节 TRAE CLI** | `traecli` | 离线本地统计模式：通过 `--version` 识别 `traecli` / `trae-cli` / `traex`（避开 IDE `trae` 启动器，不调用厂商额度接口）。 | `~/.trae/cli/sessions/` 与 `archived_sessions/`（支持 `.jsonl` 与 `.jsonl.zst`，兼容 `TRAECLI_HOME`） |
+| <img src="./ui/icons/commandcode-color.svg" width="16" height="16" align="absmiddle" alt="Command Code" /> **Command Code** | `command-code` | 离线本地统计模式：带 `CMD_LOCAL_ONLY=1` 调用 `command-code --version` 校验本机 CLI（不调用厂商额度接口）。 | `~/.commandcode/projects/`（解析 `/rewind` 活跃分支、`/fork` 跨文件去重及缓存口径归一化） |
 
 > **缓存命中率口径说明**：全部解析器已统一将未命中输入（含缓存写入）归一化为 `input_tokens`，将缓存读取归一化为 `cached_input_tokens`，按标准公式计算每日与分模型缓存命中率：`cached_input_tokens / (input_tokens + cached_input_tokens) × 100%`。
 
@@ -93,16 +116,20 @@ VibeBar **绝不向任何 AI 厂商发起 HTTP 请求**，也**不读取系统�
 ## 前置准备：安装并登录官方 CLI
 
 > [!IMPORTANT]
-> 由于 VibeBar 采用 **100% 零 OAuth 架构**，应用直接调用本机已安装并登录好的官方 CLI。**你不需要把六款 CLI 全部装齐**——只装日常使用的即可，其余可在 **设置 → 显示 CLI 厂商** 中一键隐藏。
+> 由于 VibeBar 采用 **100% 零 OAuth 架构**，应用直接调用本机已安装并登录好的官方 CLI。**你不需要把十款 CLI 全部装齐**——只装日常使用的即可，其余可在 **设置 → 显示 CLI 厂商** 中按需开启或一键隐藏。
 
 1. **Google Antigravity (`agy`)** — 前往 [antigravity.google](https://antigravity.google) 安装，终端运行 `agy` 登录并验证 `/usage`。
-2. **OpenAI Codex (`codex`)** — `npm i -g @openai/codex && codex login`
+2. **OpenAI Codex (`codex`)** — `npm i -g @openai/codex && codex login`（Windows 同步自动识别 Microsoft Store / Codex Desktop CLI）
 3. **Anthropic Claude Code (`claude`)** — `npm i -g @anthropic-ai/claude-code && claude auth login`
 4. **xAI Grok (`grok`)** — 安装官方 Grok Build CLI 并运行 `grok login`。
 5. **Kimi Code (`kimi`)** — 安装官方 Kimi Code CLI（`~/.kimi-code/bin/kimi`）并运行 `kimi` 完成登录。
 6. **MiniMax (`mmx`)** — `npm i -g mmx-cli && mmx auth login`
+7. **腾讯 CodeBuddy (`codebuddy`)** — `npm i -g @tencent-ai/codebuddy-code && codebuddy` *（离线本地 Token 统计）*
+8. **阿里 Qoder / Qoder CN (`qodercli`)** — `curl -fsSL https://qoder.com/install | bash`（Windows：`irm https://qoder.com/install.ps1 | iex`）*（离线本地 Token 统计）*
+9. **字节 TRAE CLI (`traecli`)** — `curl -fsSL https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/install_v2.sh | sh`（Windows：`irm https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/install_v2.ps1 | iex`）*（离线本地 Token 统计）*
+10. **Command Code (`command-code`)** — `npm i -g command-code@latest && cmd login`（Windows 为 `cmdc login`）*（离线本地 Token 统计）*
 
-> **自定义路径提示**：VibeBar 自动检索 `PATH` 及 `nvm`、`fnm`、Volta、Bun、Homebrew、`~/.kimi-code/bin` 与 npm 全局目录；自定义路径可在 **设置 → 隐私与 CLI 路径** 中手动指定。
+> **自定义路径提示**：VibeBar 自动检索 `PATH`、Windows Microsoft Store / Codex Desktop 安装目录及 `nvm`、`fnm`、Volta、Bun、Homebrew、`~/.kimi-code/bin` 与 npm 全局目录；自定义路径可在 **设置 → CLI 路径与隐私** 中手动指定。
 
 ---
 
@@ -126,10 +153,10 @@ VibeBar **绝不向任何 AI 厂商发起 HTTP 请求**，也**不读取系统�
 
 1. **Tauri v2 桌面核心（`lib.rs`、`refresh_policy.rs`、`alerts.rs`、`storage.rs`、`updater.rs`）**
    负责系统托盘与 macOS 顶栏显示、多屏 DPI 浮窗定位、不抢焦点的低余额桌面浮窗、`sys-locale` 自动中英双语、基于 `Condvar` 的低频额度调度器（默认**智能随机梯度刷新**，支持固定周期与零唤醒手动模式），以及带系统代理自适应的 Ed25519 验签在线更新。
-2. **统一文件级增量 Token 索引器（`token_index.rs`、`token_usage.rs`）**
-   维护单份 zstd 压缩文件戳索引（`token-index-v1.json.zst`），由概览、模型详情、分享热力图（SWR 缓存秒开 + `heatmap-scan-progress` 实时进度）与顶栏今日统计共用；严格限定 4 线程工作池、Single-Flight 合并、150s 新鲜度 TTL 与空闲 0 写盘。
-3. **零 OAuth 官方 CLI 适配器（`pty_quota.rs`、`codex_quota.rs`、`claude_quota.rs`、`grok_quota.rs`、`kimi_quota.rs`、`minimax_quota.rs`）**
-   分别通过跨平台 PTY/VT100、stdio JSON-RPC/ACP 与官方 CLI 结构化 JSON 驱动 6 款原版 CLI，具备严格超时与 RAII 进程组清理保护。
+2. **统一文件级增量索引、请求测速与留存检测引擎（`token_index.rs`、`token_usage.rs`、`request_metrics.rs`、`retention_audit.rs`）**
+   维护单份 zstd 压缩文件戳索引（`token-index-v1.json.zst`）并支持 25 天按日压实归档，由概览、模型详情、分享热力图（SWR 缓存秒开 + `heatmap-scan-progress` 实时进度）与顶栏今日统计共用；严格限定 4 线程工作池、Single-Flight 合并、150s 新鲜度 TTL 与空闲 0 写盘，同时提供单次请求 tok/s &amp; TTFT 离线分析与纯只读 >30 天留存配置检测。
+3. **零 OAuth 官方 CLI 适配器（`pty_quota.rs`、`codex_quota.rs`、`claude_quota.rs`、`grok_quota.rs`、`kimi_quota.rs`、`minimax_quota.rs`、`codebuddy_quota.rs`、`qoder_quota.rs`、`trae_quota.rs`、`commandcode_quota.rs`）**
+   分别通过跨平台 PTY/VT100、stdio JSON-RPC/ACP、官方 CLI 结构化 JSON 与本地离线日志扫描对接 10 款原版 CLI，具备严格超时与 RAII 进程组清理保护。
 4. **零 OAuth 信任边界（Trust Wall）**
    所有钥匙串读取、OAuth 刷新、User-Agent、TLS 指纹与 AI 厂商后端通信 **100% 留在各官方原版 CLI 内部**。
 

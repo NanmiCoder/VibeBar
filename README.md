@@ -5,7 +5,7 @@
 <h1 align="center">VibeBar</h1>
 
 <p align="center">
-  <strong>Zero-OAuth desktop menu-bar &amp; tray monitor for 6 AI coding CLIs — live subscription quotas, file-level incremental offline token &amp; cache-hit analytics, Share Studio heatmaps, and signed online auto-updates.</strong>
+  <strong>Zero-OAuth desktop &amp; tray monitor for 10 AI coding CLIs — live subscription quotas, file-level incremental offline token &amp; cache-hit analytics, per-request tok/s &amp; TTFT benchmarks, Share Studio heatmaps, and signed online auto-updates.</strong>
 </p>
 
 <p align="center">
@@ -15,29 +15,47 @@
 <div align="center">
 <table>
   <tr>
-    <td align="center" width="132">
+    <td align="center" width="144">
       <img src="./ui/icons/antigravity-color.svg" width="28" height="28" alt="Google Antigravity" /><br />
       <strong>Antigravity</strong><br /><sub><code>agy</code> · <code>gemini</code></sub>
     </td>
-    <td align="center" width="132">
+    <td align="center" width="144">
       <img src="./ui/icons/codex-color.svg" width="28" height="28" alt="OpenAI Codex" /><br />
       <strong>Codex</strong><br /><sub><code>codex</code></sub>
     </td>
-    <td align="center" width="132">
+    <td align="center" width="144">
       <img src="./ui/icons/claude-color.svg" width="28" height="28" alt="Anthropic Claude Code" /><br />
       <strong>Claude Code</strong><br /><sub><code>claude</code></sub>
     </td>
-    <td align="center" width="132">
+    <td align="center" width="144">
       <img src="./ui/icons/grok-color.svg" width="28" height="28" alt="xAI Grok" /><br />
       <strong>Grok</strong><br /><sub><code>grok</code></sub>
     </td>
-    <td align="center" width="132">
+    <td align="center" width="144">
       <img src="./ui/icons/kimi-color.svg" width="28" height="28" alt="Kimi Code" /><br />
       <strong>Kimi Code</strong><br /><sub><code>kimi</code></sub>
     </td>
-    <td align="center" width="132">
+  </tr>
+  <tr>
+    <td align="center" width="144">
       <img src="./ui/icons/minimax-color.svg" width="28" height="28" alt="MiniMax" /><br />
       <strong>MiniMax</strong><br /><sub><code>mmx</code></sub>
+    </td>
+    <td align="center" width="144">
+      <img src="./ui/icons/codebuddy-color.svg" width="28" height="28" alt="Tencent CodeBuddy" /><br />
+      <strong>CodeBuddy</strong><br /><sub><code>codebuddy</code></sub>
+    </td>
+    <td align="center" width="144">
+      <img src="./ui/icons/qoder-color.svg" width="28" height="28" alt="Alibaba Qoder" /><br />
+      <strong>Qoder</strong><br /><sub><code>qodercli</code></sub>
+    </td>
+    <td align="center" width="144">
+      <img src="./ui/icons/trae-color.svg" width="28" height="28" alt="ByteDance TRAE CLI" /><br />
+      <strong>TRAE CLI</strong><br /><sub><code>traecli</code></sub>
+    </td>
+    <td align="center" width="144">
+      <img src="./ui/icons/commandcode-color.svg" width="28" height="28" alt="Command Code" /><br />
+      <strong>Command Code</strong><br /><sub><code>command-code</code></sub>
     </td>
   </tr>
 </table>
@@ -61,13 +79,14 @@
 
 ## Highlights
 
-- **Native Rust + Tauri v2**: Zero `node_modules`, zero frontend bundler, ~11 MB signed &amp; Apple-notarized macOS bundle (plus Windows x64/ARM64 installers), and instant startup via persistent local caches.
-- **6 Official AI Coding CLIs + Custom Hiding**: Manage **Antigravity (`agy`)**, **Codex (`codex`)**, **Claude Code (`claude`)**, **Grok (`grok`)**, **Kimi Code (`kimi`)**, and **MiniMax (`mmx`)** from one brand-icon sidebar with weekly-first progress bars and one-click parallel refresh. Don't use some CLIs? Hover `×` or toggle chips in **Settings → Visible CLI Providers** (including **Hide Uninstalled**) to hide them from the sidebar, background scheduler, tray, and Share Studio.
-- **Unified File-Level Incremental Token Index**: Read-only zstd-compressed file index (`token-index-v1.json.zst`) keyed by `(mtime, size)` with automatic aged-entry compaction (preserving historical daily totals even after upstream 30-day CLI log cleanup), a gentle **4-worker ceiling**, **Single-Flight coalescing**, **150s freshness TTL**, and **0 disk writes when idle**. Switching between Overview (Today/7D/30D/180D), Models Detail (Today/7D/30D/180D), and Share Studio (30D/90D/180D) projects from memory in milliseconds, and idle tray ticks cost **0 ms**.
+- **Native Rust + Tauri v2**: Zero `node_modules`, zero frontend bundler, ~11 MB signed &amp; Apple-notarized macOS bundle (plus Windows x64/ARM64 installers), standalone Dock/Taskbar window with background tray (plus optional tray-only mode), Light/Dark/System themes, and instant startup via persistent local caches.
+- **10 Official AI Coding CLIs + Custom Hiding**: Track live subscription quotas &amp; offline tokens for **Antigravity (`agy` · `gemini`)**, **Codex (`codex`)**, **Claude Code (`claude`)**, **Grok (`grok`)**, **Kimi Code (`kimi`)**, and **MiniMax (`mmx`)**, plus pure offline local token &amp; request speed tracking for **CodeBuddy (`codebuddy`)**, **Qoder / Qoder CN (`qodercli`)**, **TRAE CLI (`traecli`)**, and **Command Code (`command-code`)**. Fresh installs show Antigravity, Codex, Claude Code, and any locally detected CLI; toggle the rest anytime via **+ Add more CLIs** or **Settings → Visible CLI Providers** (including **Hide Uninstalled**).
+- **Unified File-Level Incremental Token Index &amp; >30D Retention Guide**: Read-only zstd-compressed file index (`token-index-v1.json.zst`) keyed by `(mtime, size)` with automatic 25-day daily compaction (preserving historical daily totals even after upstream 30-day CLI log cleanup), a gentle **4-worker ceiling**, **Single-Flight coalescing**, **150s freshness TTL**, and **0 disk writes when idle**. Switching between Overview (Today/7D/30D/180D), Models Detail (Today/7D/30D/180D), and Share Studio (30D/90D/180D) projects from memory in milliseconds, paired with a pure read-only **>30D CLI session retention guide** for Claude Code, Gemini CLI, CodeBuddy, and Qoder.
+- **Offline Request Speed &amp; TTFT Benchmarks**: Dedicated **Requests** view with separated **End-to-End** vs. **Stream Decode** tok/s modes, live `15m` / `Last 20` throughput, TTFT, latency, cache hit rate, hourly drilldown &amp; anomaly filters, and silent 15s auto-refresh.
 - **macOS Menu Bar Quota &amp; Today's Tokens**: 4-mode menu bar readout (**Off / Quota / Tokens / Both**) showing remaining quota and/or today's compact total token usage across all CLIs (`All → Today`), backed by the shared incremental index.
 - **Share Studio (30D / 90D / 180D Usage Cards)**: Generate crisp `1920×1200` offline PNG cards in **Swiss Alabaster (light default)** or **Obsidian Dark** themes with Top 5 Models, P90 contribution heatmap (up to 26 ISO weeks), cache efficiency meter, high-contrast GitHub repo badge, animated live scan feedback, and one-click Copy (`⌘⇧C` / `Ctrl+Shift+C`) or Save to Downloads.
 - **Signed Online Auto-Updates + OS Proxy Support**: Built-in Ed25519-verified updates via GitHub Releases with automatic macOS (`scutil`) &amp; Windows registry proxy detection, custom HTTP/HTTPS/SOCKS5 proxy option, and automatic direct fallback.
-- **Low-Quota Alerts &amp; Bilingual UX**: Configurable thresholds (`20%` / `10%` / `5%`) across weekly and 5-hour windows with non-focus-stealing desktop floating toasts, auto OS locale (**English** `B/M/K` · **简体中文** `亿/万`), and click-to-mask email privacy pill.
+- **Low-Quota Alerts, Stale Cache Visibility &amp; Bilingual UX**: Configurable thresholds (`20%` / `10%` / `5%`) across weekly and 5-hour windows with non-focus-stealing desktop floating toasts, clear stale-cache timestamps when a CLI refresh fails, auto OS locale (**English** `B/M/K` · **简体中文** `亿/万`), and click-to-mask email privacy pill.
 
 ---
 
@@ -83,6 +102,10 @@ VibeBar **never** sends HTTP requests to any AI provider and **never** reads you
 | <img src="./ui/icons/grok-color.svg" width="16" height="16" align="absmiddle" alt="Grok" /> **xAI Grok** | `grok` | Spawns official `grok` Build ACP server over stdio JSON-RPC to read account plan and session quota pools cleanly. | `~/.grok/sessions/` &amp; `~/.grok/archived_sessions/` (`updates.jsonl` + `summary.json`, forked-session `prompt_id` dedup) |
 | <img src="./ui/icons/kimi-color.svg" width="16" height="16" align="absmiddle" alt="Kimi Code" /> **Kimi Code** | `kimi` | Spawns unmodified `kimi` inside an isolated sandbox via `portable-pty` + `vt100`, submits `/usage`, parses 5-hour &amp; weekly limits, and closes PTY cleanly. | `~/.kimi-code/sessions/*/*/agents/*/wire.jsonl` (`usage.record` turn &amp; compaction records) |
 | <img src="./ui/icons/minimax-color.svg" width="16" height="16" align="absmiddle" alt="MiniMax" /> **MiniMax** | `mmx` | Runs official `mmx auth status --output json --quiet --non-interactive` and `mmx quota show --output json --quiet --non-interactive` (parses General &amp; Video 5H/Weekly pools and boost tier). | `~/.minimax/v2/sqlite/runtime-state.sqlite` (`local_runtime_token_usage`) &amp; legacy `~/.minimax/sqlite.db` (`token_usage`, read-only deduplicated) |
+| <img src="./ui/icons/codebuddy-color.svg" width="16" height="16" align="absmiddle" alt="CodeBuddy" /> **Tencent CodeBuddy** | `codebuddy` | Offline local-token mode: verifies local CLI via `codebuddy --version` only (no vendor quota API call). | `~/.codebuddy/projects/**/*.jsonl` including nested subagent logs (aligned with `/cost`, respects `CODEBUDDY_CONFIG_DIR`) |
+| <img src="./ui/icons/qoder-color.svg" width="16" height="16" align="absmiddle" alt="Qoder" /> **Alibaba Qoder / Qoder CN** | `qodercli` | Offline local-token mode: verifies local CLI via `qodercli --version` / `qoderclicn --version` only (no vendor quota API call). | `~/.qoder-cn/projects/` &amp; `~/.qoder/projects/` (exact usage when exposed or content-length estimation; consults read-only `sessionMigration.sqlite` to avoid double-counting imported sessions) |
+| <img src="./ui/icons/trae-color.svg" width="16" height="16" align="absmiddle" alt="TRAE CLI" /> **ByteDance TRAE CLI** | `traecli` | Offline local-token mode: detects `traecli` / `trae-cli` / `traex` via `--version` (excludes bare IDE `trae`; no vendor quota API call). | `~/.trae/cli/sessions/` &amp; `archived_sessions/` (`.jsonl` &amp; `.jsonl.zst`, respects `TRAECLI_HOME`) |
+| <img src="./ui/icons/commandcode-color.svg" width="16" height="16" align="absmiddle" alt="Command Code" /> **Command Code** | `command-code` | Offline local-token mode: verifies local CLI via `command-code --version` with `CMD_LOCAL_ONLY=1` (no vendor quota API call). | `~/.commandcode/projects/` (active `/rewind` branch resolution, cross-file `/fork` dedup, cache-inclusive input normalization) |
 
 > **Prompt Cache Hit Rate formula**: All log parsers normalize uncached input (including cache writes) into `input_tokens` and cache reads into `cached_input_tokens`, reporting exact standard prompt cache hit rates: `cached_input_tokens / (input_tokens + cached_input_tokens) × 100%`.
 
@@ -93,16 +116,20 @@ VibeBar **never** sends HTTP requests to any AI provider and **never** reads you
 ## Prerequisites: Install & Sign In to Official CLIs
 
 > [!IMPORTANT]
-> Because VibeBar is **100% Zero-OAuth**, it relies on the official CLIs installed and signed in on your machine. **You do NOT need all six** — install only the ones you use, and hide the rest with one click in **Settings → Visible CLI Providers**.
+> Because VibeBar is **100% Zero-OAuth**, it relies on the official CLIs installed and signed in on your machine. **You do NOT need all ten** — install only the ones you use, and toggle or hide the rest in **Settings → Visible CLI Providers**.
 
 1. **Google Antigravity (`agy`)** — Install [Antigravity CLI](https://antigravity.google), run `agy` to sign in, and verify `/usage`.
-2. **OpenAI Codex (`codex`)** — `npm i -g @openai/codex && codex login`
+2. **OpenAI Codex (`codex`)** — `npm i -g @openai/codex && codex login` (also auto-detects Microsoft Store / Codex Desktop CLI on Windows)
 3. **Anthropic Claude Code (`claude`)** — `npm i -g @anthropic-ai/claude-code && claude auth login`
 4. **xAI Grok (`grok`)** — Install official Grok Build CLI and run `grok login`.
 5. **Kimi Code (`kimi`)** — Install official Kimi Code CLI (`~/.kimi-code/bin/kimi`) and run `kimi` to sign in.
 6. **MiniMax (`mmx`)** — `npm i -g mmx-cli && mmx auth login`
+7. **Tencent CodeBuddy (`codebuddy`)** — `npm i -g @tencent-ai/codebuddy-code && codebuddy` *(offline local token tracking)*
+8. **Alibaba Qoder / Qoder CN (`qodercli`)** — `curl -fsSL https://qoder.com/install | bash` (Windows: `irm https://qoder.com/install.ps1 | iex`) *(offline local token tracking)*
+9. **ByteDance TRAE CLI (`traecli`)** — `curl -fsSL https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/install_v2.sh | sh` (Windows: `irm https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/install_v2.ps1 | iex`) *(offline local token tracking)*
+10. **Command Code (`command-code`)** — `npm i -g command-code@latest && cmd login` (`cmdc login` on Windows) *(offline local token tracking)*
 
-> **Custom binary paths**: VibeBar auto-searches `PATH` plus common `nvm`, `fnm`, Volta, Bun, Homebrew, `~/.kimi-code/bin`, and npm global locations. For custom paths, open **Settings → Privacy &amp; CLI Paths**.
+> **Custom binary paths**: VibeBar auto-searches `PATH`, Windows Microsoft Store / Codex Desktop packages, and common `nvm`, `fnm`, Volta, Bun, Homebrew, `~/.kimi-code/bin`, and npm global locations. For custom paths, open **Settings → CLI Paths &amp; Privacy**.
 
 ---
 
@@ -124,10 +151,10 @@ Third-party quota tools that extract personal OAuth tokens from your OS Keychain
 
 1. **Tauri v2 Desktop Core (`lib.rs`, `refresh_policy.rs`, `alerts.rs`, `storage.rs`, `updater.rs`)**
    Manages the native tray &amp; macOS menu bar readout, multi-monitor DPI popover anchoring, non-focus-stealing low-quota toast window, `sys-locale` i18n, `Condvar`-driven low-frequency quota scheduler (defaults to **random jitter with idle/error gradient backoff**, plus fixed interval or 0-wakeup manual mode), and Ed25519-signed GitHub Releases updater with automatic OS proxy detection.
-2. **Unified File-Level Incremental Token Indexer (`token_index.rs`, `token_usage.rs`)**
-   Maintains a single zstd-compressed file-stamp index (`token-index-v1.json.zst`) shared across Overview, Models, Share Studio (with SWR caching &amp; live `heatmap-scan-progress` events), and the macOS menu bar Today's Tokens display — using a bounded 4-worker pool, Single-Flight coalescing, 150s freshness TTL, and zero disk writes when idle.
-3. **Zero-OAuth Official CLI Adapters (`pty_quota.rs`, `codex_quota.rs`, `claude_quota.rs`, `grok_quota.rs`, `kimi_quota.rs`, `minimax_quota.rs`)**
-   Drives each unmodified official binary through its native local interface (PTY/VT100, stdio JSON-RPC/ACP, or structured CLI JSON) with strict timeouts and RAII process-group teardown.
+2. **Unified Incremental Token Indexer, Speed Engine &amp; Retention Auditor (`token_index.rs`, `token_usage.rs`, `request_metrics.rs`, `retention_audit.rs`)**
+   Maintains a single zstd-compressed file-stamp index (`token-index-v1.json.zst`) with 25-day daily compaction shared across Overview, Models, Share Studio (with SWR caching &amp; live `heatmap-scan-progress` events), and the macOS menu bar Today's Tokens display — using a bounded 4-worker pool, Single-Flight coalescing, 150s freshness TTL, and zero disk writes when idle. Also powers offline per-request tok/s &amp; TTFT analysis and read-only >30D CLI retention checks.
+3. **Zero-OAuth Official CLI Adapters (`pty_quota.rs`, `codex_quota.rs`, `claude_quota.rs`, `grok_quota.rs`, `kimi_quota.rs`, `minimax_quota.rs`, `codebuddy_quota.rs`, `qoder_quota.rs`, `trae_quota.rs`, `commandcode_quota.rs`)**
+   Drives each unmodified official binary through its native local interface (PTY/VT100, stdio JSON-RPC/ACP, structured CLI JSON, or offline local log scanning) with strict timeouts and RAII process-group teardown.
 4. **Zero-OAuth Trust Wall**
    All authentication, Keychain access, OAuth refresh, User-Agent, TLS fingerprint, and AI vendor API traffic stay **100% inside each official CLI binary**.
 

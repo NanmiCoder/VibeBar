@@ -959,7 +959,7 @@ function installMockTauriInitScript(mockOptions = {}) {
             return buildRequestMetricsReport(args.query || {}, false);
           case "get_update_status":
             return {
-              current_version: "0.1.14",
+              current_version: "0.1.15",
               status: "idle",
               latest_version: null,
               release_notes: null,
