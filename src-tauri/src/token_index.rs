@@ -23,13 +23,17 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::claude_quota::{self, ProviderTokenRecord as ClaudeTokenRecord};
 use crate::codebuddy_quota::{self, CodebuddyUsageRecord};
 use crate::codex_quota;
+use crate::commandcode_quota::{self, CommandCodeUsageRecord};
 use crate::grok_quota;
 use crate::kimi_quota;
 use crate::minimax_quota::{self, MinimaxDbPaths};
+use crate::qoder_quota::{self, QoderMigrationLedger, QoderUsageRecord};
 use crate::storage::{
     ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEBUDDY, PROVIDER_CODEX,
-    PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX,
+    PROVIDER_COMMANDCODE, PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX, PROVIDER_QODER,
+    PROVIDER_TRAE,
 };
+use crate::trae_quota;
 use crate::token_usage::{
     self, AntigravityCandidate, HeatmapUsageReport, LocalTokenUsageReport, TokenTotals, UsageEvent,
     HEATMAP_SCAN_DAYS, HEATMAP_SCHEMA_VERSION, SCAN_DAYS,
@@ -69,6 +73,9 @@ pub fn expected_parser_version(provider: &str) -> u32 {
         PROVIDER_KIMI => 2,
         PROVIDER_MINIMAX => 2,
         PROVIDER_CODEBUDDY => 3,
+        PROVIDER_QODER => 2,
+        PROVIDER_TRAE => 1,
+        PROVIDER_COMMANDCODE => 2,
         _ => 1,
     }
 }
@@ -101,6 +108,10 @@ pub struct ScanRoots {
     pub kimi_sessions_dir: Option<PathBuf>,
     pub minimax_dbs: Option<MinimaxDbPaths>,
     pub codebuddy_projects_dirs: Vec<PathBuf>,
+    pub qoder_projects_dirs: Vec<PathBuf>,
+    pub qoder_migration_dbs: Vec<PathBuf>,
+    pub trae_dirs: Vec<PathBuf>,
+    pub commandcode_projects_dirs: Vec<PathBuf>,
 }
 
 impl ScanRoots {
@@ -113,6 +124,10 @@ impl ScanRoots {
             kimi_sessions_dir: kimi_quota::default_kimi_sessions_dir(),
             minimax_dbs: minimax_quota::default_minimax_db_paths(),
             codebuddy_projects_dirs: codebuddy_quota::default_codebuddy_projects_dirs(),
+            qoder_projects_dirs: qoder_quota::default_qoder_projects_dirs(),
+            qoder_migration_dbs: qoder_quota::default_qoder_migration_dbs(),
+            trae_dirs: trae_quota::default_trae_dirs(),
+            commandcode_projects_dirs: commandcode_quota::default_commandcode_projects_dirs(),
         }
     }
 
@@ -129,7 +144,34 @@ impl ScanRoots {
             kimi_sessions_dir: Some(home.join(".kimi-code").join("sessions")),
             minimax_dbs: Some(minimax_quota::minimax_db_paths_under(&home.join(".minimax"))),
             codebuddy_projects_dirs: vec![home.join(".codebuddy").join("projects")],
+            qoder_projects_dirs: vec![
+                home.join(".qoder-cn").join("projects"),
+                home.join(".qoder").join("projects"),
+            ],
+            qoder_migration_dbs: qoder_quota::discover_qoder_migration_dbs_in_roots(&[
+                home.join("Library").join("Application Support"),
+                home.join(".config"),
+            ]),
+            trae_dirs: vec![home.join(".trae").join("cli")],
+            commandcode_projects_dirs: vec![home.join(".commandcode").join("projects")],
         }
+    }
+    pub fn effective_qoder_migration_dbs(&self) -> Vec<PathBuf> {
+        let mut dbs = self.qoder_migration_dbs.clone();
+        if let Some(ref home) = self.home_dir {
+            let mut extra = qoder_quota::discover_qoder_migration_dbs_in_roots(&[
+                home.join("Library").join("Application Support"),
+                home.join(".config"),
+            ]);
+            for p in extra.drain(..) {
+                if !dbs.contains(&p) {
+                    dbs.push(p);
+                }
+            }
+            dbs.sort();
+            dbs.dedup();
+        }
+        dbs
     }
 }
 
@@ -221,6 +263,20 @@ pub enum IndexedPayload {
         session_dates: Vec<(String, NaiveDate)>,
     },
     Codebuddy {
+        path: String,
+        turns: Vec<ClaudeIndexedTurn>,
+    },
+    Qoder {
+        path: String,
+        turns: Vec<ClaudeIndexedTurn>,
+    },
+    Trae {
+        path: String,
+        is_zstd: bool,
+        logical_name: String,
+        turns: Vec<CodexIndexedTurn>,
+    },
+    CommandCode {
         path: String,
         turns: Vec<ClaudeIndexedTurn>,
     },
@@ -481,6 +537,28 @@ enum DirtyJobSpec {
         hot: bool,
     },
     Codebuddy {
+        entry_key: String,
+        path: PathBuf,
+        stamp: Vec<Option<FileStamp>>,
+        mtime: (i64, u32),
+        hot: bool,
+    },
+    Qoder {
+        entry_key: String,
+        path: PathBuf,
+        ledger: Arc<QoderMigrationLedger>,
+        stamp: Vec<Option<FileStamp>>,
+        mtime: (i64, u32),
+        hot: bool,
+    },
+    Trae {
+        entry_key: String,
+        path: PathBuf,
+        stamp: Vec<Option<FileStamp>>,
+        mtime: (i64, u32),
+        hot: bool,
+    },
+    CommandCode {
         entry_key: String,
         path: PathBuf,
         stamp: Vec<Option<FileStamp>>,
@@ -839,6 +917,130 @@ impl DirtyJob {
                     },
                 ))
             }
+            DirtyJobSpec::Qoder {
+                entry_key,
+                path,
+                ledger,
+                stamp,
+                mtime,
+                hot,
+            } => {
+                let parsed = qoder_quota::parse_qoder_jsonl_file(path, retention_cutoff_date, ledger);
+                let turns = parsed
+                    .into_iter()
+                    .filter(|(_, rec)| rec.total_tokens > 0)
+                    .map(|(msg_id, rec)| ClaudeIndexedTurn {
+                        local_date: rec.local_date,
+                        msg_id,
+                        model: token_usage::pretty_model_name(&rec.model),
+                        totals: TokenTotals {
+                            input_tokens: rec.input_tokens,
+                            cached_input_tokens: rec.cached_input_tokens,
+                            output_tokens: rec.output_tokens,
+                            reasoning_tokens: rec.reasoning_tokens,
+                            total_tokens: rec.total_tokens,
+                            turns: rec.turns,
+                        },
+                    })
+                    .collect();
+                Some((
+                    self.provider,
+                    entry_key.clone(),
+                    IndexedEntry {
+                        stamp: stamp.clone(),
+                        mtime_secs: mtime.0,
+                        mtime_nanos: mtime.1,
+                        hot_on_last_scan: *hot,
+                        payload: IndexedPayload::Qoder {
+                            path: path.to_string_lossy().into_owned(),
+                            turns,
+                        },
+                    },
+                ))
+            }
+            DirtyJobSpec::Trae {
+                entry_key,
+                path,
+                stamp,
+                mtime,
+                hot,
+            } => {
+                let tagged = trae_quota::parse_trae_rollout_file(path, retention_cutoff_date);
+                let turns = tagged
+                    .into_iter()
+                    .filter(|(_, rec)| rec.total_tokens > 0)
+                    .map(|(resp_id, rec)| CodexIndexedTurn {
+                        local_date: rec.local_date,
+                        resp_id,
+                        model: token_usage::pretty_model_name(&rec.model),
+                        totals: TokenTotals {
+                            input_tokens: rec.input_tokens,
+                            cached_input_tokens: rec.cached_input_tokens,
+                            output_tokens: rec.output_tokens,
+                            reasoning_tokens: rec.reasoning_tokens,
+                            total_tokens: rec.total_tokens,
+                            turns: rec.turns,
+                        },
+                    })
+                    .collect();
+                Some((
+                    self.provider,
+                    entry_key.clone(),
+                    IndexedEntry {
+                        stamp: stamp.clone(),
+                        mtime_secs: mtime.0,
+                        mtime_nanos: mtime.1,
+                        hot_on_last_scan: *hot,
+                        payload: IndexedPayload::Trae {
+                            path: path.to_string_lossy().into_owned(),
+                            is_zstd: codex_quota::is_zstd_rollout_file(path),
+                            logical_name: codex_quota::logical_rollout_name(path),
+                            turns,
+                        },
+                    },
+                ))
+            }
+            DirtyJobSpec::CommandCode {
+                entry_key,
+                path,
+                stamp,
+                mtime,
+                hot,
+            } => {
+                let parsed =
+                    commandcode_quota::parse_commandcode_jsonl_file(path, retention_cutoff_date);
+                let turns = parsed
+                    .into_iter()
+                    .filter(|(_, rec)| rec.total_tokens > 0)
+                    .map(|(msg_id, rec)| ClaudeIndexedTurn {
+                        local_date: rec.local_date,
+                        msg_id,
+                        model: token_usage::pretty_model_name(&rec.model),
+                        totals: TokenTotals {
+                            input_tokens: rec.input_tokens,
+                            cached_input_tokens: rec.cached_input_tokens,
+                            output_tokens: rec.output_tokens,
+                            reasoning_tokens: rec.reasoning_tokens,
+                            total_tokens: rec.total_tokens,
+                            turns: rec.turns,
+                        },
+                    })
+                    .collect();
+                Some((
+                    self.provider,
+                    entry_key.clone(),
+                    IndexedEntry {
+                        stamp: stamp.clone(),
+                        mtime_secs: mtime.0,
+                        mtime_nanos: mtime.1,
+                        hot_on_last_scan: *hot,
+                        payload: IndexedPayload::CommandCode {
+                            path: path.to_string_lossy().into_owned(),
+                            turns,
+                        },
+                    },
+                ))
+            }
         }
     }
 }
@@ -1111,6 +1313,96 @@ fn discover_provider_plan(
                 }
             }
         }
+        PROVIDER_QODER => {
+            let candidates = qoder_quota::collect_qoder_jsonl_candidates(
+                &roots.qoder_projects_dirs,
+                scan_cutoff_sys,
+            );
+            // Include Qoder Desktop's `sessionMigration.sqlite` AND `-wal` stamps across all
+            // discovered migration DBs (e.g. Global + CN) so runtime imports and uncheckpointed
+            // WAL writes automatically trigger re-evaluation.
+            let migration_dbs = roots.effective_qoder_migration_dbs();
+            let migration_watch_paths = qoder_quota::migration_db_watch_paths(&migration_dbs);
+            let migration_watch_refs: Vec<&Path> =
+                migration_watch_paths.iter().map(PathBuf::as_path).collect();
+            let (migration_db_stamps, _, migration_hot) =
+                inspect_composite_paths(&migration_watch_refs, scan_started);
+            let mut shared_ledger: Option<Arc<QoderMigrationLedger>> = None;
+            for path in candidates {
+                let entry_key = path.to_string_lossy().into_owned();
+                let (mut stamp, mtime, file_hot) = inspect_composite_paths(&[&path], scan_started);
+                if mtime.0 == i64::MIN {
+                    continue;
+                }
+                let hot = file_hot || migration_hot;
+                stamp.extend(migration_db_stamps.iter().copied());
+                seen_keys.insert(entry_key.clone());
+                let existing = existing_section.entries.get(&entry_key);
+                if is_cache_hit(existing, &stamp, hot) {
+                    cached_hits += 1;
+                } else {
+                    let ledger = Arc::clone(shared_ledger.get_or_insert_with(|| {
+                        Arc::new(QoderMigrationLedger::load(&migration_dbs))
+                    }));
+                    dirty_specs.push(DirtyJobSpec::Qoder {
+                        entry_key,
+                        path,
+                        ledger,
+                        stamp,
+                        mtime,
+                        hot,
+                    });
+                }
+            }
+        }
+        PROVIDER_TRAE => {
+            for path in trae_quota::collect_trae_rollout_candidates(&roots.trae_dirs, scan_cutoff_sys)
+            {
+                let entry_key = path.to_string_lossy().into_owned();
+                let (stamp, mtime, hot) = inspect_composite_paths(&[&path], scan_started);
+                if mtime.0 == i64::MIN {
+                    continue;
+                }
+                seen_keys.insert(entry_key.clone());
+                let existing = existing_section.entries.get(&entry_key);
+                if is_cache_hit(existing, &stamp, hot) {
+                    cached_hits += 1;
+                } else {
+                    dirty_specs.push(DirtyJobSpec::Trae {
+                        entry_key,
+                        path,
+                        stamp,
+                        mtime,
+                        hot,
+                    });
+                }
+            }
+        }
+        PROVIDER_COMMANDCODE => {
+            for path in commandcode_quota::collect_commandcode_jsonl_candidates(
+                &roots.commandcode_projects_dirs,
+                scan_cutoff_sys,
+            ) {
+                let entry_key = path.to_string_lossy().into_owned();
+                let (stamp, mtime, hot) = inspect_composite_paths(&[&path], scan_started);
+                if mtime.0 == i64::MIN {
+                    continue;
+                }
+                seen_keys.insert(entry_key.clone());
+                let existing = existing_section.entries.get(&entry_key);
+                if is_cache_hit(existing, &stamp, hot) {
+                    cached_hits += 1;
+                } else {
+                    dirty_specs.push(DirtyJobSpec::CommandCode {
+                        entry_key,
+                        path,
+                        stamp,
+                        mtime,
+                        hot,
+                    });
+                }
+            }
+        }
         _ => {}
     }
 
@@ -1346,6 +1638,9 @@ struct ProjectedData {
     kimi_sessions: u64,
     minimax_sessions: u64,
     codebuddy_sessions: u64,
+    qoder_sessions: u64,
+    trae_sessions: u64,
+    commandcode_sessions: u64,
 }
 
 fn project_from_index(
@@ -1364,6 +1659,9 @@ fn project_from_index(
     let want_kimi = filter == "all" || filter == PROVIDER_KIMI;
     let want_minimax = filter == "all" || filter == PROVIDER_MINIMAX;
     let want_codebuddy = filter == "all" || filter == PROVIDER_CODEBUDDY;
+    let want_qoder = filter == "all" || filter == PROVIDER_QODER;
+    let want_trae = filter == "all" || filter == PROVIDER_TRAE;
+    let want_commandcode = filter == "all" || filter == PROVIDER_COMMANDCODE;
 
     if want_agy {
         if let Some(sec) = index.providers.get(PROVIDER_ANTIGRAVITY) {
@@ -1765,6 +2063,202 @@ fn project_from_index(
         }
     }
 
+    if want_qoder {
+        if let Some(sec) = index.providers.get(PROVIDER_QODER) {
+            let mut qoder_entries: Vec<(&str, &[ClaudeIndexedTurn])> = sec
+                .entries
+                .values()
+                .filter_map(|e| match &e.payload {
+                    IndexedPayload::Qoder { path, turns } => {
+                        Some((path.as_str(), turns.as_slice()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            qoder_entries.sort_by(|a, b| a.0.cmp(b.0));
+
+            let mut deduped: Vec<(&str, QoderUsageRecord)> = Vec::new();
+            let mut id_to_idx: HashMap<&str, usize> = HashMap::new();
+            for (path, turns) in qoder_entries {
+                for turn in turns {
+                    if turn.totals.total_tokens == 0 {
+                        continue;
+                    }
+                    let rec = QoderUsageRecord {
+                        local_date: turn.local_date,
+                        model: turn.model.clone(),
+                        input_tokens: turn.totals.input_tokens,
+                        cached_input_tokens: turn.totals.cached_input_tokens,
+                        output_tokens: turn.totals.output_tokens,
+                        reasoning_tokens: turn.totals.reasoning_tokens,
+                        total_tokens: turn.totals.total_tokens,
+                        turns: turn.totals.turns,
+                    };
+                    if let Some(ref id) = turn.msg_id {
+                        if let Some(&idx) = id_to_idx.get(id.as_str()) {
+                            if qoder_quota::qoder_record_wins(&rec, &deduped[idx].1) {
+                                deduped[idx] = (path, rec);
+                            }
+                        } else {
+                            id_to_idx.insert(id.as_str(), deduped.len());
+                            deduped.push((path, rec));
+                        }
+                    } else {
+                        deduped.push((path, rec));
+                    }
+                }
+            }
+
+            let mut seen_sessions: HashSet<PathBuf> = HashSet::new();
+            for (owner_path, rec) in deduped {
+                if rec.local_date < query_cutoff_date {
+                    continue;
+                }
+                seen_sessions.insert(qoder_quota::qoder_session_key(Path::new(owner_path)));
+                out.events.push(UsageEvent {
+                    local_date: rec.local_date,
+                    source: "qoder",
+                    model: rec.model,
+                    totals: TokenTotals {
+                        input_tokens: rec.input_tokens,
+                        cached_input_tokens: rec.cached_input_tokens,
+                        output_tokens: rec.output_tokens,
+                        reasoning_tokens: rec.reasoning_tokens,
+                        total_tokens: rec.total_tokens,
+                        turns: rec.turns,
+                    },
+                });
+            }
+            out.qoder_sessions = seen_sessions.len() as u64;
+        }
+    }
+
+    if want_trae {
+        if let Some(sec) = index.providers.get(PROVIDER_TRAE) {
+            let mut trae_entries: Vec<(&str, bool, &str, &[CodexIndexedTurn])> = sec
+                .entries
+                .values()
+                .filter(|e| e.modified_since(cutoff_tuple))
+                .filter_map(|e| match &e.payload {
+                    IndexedPayload::Trae {
+                        path,
+                        is_zstd,
+                        logical_name,
+                        turns,
+                    } => Some((
+                        path.as_str(),
+                        *is_zstd,
+                        logical_name.as_str(),
+                        turns.as_slice(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+
+            trae_entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
+
+            let mut seen_logical: HashSet<&str> = HashSet::new();
+            let mut seen_resp_ids: HashSet<&str> = HashSet::new();
+
+            for (_, _, logical_name, turns) in trae_entries {
+                if !logical_name.is_empty() && !seen_logical.insert(logical_name) {
+                    continue;
+                }
+                let mut file_accepted = false;
+                for turn in turns {
+                    if turn.local_date < query_cutoff_date || turn.totals.total_tokens == 0 {
+                        continue;
+                    }
+                    if let Some(ref id) = turn.resp_id {
+                        if !seen_resp_ids.insert(id.as_str()) {
+                            continue;
+                        }
+                    }
+                    file_accepted = true;
+                    out.events.push(UsageEvent {
+                        local_date: turn.local_date,
+                        source: "trae",
+                        model: turn.model.clone(),
+                        totals: turn.totals.clone(),
+                    });
+                }
+                if file_accepted {
+                    out.trae_sessions += 1;
+                }
+            }
+        }
+    }
+
+    if want_commandcode {
+        if let Some(sec) = index.providers.get(PROVIDER_COMMANDCODE) {
+            let mut cc_entries: Vec<(&str, &[ClaudeIndexedTurn])> = sec
+                .entries
+                .values()
+                .filter_map(|e| match &e.payload {
+                    IndexedPayload::CommandCode { path, turns } => {
+                        Some((path.as_str(), turns.as_slice()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            cc_entries.sort_by(|a, b| a.0.cmp(b.0));
+
+            let mut deduped: Vec<(&str, CommandCodeUsageRecord)> = Vec::new();
+            let mut id_to_idx: HashMap<&str, usize> = HashMap::new();
+            for (path, turns) in cc_entries {
+                for turn in turns {
+                    if turn.totals.total_tokens == 0 {
+                        continue;
+                    }
+                    let rec = CommandCodeUsageRecord {
+                        local_date: turn.local_date,
+                        model: turn.model.clone(),
+                        input_tokens: turn.totals.input_tokens,
+                        cached_input_tokens: turn.totals.cached_input_tokens,
+                        output_tokens: turn.totals.output_tokens,
+                        reasoning_tokens: turn.totals.reasoning_tokens,
+                        total_tokens: turn.totals.total_tokens,
+                        turns: turn.totals.turns,
+                    };
+                    if let Some(ref id) = turn.msg_id {
+                        if let Some(&idx) = id_to_idx.get(id.as_str()) {
+                            if commandcode_quota::commandcode_record_wins(&rec, &deduped[idx].1) {
+                                deduped[idx] = (path, rec);
+                            }
+                        } else {
+                            id_to_idx.insert(id.as_str(), deduped.len());
+                            deduped.push((path, rec));
+                        }
+                    } else {
+                        deduped.push((path, rec));
+                    }
+                }
+            }
+
+            let mut seen_sessions: HashSet<&str> = HashSet::new();
+            for (owner_path, rec) in deduped {
+                if rec.local_date < query_cutoff_date {
+                    continue;
+                }
+                seen_sessions.insert(owner_path);
+                out.events.push(UsageEvent {
+                    local_date: rec.local_date,
+                    source: "commandcode",
+                    model: rec.model,
+                    totals: TokenTotals {
+                        input_tokens: rec.input_tokens,
+                        cached_input_tokens: rec.cached_input_tokens,
+                        output_tokens: rec.output_tokens,
+                        reasoning_tokens: rec.reasoning_tokens,
+                        total_tokens: rec.total_tokens,
+                        turns: rec.turns,
+                    },
+                });
+            }
+            out.commandcode_sessions = seen_sessions.len() as u64;
+        }
+    }
+
     out
 }
 
@@ -1853,6 +2347,9 @@ impl TokenIndexManager {
             PROVIDER_KIMI => vec![PROVIDER_KIMI],
             PROVIDER_MINIMAX => vec![PROVIDER_MINIMAX],
             PROVIDER_CODEBUDDY => vec![PROVIDER_CODEBUDDY],
+            PROVIDER_QODER => vec![PROVIDER_QODER],
+            PROVIDER_TRAE => vec![PROVIDER_TRAE],
+            PROVIDER_COMMANDCODE => vec![PROVIDER_COMMANDCODE],
             _ => ALL_PROVIDERS.to_vec(),
         }
     }
@@ -2130,6 +2627,9 @@ impl TokenIndexManager {
             kimi_sessions: projected.kimi_sessions,
             minimax_sessions: projected.minimax_sessions,
             codebuddy_sessions: projected.codebuddy_sessions,
+            qoder_sessions: projected.qoder_sessions,
+            trae_sessions: projected.trae_sessions,
+            commandcode_sessions: projected.commandcode_sessions,
             today: token_usage::aggregate_range(&projected.events, today, 1),
             last_7d: token_usage::aggregate_range(&projected.events, today, 7),
             last_30d: token_usage::aggregate_range(&projected.events, today, SCAN_DAYS),
@@ -2834,6 +3334,301 @@ mod tests {
         let (rep_recovered, _) = mgr.local_token_usage(Some("minimax"), true);
         assert_eq!(rep_recovered.today.minimax.total_tokens, 3500);
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn qoder_trae_commandcode_incremental_index_dedup_and_all_rollup() {
+        let root = make_temp_test_dir("inc-qtc-rollup");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let now = Utc::now();
+        let ts = now.to_rfc3339();
+        let old_ts = (now - ChronoDuration::hours(2)).to_rfc3339();
+        let imported_at_ms = (now - ChronoDuration::hours(1)).timestamp_millis();
+
+        // 1. Qoder CN native session (authoritative usage: 1000+400=1400 in, 200 cache, 300 out = 1900)
+        //    + Qoder Global migrated Codex session (2 imported lines skipped via sessionMigration.sqlite,
+        //      1 native appended turn counted: 900 in, 100 cache, 300 out = 1300)
+        //    Total Qoder = 3200 tokens across 2 sessions.
+        let qoder_cn_file = home.join(".qoder-cn/projects/proj_cn/sess-cn.jsonl");
+        let qoder_cn_content = format!(
+            concat!(
+                r#"{{"type":"assistant","uuid":"q1","timestamp":"{ts}","message":{{"id":"qm_1","role":"assistant","model":"qoder-cn/qwen3-coder-plus","content":[{{"type":"text","text":"done"}}],"usage":{{"input_tokens":1000,"cache_creation_input_tokens":400,"cache_read_input_tokens":200,"output_tokens":300}}}}}}"#,
+                "\n"
+            ),
+            ts = ts
+        );
+        write_backdated_file(&qoder_cn_file, &qoder_cn_content, 60);
+
+        let qoder_migrated_file = home.join(".qoder/projects/proj_imp/migrated-sess.jsonl");
+        let qoder_migrated_content = format!(
+            concat!(
+                r#"{{"type":"user","uuid":"imp-u","timestamp":"{old_ts}","message":{{"role":"user","content":"imported codex prompt"}}}}"#,
+                "\n",
+                r#"{{"type":"assistant","uuid":"imp-a","timestamp":"{old_ts}","message":{{"id":"imp_m","role":"assistant","model":"gpt-5","content":[{{"type":"text","text":"imported codex reply"}}],"usage":{{"input_tokens":50000,"output_tokens":10000}}}}}}"#,
+                "\n",
+                r#"{{"type":"assistant","uuid":"nat-a","timestamp":"{ts}","message":{{"id":"nat_m","role":"assistant","model":"cmodel","content":[{{"type":"text","text":"native qoder reply"}}],"usage":{{"input_tokens":900,"output_tokens":300,"cache_read_input_tokens":100,"cache_creation_input_tokens":0}}}}}}"#,
+                "\n"
+            ),
+            old_ts = old_ts,
+            ts = ts
+        );
+        write_backdated_file(&qoder_migrated_file, &qoder_migrated_content, 60);
+
+        let mig_db = home.join("Library/Application Support/com.qoder.app.stable/sessionMigration.sqlite");
+        fs::create_dir_all(mig_db.parent().unwrap()).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&mig_db).unwrap();
+            conn.execute(
+                "CREATE TABLE migration_ledger (
+                    source_product TEXT NOT NULL,
+                    source_ref TEXT NOT NULL,
+                    target_session_id TEXT NOT NULL,
+                    target_jsonl_path TEXT NOT NULL,
+                    imported_at INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    emitted_line_count INTEGER NOT NULL DEFAULT 0
+                )",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO migration_ledger VALUES ('codex', 'src-1', 'migrated-sess', ?1, ?2, 'imported', 2)",
+                rusqlite::params![qoder_migrated_file.to_string_lossy().as_ref(), imported_at_ms],
+            )
+            .unwrap();
+        }
+        let backdate = SystemTime::now() - Duration::from_secs(60);
+        if let Ok(f) = fs::File::options().write(true).open(&mig_db) {
+            let _ = f.set_modified(backdate);
+        }
+
+        // 2. TRAE CLI rollout + archived copy (logical filename dedup):
+        //    input=5000 (cached=4000 -> net 1000), output=900 (reasoning=300 -> visible 600), total=5900.
+        let rollout_name = "rollout-2026-12-09T10-00-00-trae1.jsonl";
+        let trae_body = format!(
+            concat!(
+                r#"{{"timestamp":"{ts}","type":"session_meta","payload":{{"id":"trae-thread-1"}}}}"#,
+                "\n",
+                r#"{{"timestamp":"{ts}","type":"turn_context","payload":{{"model":"doubao-seed-code"}}}}"#,
+                "\n",
+                r#"{{"timestamp":"{ts}","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":5000,"cached_input_tokens":4000,"output_tokens":900,"reasoning_output_tokens":300,"total_tokens":5900}},"last_token_usage":{{"input_tokens":5000,"cached_input_tokens":4000,"output_tokens":900,"reasoning_output_tokens":300,"total_tokens":5900}}}}}}}}"#,
+                "\n"
+            ),
+            ts = ts
+        );
+        write_backdated_file(
+            &home.join(".trae/cli/sessions/2026/12/09").join(rollout_name),
+            &trae_body,
+            60,
+        );
+        write_backdated_file(
+            &home.join(".trae/cli/archived_sessions").join(rollout_name),
+            &trae_body,
+            60,
+        );
+
+        // 3. Command Code v3 tree with /rewind abandoned branch, sidecar files, and /fork dedup:
+        //    a1 (active, Vercel AI SDK v6 inclusive input=1000, cacheRead=600, cacheWrite=100, output=200 => in=400, cache=600, out=200, total=1200)
+        //    a_rewound (abandoned branch => ignored)
+        //    a2 (active leaf on a1 => in=500, out=100, total=600)
+        //    fork file copies a1 (same id+ts => deduped!) + adds a3 (in=300, out=100, total=400)
+        //    sidecars (.checkpoints.jsonl & .prompts.jsonl => ignored!)
+        //    Total Command Code = 1200 + 600 + 400 = 2200 tokens across 2 sessions.
+        let cc_ts_ms = now.timestamp_millis();
+        let cc_main = home.join(".commandcode/projects/proj_cc/session-a.jsonl");
+        let cc_main_body = format!(
+            concat!(
+                r#"{{"type":"session","version":3,"id":"sess-a"}}"#,
+                "\n",
+                r#"{{"type":"model_change","id":"mc1","parentId":null,"model":"anthropic/claude-sonnet-4-5"}}"#,
+                "\n",
+                r#"{{"type":"message","id":"a1","parentId":"mc1","timestamp":{ts_ms},"message":{{"role":"assistant","content":"hi"}},"usage":{{"inputTokens":1000,"cacheReadTokens":600,"cacheWriteTokens":100,"outputTokens":200}}}}"#,
+                "\n",
+                r#"{{"type":"message","id":"a_rewound","parentId":"a1","timestamp":{ts_ms},"message":{{"role":"assistant","content":"bad"}},"usage":{{"inputTokens":99999,"outputTokens":999}}}}"#,
+                "\n",
+                r#"{{"type":"message","id":"a2","parentId":"a1","timestamp":{ts_ms2},"message":{{"role":"assistant","content":"good"}},"usage":{{"inputTokens":500,"cacheReadTokens":0,"cacheWriteTokens":0,"outputTokens":100}}}}"#,
+                "\n"
+            ),
+            ts_ms = cc_ts_ms,
+            ts_ms2 = cc_ts_ms + 1000
+        );
+        write_backdated_file(&cc_main, &cc_main_body, 60);
+        write_backdated_file(
+            &home.join(".commandcode/projects/proj_cc/session-a.checkpoints.jsonl"),
+            &cc_main_body,
+            60,
+        );
+        write_backdated_file(
+            &home.join(".commandcode/projects/proj_cc/session-a.prompts.jsonl"),
+            &cc_main_body,
+            60,
+        );
+        let cc_fork = home.join(".commandcode/projects/proj_cc/session-b-fork.jsonl");
+        let cc_fork_body = format!(
+            concat!(
+                r#"{{"type":"session","version":3,"id":"sess-b"}}"#,
+                "\n",
+                r#"{{"type":"model_change","id":"mc1","parentId":null,"model":"anthropic/claude-sonnet-4-5"}}"#,
+                "\n",
+                r#"{{"type":"message","id":"a1","parentId":"mc1","timestamp":{ts_ms},"message":{{"role":"assistant","content":"hi"}},"usage":{{"inputTokens":1000,"cacheReadTokens":600,"cacheWriteTokens":100,"outputTokens":200}}}}"#,
+                "\n",
+                r#"{{"type":"message","id":"a3","parentId":"a1","timestamp":{ts_ms3},"message":{{"role":"assistant","content":"forked"}},"usage":{{"inputTokens":300,"cacheReadTokens":0,"cacheWriteTokens":0,"outputTokens":100}}}}"#,
+                "\n"
+            ),
+            ts_ms = cc_ts_ms,
+            ts_ms3 = cc_ts_ms + 2000
+        );
+        write_backdated_file(&cc_fork, &cc_fork_body, 60);
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+
+        let (rep_all, _) = mgr.local_token_usage(Some("all"), true);
+        assert_eq!(rep_all.qoder_sessions, 2);
+        assert_eq!(rep_all.trae_sessions, 1);
+        assert_eq!(rep_all.commandcode_sessions, 2);
+
+        assert_eq!(rep_all.today.qoder.input_tokens, 2300); // 1400 + 900
+        assert_eq!(rep_all.today.qoder.cached_input_tokens, 300); // 200 + 100
+        assert_eq!(rep_all.today.qoder.output_tokens, 600); // 300 + 300
+        assert_eq!(rep_all.today.qoder.total_tokens, 3200);
+
+        assert_eq!(rep_all.today.trae.input_tokens, 1000);
+        assert_eq!(rep_all.today.trae.cached_input_tokens, 4000);
+        assert_eq!(rep_all.today.trae.output_tokens, 600);
+        assert_eq!(rep_all.today.trae.reasoning_tokens, 300);
+        assert_eq!(rep_all.today.trae.total_tokens, 5900);
+
+        assert_eq!(rep_all.today.commandcode.input_tokens, 1200); // 400 + 500 + 300
+        assert_eq!(rep_all.today.commandcode.cached_input_tokens, 600);
+        assert_eq!(rep_all.today.commandcode.output_tokens, 400); // 200 + 100 + 100
+        assert_eq!(rep_all.today.commandcode.total_tokens, 2200);
+
+        assert_eq!(
+            rep_all.today.totals.total_tokens,
+            3200 + 5900 + 2200,
+            "All rollup must equal Qoder + TRAE + Command Code"
+        );
+        assert_eq!(rep_all.last_7d.totals.total_tokens, 3200 + 5900 + 2200);
+        assert_eq!(rep_all.last_30d.totals.total_tokens, 3200 + 5900 + 2200);
+
+        // Verify per-provider scoped queries isolate cleanly.
+        let (rep_qoder, _) = mgr.local_token_usage(Some("qoder"), false);
+        assert_eq!(rep_qoder.today.totals.total_tokens, 3200);
+        assert_eq!(rep_qoder.today.trae.total_tokens, 0);
+
+        let (rep_trae, _) = mgr.local_token_usage(Some("trae"), false);
+        assert_eq!(rep_trae.today.totals.total_tokens, 5900);
+        assert_eq!(rep_trae.today.qoder.total_tokens, 0);
+
+        let (rep_cc, _) = mgr.local_token_usage(Some("commandcode"), false);
+        assert_eq!(rep_cc.today.totals.total_tokens, 2200);
+        assert_eq!(rep_cc.today.qoder.total_tokens, 0);
+
+        // Verify Share Studio heatmap includes all three providers.
+        let (hm, _) = mgr.heatmap_token_usage(true, |_| {});
+        let today_pt = hm.daily.last().expect("heatmap must include today");
+        assert_eq!(today_pt.qoder.total_tokens, 3200);
+        assert_eq!(today_pt.trae.total_tokens, 5900);
+        assert_eq!(today_pt.commandcode.total_tokens, 2200);
+        assert_eq!(today_pt.totals.total_tokens, 3200 + 5900 + 2200);
+
+        // Verify incremental cache hit on unchanged files: second forced sync parses 0 files.
+        let before = mgr.stats();
+        let (rep_cached, _) = mgr.local_token_usage(Some("all"), true);
+        let after = mgr.stats();
+        assert_eq!(rep_cached.today.totals.total_tokens, 3200 + 5900 + 2200);
+        assert_eq!(
+            after.files_parsed, before.files_parsed,
+            "unchanged Qoder/TRAE/CommandCode files must hit incremental index cache"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn qoder_migration_db_runtime_multi_db_and_wal_invalidate_token_index() {
+        let root = make_temp_test_dir("inc-qoder-mig-wal");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+
+        let now = Utc::now();
+        let ts = now.to_rfc3339();
+        let imported_at_ms = now.timestamp_millis();
+
+        let cn_file = home.join(".qoder-cn/projects/p1/imp-cn.jsonl");
+        let cn_body = format!(
+            r#"{{"type":"assistant","uuid":"u1","timestamp":"{ts}","message":{{"id":"m_cn","role":"assistant","model":"gpt-5","content":[{{"type":"text","text":"imported"}}],"usage":{{"input_tokens":4000,"output_tokens":500}}}}}}"#,
+            ts = ts
+        );
+        write_backdated_file(&cn_file, &cn_body, 60);
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+
+        // Before CN migration DB exists -> 4500 tokens counted.
+        let (rep0, _) = mgr.local_token_usage(Some("qoder"), true);
+        assert_eq!(rep0.today.qoder.total_tokens, 4500);
+
+        // Create CN migration DB in WAL mode, checkpoint empty, scan once to record stamp.
+        let cn_db =
+            home.join("Library/Application Support/com.qodercn.app.stable/sessionMigration.sqlite");
+        fs::create_dir_all(cn_db.parent().unwrap()).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&cn_db).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE migration_ledger (
+                     source_product TEXT NOT NULL,
+                     source_ref TEXT NOT NULL,
+                     target_session_id TEXT NOT NULL,
+                     target_jsonl_path TEXT NOT NULL,
+                     imported_at INTEGER NOT NULL,
+                     status TEXT NOT NULL,
+                     emitted_line_count INTEGER NOT NULL DEFAULT 0
+                 );
+                 PRAGMA wal_checkpoint(TRUNCATE);",
+            )
+            .unwrap();
+        }
+        let backdate = SystemTime::now() - Duration::from_secs(60);
+        if let Ok(f) = fs::File::options().write(true).open(&cn_db) {
+            let _ = f.set_modified(backdate);
+        }
+        let (rep1, _) = mgr.local_token_usage(Some("qoder"), true);
+        assert_eq!(rep1.today.qoder.total_tokens, 4500);
+
+        // Write imported ledger row strictly into `-wal` (main DB file untouched).
+        let wal_pin = rusqlite::Connection::open(&cn_db).unwrap();
+        wal_pin
+            .execute_batch("BEGIN DEFERRED; SELECT COUNT(*) FROM migration_ledger;")
+            .unwrap();
+        let writer = rusqlite::Connection::open(&cn_db).unwrap();
+        writer.execute_batch("PRAGMA wal_autocheckpoint = 0;").unwrap();
+        writer
+            .execute(
+                "INSERT INTO migration_ledger VALUES ('codex','s1','imp-cn',?1,?2,'imported',1)",
+                rusqlite::params![cn_file.to_string_lossy().as_ref(), imported_at_ms],
+            )
+            .unwrap();
+
+        let (rep2, _) = mgr.local_token_usage(Some("qoder"), true);
+        assert_eq!(
+            rep2.today.qoder.total_tokens, 0,
+            "uncheckpointed -wal write in runtime-created CN migration DB must invalidate TokenIndex cache"
+        );
+
+        drop(writer);
+        drop(wal_pin);
         let _ = fs::remove_dir_all(&root);
     }
 

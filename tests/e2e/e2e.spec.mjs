@@ -158,7 +158,7 @@ function installMockTauriInitScript(mockOptions = {}) {
         agy_binary: "/usr/local/bin/codebuddy",
         cli_version: "1.1.0",
         account: null,
-        plan: "Local Only",
+        plan: "Local Tokens",
         fetched_at: nowIso,
         cached: false,
         groups: [],
@@ -167,6 +167,60 @@ function installMockTauriInitScript(mockOptions = {}) {
       last_error: null,
       cooldown_remaining_secs: null,
       detected_path: "/usr/local/bin/codebuddy",
+    },
+    qoder: {
+      provider: "qoder",
+      snapshot: {
+        provider: "qoder",
+        source: "official_qoder_cli_local",
+        agy_binary: "/usr/local/bin/qodercli",
+        cli_version: "1.1.109",
+        account: null,
+        plan: "Local Tokens",
+        fetched_at: nowIso,
+        cached: false,
+        groups: [],
+      },
+      refreshing: false,
+      last_error: null,
+      cooldown_remaining_secs: null,
+      detected_path: "/usr/local/bin/qodercli",
+    },
+    trae: {
+      provider: "trae",
+      snapshot: {
+        provider: "trae",
+        source: "official_trae_cli_local",
+        agy_binary: "/usr/local/bin/traecli",
+        cli_version: "0.221.0",
+        account: null,
+        plan: "Local Tokens",
+        fetched_at: nowIso,
+        cached: false,
+        groups: [],
+      },
+      refreshing: false,
+      last_error: null,
+      cooldown_remaining_secs: null,
+      detected_path: "/usr/local/bin/traecli",
+    },
+    commandcode: {
+      provider: "commandcode",
+      snapshot: {
+        provider: "commandcode",
+        source: "official_commandcode_cli_local",
+        agy_binary: "/usr/local/bin/command-code",
+        cli_version: "1.96.1",
+        account: null,
+        plan: "Local Tokens",
+        fetched_at: nowIso,
+        cached: false,
+        groups: [],
+      },
+      refreshing: false,
+      last_error: null,
+      cooldown_remaining_secs: null,
+      detected_path: "/usr/local/bin/command-code",
     },
   };
 
@@ -215,6 +269,9 @@ function installMockTauriInitScript(mockOptions = {}) {
     custom_kimi_path: null,
     custom_minimax_path: null,
     custom_codebuddy_path: null,
+    custom_qoder_path: null,
+    custom_trae_path: null,
+    custom_commandcode_path: null,
     show_tray_title: true,
     show_tray_tokens: true,
     tray_provider: "active",
@@ -244,6 +301,9 @@ function installMockTauriInitScript(mockOptions = {}) {
     kimi: makeTotals(3_000 * mult, 20_000 * mult, 1_000 * mult, 300 * mult, 1 * mult, 0),
     minimax: makeTotals(2_000 * mult, 10_000 * mult, 500 * mult, 200 * mult, 1 * mult, 0),
     codebuddy: makeTotals(0, 0, 0, 0, 0, 0),
+    qoder: makeTotals(4_000 * mult, 18_000 * mult, 1_200 * mult, 300 * mult, 3 * mult, 0),
+    trae: makeTotals(3_500 * mult, 14_000 * mult, 1_100 * mult, 400 * mult, 2 * mult, 0),
+    commandcode: makeTotals(2_500 * mult, 9_000 * mult, 900 * mult, 150 * mult, 2 * mult, 0),
     models: [
       {
         model: "Gemini 4 Neon (High)",
@@ -259,6 +319,21 @@ function installMockTauriInitScript(mockOptions = {}) {
         model: "claude-opus-4-6",
         source: "claude",
         totals: makeTotals(20_000 * mult, 160_000 * mult, 8_000 * mult, 2_000 * mult, 10 * mult, 1 * mult),
+      },
+      {
+        model: "qwen3-coder-plus",
+        source: "qoder",
+        totals: makeTotals(4_000 * mult, 18_000 * mult, 1_200 * mult, 300 * mult, 3 * mult, 0),
+      },
+      {
+        model: "doubao-seed-code",
+        source: "trae",
+        totals: makeTotals(3_500 * mult, 14_000 * mult, 1_100 * mult, 400 * mult, 2 * mult, 0),
+      },
+      {
+        model: "claude-sonnet-4-5",
+        source: "commandcode",
+        totals: makeTotals(2_500 * mult, 9_000 * mult, 900 * mult, 150 * mult, 2 * mult, 0),
       },
     ],
     daily: Array.from({ length: 7 }, (_, i) => {
@@ -284,6 +359,9 @@ function installMockTauriInitScript(mockOptions = {}) {
     kimi_sessions: 2,
     minimax_sessions: 1,
     codebuddy_sessions: 0,
+    qoder_sessions: 4,
+    trae_sessions: 3,
+    commandcode_sessions: 2,
     today: makeRangeSummary(1),
     last_7d: makeRangeSummary(5),
     last_30d: makeRangeSummary(18),
@@ -310,6 +388,9 @@ function installMockTauriInitScript(mockOptions = {}) {
         kimi: makeTotals(0, 0, 0, 0, 0, 0),
         minimax: makeTotals(0, 0, 0, 0, 0, 0),
         codebuddy: makeTotals(0, 0, 0, 0, 0, 0),
+        qoder: makeTotals(1_000 * base, 4_000 * base, 400 * base, 100 * base, 1 * base, 0),
+        trae: makeTotals(900 * base, 3_500 * base, 350 * base, 120 * base, 1 * base, 0),
+        commandcode: makeTotals(700 * base, 2_500 * base, 250 * base, 50 * base, 1 * base, 0),
       };
     }),
     models_30d: makeRangeSummary(18).models,
@@ -1016,8 +1097,8 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       "index.html",
       { width: 984, height: 584 },
       {
-        hiddenProviders: ["grok", "kimi", "minimax", "codebuddy"],
-        missingProviders: ["antigravity", "grok", "kimi", "minimax", "codebuddy"],
+        hiddenProviders: ["grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode"],
+        missingProviders: ["antigravity", "grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode"],
         activeProvider: "antigravity",
         language: "zh",
       },
@@ -1031,7 +1112,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
         (els) => els.map((el) => el.dataset.provider),
       );
       assert.deepEqual(visibleProviders, ["antigravity", "codex", "claude"]);
-      assert.equal(await page.textContent("#btn-manage-providers"), "+4 更多");
+      assert.equal(await page.textContent("#btn-manage-providers"), "+7 更多");
       await page.waitForSelector("#btn-add-more-providers:not(.hidden)");
       assert.equal(
         await page.locator("#sidebar-add-more-icons .sidebar-add-more-icon").count(),
@@ -1095,7 +1176,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       await page.waitForSelector("#settings-panel-clis:not(.hidden)");
       await page.click('#provider-vis-chips [data-vis-provider="kimi"]');
       await page.waitForSelector("#prov-kimi:not(.hidden)");
-      assert.equal(await page.textContent("#btn-manage-providers"), "+3 更多");
+      assert.equal(await page.textContent("#btn-manage-providers"), "+6 更多");
 
       // 5. Simulate installing Antigravity CLI, return to Overview, click Re-check -> live quota gauge!
       await page.click("#prov-antigravity");
@@ -1440,6 +1521,121 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       assert.deepEqual(balanceStaleRun.errors, [], `Stale balance mode E2E errors:\n${balanceStaleRun.errors.join("\n")}`);
     } finally {
       await balanceStaleRun.context.close();
+    }
+  });
+
+  it("renders Qoder, TRAE CLI, and Command Code local token analytics across all views", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 984, height: 640 });
+    try {
+      await page.waitForSelector("#view-overview:not(.hidden)");
+
+      // 1. Verify each new local-only CLI renders provider-specific Local Token Analytics & session count
+      const cases = [
+        { pid: "qoder", descMatch: "qoder-cn", sessions: "4" },
+        { pid: "trae", descMatch: "trae/cli", sessions: "3" },
+        { pid: "commandcode", descMatch: "commandcode", sessions: "2" },
+      ];
+      for (const c of cases) {
+        await page.click(`#prov-${c.pid}`);
+        await page.waitForFunction(
+          (match) => (document.getElementById("gauge-card")?.textContent || "").includes(match),
+          c.descMatch,
+        );
+        const kpiText = await page.textContent("#inline-kpis");
+        assert.ok(
+          kpiText && kpiText.includes(c.sessions),
+          `Expected ${c.pid} KPI sessions (${c.sessions}) in hero KPIs, got: ${kpiText}`,
+        );
+        await assertNoHorizontalOverflow(page, `overview (${c.pid})`);
+      }
+
+      // 2. Switch Token Analytics to "All" scope and verify Qoder / TRAE / CmdCode source pills work
+      await page.click('.scope-link-btn[data-scope="all"]');
+      await page.waitForSelector('.source-pill[data-src="qoder"]');
+      await page.waitForSelector('.source-pill[data-src="trae"]');
+      await page.waitForSelector('.source-pill[data-src="commandcode"]');
+      await page.click('.source-pill[data-src="qoder"]');
+      await page.waitForSelector('.source-pill[data-src="qoder"].active');
+
+      // 3. Share Studio scope pills work for all three new CLIs without overflow or runtime errors
+      await page.click("#nav-share");
+      await page.waitForSelector("#view-share:not(.hidden)");
+      for (const pid of ["qoder", "trae", "commandcode"]) {
+        await page.click(`#share-scope-seg [data-share-scope="${pid}"]`);
+        await page.waitForSelector(`#share-scope-seg [data-share-scope="${pid}"].active`);
+      }
+      await assertNoHorizontalOverflow(page, "share (10 providers)");
+
+      // 4. Requests view scope pills work for all three new CLIs without overflow
+      await page.click("#nav-requests");
+      await page.waitForSelector("#view-requests:not(.hidden)");
+      for (const pid of ["qoder", "trae", "commandcode"]) {
+        await page.click(`#req-scope-seg [data-req-scope="${pid}"]`);
+        await page.waitForSelector(`#req-scope-seg [data-req-scope="${pid}"].active`);
+      }
+      await assertNoHorizontalOverflow(page, "requests (10 providers)");
+
+      // 5. Settings -> CLIs & Updates lists 10/10 visible providers and persists custom CLI paths
+      await page.click("#nav-settings");
+      await page.click("#tab-settings-clis");
+      await page.waitForSelector("#settings-panel-clis:not(.hidden)");
+      assert.equal(await page.textContent("#badge-visible-count"), "10/10");
+      await page.evaluate(() => {
+        const d = document.getElementById("cli-paths-disclosure");
+        if (d) d.open = true;
+      });
+      await page.fill("#opt-qoder-path", "/opt/bin/qodercli");
+      await page.fill("#opt-trae-path", "/opt/bin/traecli");
+      await page.fill("#opt-commandcode-path", "/opt/bin/command-code");
+      await page.click("#btn-save-paths");
+      const lastSaved = await page.evaluate(() => {
+        const updates = window.__VIBEBAR_E2E_LOG__.filter((e) => e.cmd === "update_settings");
+        return updates[updates.length - 1]?.args?.settings || {};
+      });
+      assert.equal(lastSaved.custom_qoder_path, "/opt/bin/qodercli");
+      assert.equal(lastSaved.custom_trae_path, "/opt/bin/traecli");
+      assert.equal(lastSaved.custom_commandcode_path, "/opt/bin/command-code");
+
+      assert.deepEqual(errors, [], `New local-token providers E2E errors:\n${errors.join("\n")}`);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("renders uninstalled TRAE without duplicate CLI text and keeps hero KPIs consistent", async () => {
+    const { context, page, errors } = await openPage(
+      "index.html",
+      { width: 984, height: 640 },
+      {
+        activeProvider: "trae",
+        missingProviders: ["trae"],
+        hiddenProviders: [],
+        language: "zh",
+      },
+    );
+    try {
+      await page.waitForSelector("#view-overview:not(.hidden)");
+      const zhTitle = (await page.textContent("#gauge-card .gauge-state-title"))?.trim();
+      assert.equal(zhTitle, "未检测到 TRAE CLI");
+      const kpiText = (await page.textContent("#inline-kpis")) || "";
+      assert.ok(
+        !kpiText.includes("本地会话"),
+        `Uninstalled TRAE with no snapshot must not show Local Sessions KPI, got: ${kpiText}`,
+      );
+
+      // Switch to English and confirm "TRAE CLI not found" (never "TRAE CLI CLI not found")
+      await page.click("#nav-settings");
+      await page.click("#tab-settings-general");
+      await page.click('#language-segmented [data-lang="en"]');
+      await page.click("#prov-trae");
+      await page.click("#nav-overview");
+      await page.waitForSelector("#view-overview:not(.hidden)");
+      const enTitle = (await page.textContent("#gauge-card .gauge-state-title"))?.trim();
+      assert.equal(enTitle, "TRAE CLI not found");
+
+      assert.deepEqual(errors, [], `Uninstalled TRAE E2E errors:\n${errors.join("\n")}`);
+    } finally {
+      await context.close();
     }
   });
 });

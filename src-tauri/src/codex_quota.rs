@@ -1919,11 +1919,20 @@ fn non_empty_str<'a>(val: Option<&'a Value>) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+#[cfg(test)]
 fn parse_session_reader_tagged<R: BufRead>(
-    mut reader: R,
+    reader: R,
     cutoff_date: NaiveDate,
 ) -> Vec<(Option<String>, ProviderTokenRecord)> {
-    let mut current_model = DEFAULT_MODEL_NAME.to_string();
+    parse_session_reader_tagged_with_default_model(reader, cutoff_date, DEFAULT_MODEL_NAME)
+}
+
+fn parse_session_reader_tagged_with_default_model<R: BufRead>(
+    mut reader: R,
+    cutoff_date: NaiveDate,
+    default_model: &str,
+) -> Vec<(Option<String>, ProviderTokenRecord)> {
+    let mut current_model = default_model.to_string();
     let mut meta_thread_id: Option<String> = None;
     let mut total_high_water: Option<RawUsageTuple> = None;
     let mut last_signature_by_source: HashMap<
@@ -2326,18 +2335,32 @@ pub(crate) fn parse_codex_rollout_file(
     path: &Path,
     cutoff_date: NaiveDate,
 ) -> Vec<(Option<String>, ProviderTokenRecord)> {
+    parse_codex_rollout_file_with_default_model(path, cutoff_date, DEFAULT_MODEL_NAME)
+}
+
+pub(crate) fn parse_codex_rollout_file_with_default_model(
+    path: &Path,
+    cutoff_date: NaiveDate,
+    default_model: &str,
+) -> Vec<(Option<String>, ProviderTokenRecord)> {
     let Ok(file) = File::open(path) else {
         return Vec::new();
     };
     if is_zstd_rollout_file(path) {
         match zstd::stream::read::Decoder::new(file) {
-            Ok(decoder) => {
-                parse_session_reader_tagged(BufReader::with_capacity(64 * 1024, decoder), cutoff_date)
-            }
+            Ok(decoder) => parse_session_reader_tagged_with_default_model(
+                BufReader::with_capacity(64 * 1024, decoder),
+                cutoff_date,
+                default_model,
+            ),
             Err(_) => Vec::new(),
         }
     } else {
-        parse_session_reader_tagged(BufReader::with_capacity(64 * 1024, file), cutoff_date)
+        parse_session_reader_tagged_with_default_model(
+            BufReader::with_capacity(64 * 1024, file),
+            cutoff_date,
+            default_model,
+        )
     }
 }
 

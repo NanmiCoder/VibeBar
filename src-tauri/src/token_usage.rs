@@ -11,7 +11,7 @@ pub(crate) const SCAN_DAYS: i64 = 30;
 /// 14 full ISO weeks (98 days) cleanly covers both 30D (5 ISO weeks) and 90D (13 ISO weeks)
 /// in the Share Studio while keeping full-history disk scans fast.
 pub const HEATMAP_SCAN_DAYS: i64 = 98;
-pub const HEATMAP_SCHEMA_VERSION: u32 = 6;
+pub const HEATMAP_SCHEMA_VERSION: u32 = 7;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TokenTotals {
@@ -60,6 +60,12 @@ pub struct DailyUsagePoint {
     #[serde(default)]
     pub codebuddy_tokens: u64,
     #[serde(default)]
+    pub qoder_tokens: u64,
+    #[serde(default)]
+    pub trae_tokens: u64,
+    #[serde(default)]
+    pub commandcode_tokens: u64,
+    #[serde(default)]
     pub totals: TokenTotals,
     #[serde(default)]
     pub antigravity: TokenTotals,
@@ -77,6 +83,12 @@ pub struct DailyUsagePoint {
     pub minimax: TokenTotals,
     #[serde(default)]
     pub codebuddy: TokenTotals,
+    #[serde(default)]
+    pub qoder: TokenTotals,
+    #[serde(default)]
+    pub trae: TokenTotals,
+    #[serde(default)]
+    pub commandcode: TokenTotals,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +106,12 @@ pub struct RangeUsageSummary {
     pub minimax: TokenTotals,
     #[serde(default)]
     pub codebuddy: TokenTotals,
+    #[serde(default)]
+    pub qoder: TokenTotals,
+    #[serde(default)]
+    pub trae: TokenTotals,
+    #[serde(default)]
+    pub commandcode: TokenTotals,
     pub models: Vec<ModelUsageRow>,
     pub daily: Vec<DailyUsagePoint>,
 }
@@ -115,6 +133,12 @@ pub struct LocalTokenUsageReport {
     pub minimax_sessions: u64,
     #[serde(default)]
     pub codebuddy_sessions: u64,
+    #[serde(default)]
+    pub qoder_sessions: u64,
+    #[serde(default)]
+    pub trae_sessions: u64,
+    #[serde(default)]
+    pub commandcode_sessions: u64,
     pub today: RangeUsageSummary,
     pub last_7d: RangeUsageSummary,
     pub last_30d: RangeUsageSummary,
@@ -136,6 +160,12 @@ pub struct HeatmapDayPoint {
     pub minimax: TokenTotals,
     #[serde(default)]
     pub codebuddy: TokenTotals,
+    #[serde(default)]
+    pub qoder: TokenTotals,
+    #[serde(default)]
+    pub trae: TokenTotals,
+    #[serde(default)]
+    pub commandcode: TokenTotals,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1328,24 +1358,15 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
     let mut kimi = TokenTotals::default();
     let mut minimax = TokenTotals::default();
     let mut codebuddy = TokenTotals::default();
+    let mut qoder = TokenTotals::default();
+    let mut trae = TokenTotals::default();
+    let mut commandcode = TokenTotals::default();
     let mut by_model: HashMap<(String, String), TokenTotals> = HashMap::new();
-    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 8]> = BTreeMap::new();
+    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 11]> = BTreeMap::new();
 
     for d in 0..days {
         let day = start_date + ChronoDuration::days(d);
-        by_day.insert(
-            day,
-            [
-                TokenTotals::default(),
-                TokenTotals::default(),
-                TokenTotals::default(),
-                TokenTotals::default(),
-                TokenTotals::default(),
-                TokenTotals::default(),
-                TokenTotals::default(),
-                TokenTotals::default(),
-            ],
-        );
+        by_day.insert(day, std::array::from_fn(|_| TokenTotals::default()));
     }
 
     for ev in events {
@@ -1362,6 +1383,9 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
             "kimi" => kimi.add(&ev.totals),
             "minimax" => minimax.add(&ev.totals),
             "codebuddy" => codebuddy.add(&ev.totals),
+            "qoder" => qoder.add(&ev.totals),
+            "trae" => trae.add(&ev.totals),
+            "commandcode" => commandcode.add(&ev.totals),
             _ => {}
         }
         by_model
@@ -1379,6 +1403,9 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
                 "kimi" => entry[5].add(&ev.totals),
                 "minimax" => entry[6].add(&ev.totals),
                 "codebuddy" => entry[7].add(&ev.totals),
+                "qoder" => entry[8].add(&ev.totals),
+                "trae" => entry[9].add(&ev.totals),
+                "commandcode" => entry[10].add(&ev.totals),
                 _ => {}
             }
         }
@@ -1420,7 +1447,19 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
         .map(
             |(
                 d,
-                [agy_tot, gem_tot, codex_tot, claude_tot, grok_tot, kimi_tot, minimax_tot, codebuddy_tot],
+                [
+                    agy_tot,
+                    gem_tot,
+                    codex_tot,
+                    claude_tot,
+                    grok_tot,
+                    kimi_tot,
+                    minimax_tot,
+                    codebuddy_tot,
+                    qoder_tot,
+                    trae_tot,
+                    commandcode_tot,
+                ],
             )| {
                 let mut day_totals = TokenTotals::default();
                 day_totals.add(&agy_tot);
@@ -1431,6 +1470,9 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
                 day_totals.add(&kimi_tot);
                 day_totals.add(&minimax_tot);
                 day_totals.add(&codebuddy_tot);
+                day_totals.add(&qoder_tot);
+                day_totals.add(&trae_tot);
+                day_totals.add(&commandcode_tot);
                 DailyUsagePoint {
                     date: d.format("%Y-%m-%d").to_string(),
                     total_tokens: day_totals.total_tokens,
@@ -1442,6 +1484,9 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
                     kimi_tokens: kimi_tot.total_tokens,
                     minimax_tokens: minimax_tot.total_tokens,
                     codebuddy_tokens: codebuddy_tot.total_tokens,
+                    qoder_tokens: qoder_tot.total_tokens,
+                    trae_tokens: trae_tot.total_tokens,
+                    commandcode_tokens: commandcode_tot.total_tokens,
                     totals: day_totals,
                     antigravity: agy_tot,
                     gemini: gem_tot,
@@ -1451,6 +1496,9 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
                     kimi: kimi_tot,
                     minimax: minimax_tot,
                     codebuddy: codebuddy_tot,
+                    qoder: qoder_tot,
+                    trae: trae_tot,
+                    commandcode: commandcode_tot,
                 }
             },
         )
@@ -1466,6 +1514,9 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
         kimi,
         minimax,
         codebuddy,
+        qoder,
+        trae,
+        commandcode,
         models,
         daily,
     }
@@ -1483,6 +1534,10 @@ pub(crate) fn normalize_provider_filter(provider_filter: Option<&str>) -> &'stat
         Some("kimi") => "kimi",
         Some("minimax") | Some("mmx") => "minimax",
         Some("codebuddy") | Some("cbc") | Some("workbuddy") => "codebuddy",
+        Some("qoder") | Some("qodercli") | Some("qodercn") | Some("qoderclicn")
+        | Some("qoder-cn") => "qoder",
+        Some("trae") | Some("traecli") | Some("trae-cli") | Some("traex") => "trae",
+        Some("commandcode") | Some("command-code") | Some("cmdc") => "commandcode",
         _ => "all",
     }
 }
@@ -1508,6 +1563,9 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
     let mut kimi_sessions = 0;
     let mut minimax_sessions = 0;
     let mut codebuddy_sessions = 0;
+    let mut qoder_sessions = 0;
+    let mut trae_sessions = 0;
+    let mut commandcode_sessions = 0;
 
     let want_agy = filter == "all" || filter == "antigravity";
     let want_codex = filter == "all" || filter == "codex";
@@ -1516,6 +1574,9 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
     let want_kimi = filter == "all" || filter == "kimi";
     let want_minimax = filter == "all" || filter == "minimax";
     let want_codebuddy = filter == "all" || filter == "codebuddy";
+    let want_qoder = filter == "all" || filter == "qoder";
+    let want_trae = filter == "all" || filter == "trae";
+    let want_commandcode = filter == "all" || filter == "commandcode";
 
     std::thread::scope(|s| {
         let agy_handle = want_agy.then(|| {
@@ -1543,6 +1604,13 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
         });
         let codebuddy_handle = want_codebuddy.then(|| {
             s.spawn(move || crate::codebuddy_quota::scan_local_usage(cutoff_date, cutoff_sys))
+        });
+        let qoder_handle = want_qoder
+            .then(|| s.spawn(move || crate::qoder_quota::scan_local_usage(cutoff_date, cutoff_sys)));
+        let trae_handle = want_trae
+            .then(|| s.spawn(move || crate::trae_quota::scan_local_usage(cutoff_date, cutoff_sys)));
+        let commandcode_handle = want_commandcode.then(|| {
+            s.spawn(move || crate::commandcode_quota::scan_local_usage(cutoff_date, cutoff_sys))
         });
 
         if let Some(h) = agy_handle {
@@ -1690,6 +1758,75 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
                 }
             }
         }
+        if let Some(h) = qoder_handle {
+            if let Ok((sessions, records)) = h.join() {
+                qoder_sessions = sessions;
+                for rec in records {
+                    if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                        continue;
+                    }
+                    events.push(UsageEvent {
+                        local_date: rec.local_date,
+                        source: "qoder",
+                        model: pretty_model_name(&rec.model),
+                        totals: TokenTotals {
+                            input_tokens: rec.input_tokens,
+                            cached_input_tokens: rec.cached_input_tokens,
+                            output_tokens: rec.output_tokens,
+                            reasoning_tokens: rec.reasoning_tokens,
+                            total_tokens: rec.total_tokens,
+                            turns: rec.turns,
+                        },
+                    });
+                }
+            }
+        }
+        if let Some(h) = trae_handle {
+            if let Ok((sessions, records)) = h.join() {
+                trae_sessions = sessions;
+                for rec in records {
+                    if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                        continue;
+                    }
+                    events.push(UsageEvent {
+                        local_date: rec.local_date,
+                        source: "trae",
+                        model: pretty_model_name(&rec.model),
+                        totals: TokenTotals {
+                            input_tokens: rec.input_tokens,
+                            cached_input_tokens: rec.cached_input_tokens,
+                            output_tokens: rec.output_tokens,
+                            reasoning_tokens: rec.reasoning_tokens,
+                            total_tokens: rec.total_tokens,
+                            turns: rec.turns,
+                        },
+                    });
+                }
+            }
+        }
+        if let Some(h) = commandcode_handle {
+            if let Ok((sessions, records)) = h.join() {
+                commandcode_sessions = sessions;
+                for rec in records {
+                    if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                        continue;
+                    }
+                    events.push(UsageEvent {
+                        local_date: rec.local_date,
+                        source: "commandcode",
+                        model: pretty_model_name(&rec.model),
+                        totals: TokenTotals {
+                            input_tokens: rec.input_tokens,
+                            cached_input_tokens: rec.cached_input_tokens,
+                            output_tokens: rec.output_tokens,
+                            reasoning_tokens: rec.reasoning_tokens,
+                            total_tokens: rec.total_tokens,
+                            turns: rec.turns,
+                        },
+                    });
+                }
+            }
+        }
     });
 
     LocalTokenUsageReport {
@@ -1704,6 +1841,9 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
         kimi_sessions,
         minimax_sessions,
         codebuddy_sessions,
+        qoder_sessions,
+        trae_sessions,
+        commandcode_sessions,
         today: aggregate_range(&events, today, 1),
         last_7d: aggregate_range(&events, today, 7),
         last_30d: aggregate_range(&events, today, SCAN_DAYS),
@@ -1767,6 +1907,12 @@ pub fn scan_today_total_tokens() -> (String, u64) {
             s.spawn(move || crate::minimax_quota::scan_local_usage(cutoff_date, cutoff_sys));
         let codebuddy_handle =
             s.spawn(move || crate::codebuddy_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let qoder_handle =
+            s.spawn(move || crate::qoder_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let trae_handle =
+            s.spawn(move || crate::trae_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let commandcode_handle =
+            s.spawn(move || crate::commandcode_quota::scan_local_usage(cutoff_date, cutoff_sys));
 
         if let Ok(sum) = agy_handle.join() {
             total_tokens = total_tokens.saturating_add(sum);
@@ -1813,6 +1959,27 @@ pub fn scan_today_total_tokens() -> (String, u64) {
                 }
             }
         }
+        if let Ok((_, records)) = qoder_handle.join() {
+            for rec in records {
+                if rec.local_date == today {
+                    total_tokens = total_tokens.saturating_add(rec.total_tokens);
+                }
+            }
+        }
+        if let Ok((_, records)) = trae_handle.join() {
+            for rec in records {
+                if rec.local_date == today {
+                    total_tokens = total_tokens.saturating_add(rec.total_tokens);
+                }
+            }
+        }
+        if let Ok((_, records)) = commandcode_handle.join() {
+            for rec in records {
+                if rec.local_date == today {
+                    total_tokens = total_tokens.saturating_add(rec.total_tokens);
+                }
+            }
+        }
     });
 
     (today.format("%Y-%m-%d").to_string(), total_tokens)
@@ -1824,23 +1991,11 @@ pub(crate) fn aggregate_heatmap_daily(
     days: i64,
 ) -> Vec<HeatmapDayPoint> {
     let start_date = today - ChronoDuration::days(days - 1);
-    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 8]> = BTreeMap::new();
+    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 11]> = BTreeMap::new();
 
     for d in 0..days {
         let day = start_date + ChronoDuration::days(d);
-        by_day.insert(
-            day,
-            [
-                TokenTotals::default(),
-                TokenTotals::default(),
-                TokenTotals::default(),
-                TokenTotals::default(),
-                TokenTotals::default(),
-                TokenTotals::default(),
-                TokenTotals::default(),
-                TokenTotals::default(),
-            ],
-        );
+        by_day.insert(day, std::array::from_fn(|_| TokenTotals::default()));
     }
 
     for ev in events {
@@ -1857,6 +2012,9 @@ pub(crate) fn aggregate_heatmap_daily(
                 "kimi" => entry[5].add(&ev.totals),
                 "minimax" => entry[6].add(&ev.totals),
                 "codebuddy" => entry[7].add(&ev.totals),
+                "qoder" => entry[8].add(&ev.totals),
+                "trae" => entry[9].add(&ev.totals),
+                "commandcode" => entry[10].add(&ev.totals),
                 _ => {}
             }
         }
@@ -1867,7 +2025,19 @@ pub(crate) fn aggregate_heatmap_daily(
         .map(
             |(
                 d,
-                [agy_tot, gem_tot, codex_tot, claude_tot, grok_tot, kimi_tot, minimax_tot, codebuddy_tot],
+                [
+                    agy_tot,
+                    gem_tot,
+                    codex_tot,
+                    claude_tot,
+                    grok_tot,
+                    kimi_tot,
+                    minimax_tot,
+                    codebuddy_tot,
+                    qoder_tot,
+                    trae_tot,
+                    commandcode_tot,
+                ],
             )| {
                 let mut day_totals = TokenTotals::default();
                 day_totals.add(&agy_tot);
@@ -1878,6 +2048,9 @@ pub(crate) fn aggregate_heatmap_daily(
                 day_totals.add(&kimi_tot);
                 day_totals.add(&minimax_tot);
                 day_totals.add(&codebuddy_tot);
+                day_totals.add(&qoder_tot);
+                day_totals.add(&trae_tot);
+                day_totals.add(&commandcode_tot);
                 HeatmapDayPoint {
                     date: d.format("%Y-%m-%d").to_string(),
                     totals: day_totals,
@@ -1889,6 +2062,9 @@ pub(crate) fn aggregate_heatmap_daily(
                     kimi: kimi_tot,
                     minimax: minimax_tot,
                     codebuddy: codebuddy_tot,
+                    qoder: qoder_tot,
+                    trae: trae_tot,
+                    commandcode: commandcode_tot,
                 }
             },
         )
@@ -1984,6 +2160,12 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
             s.spawn(move || crate::minimax_quota::scan_local_usage(cutoff_date, cutoff_sys));
         let codebuddy_handle =
             s.spawn(move || crate::codebuddy_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let qoder_handle =
+            s.spawn(move || crate::qoder_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let trae_handle =
+            s.spawn(move || crate::trae_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let commandcode_handle =
+            s.spawn(move || crate::commandcode_quota::scan_local_usage(cutoff_date, cutoff_sys));
 
         if let Ok(evs) = agy_handle.join() {
             events.extend(evs);
@@ -2096,6 +2278,66 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
                 events.push(UsageEvent {
                     local_date: rec.local_date,
                     source: "codebuddy",
+                    model: pretty_model_name(&rec.model),
+                    totals: TokenTotals {
+                        input_tokens: rec.input_tokens,
+                        cached_input_tokens: rec.cached_input_tokens,
+                        output_tokens: rec.output_tokens,
+                        reasoning_tokens: rec.reasoning_tokens,
+                        total_tokens: rec.total_tokens,
+                        turns: rec.turns,
+                    },
+                });
+            }
+        }
+        if let Ok((_, qoder_records)) = qoder_handle.join() {
+            for rec in qoder_records {
+                if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                    continue;
+                }
+                events.push(UsageEvent {
+                    local_date: rec.local_date,
+                    source: "qoder",
+                    model: pretty_model_name(&rec.model),
+                    totals: TokenTotals {
+                        input_tokens: rec.input_tokens,
+                        cached_input_tokens: rec.cached_input_tokens,
+                        output_tokens: rec.output_tokens,
+                        reasoning_tokens: rec.reasoning_tokens,
+                        total_tokens: rec.total_tokens,
+                        turns: rec.turns,
+                    },
+                });
+            }
+        }
+        if let Ok((_, trae_records)) = trae_handle.join() {
+            for rec in trae_records {
+                if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                    continue;
+                }
+                events.push(UsageEvent {
+                    local_date: rec.local_date,
+                    source: "trae",
+                    model: pretty_model_name(&rec.model),
+                    totals: TokenTotals {
+                        input_tokens: rec.input_tokens,
+                        cached_input_tokens: rec.cached_input_tokens,
+                        output_tokens: rec.output_tokens,
+                        reasoning_tokens: rec.reasoning_tokens,
+                        total_tokens: rec.total_tokens,
+                        turns: rec.turns,
+                    },
+                });
+            }
+        }
+        if let Ok((_, commandcode_records)) = commandcode_handle.join() {
+            for rec in commandcode_records {
+                if rec.local_date < cutoff_date || rec.total_tokens == 0 {
+                    continue;
+                }
+                events.push(UsageEvent {
+                    local_date: rec.local_date,
+                    source: "commandcode",
                     model: pretty_model_name(&rec.model),
                     totals: TokenTotals {
                         input_tokens: rec.input_tokens,

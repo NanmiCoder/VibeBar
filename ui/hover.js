@@ -49,6 +49,9 @@
     kimi: "./icons/kimi-color.svg",
     minimax: "./icons/minimax-color.svg",
     codebuddy: "./icons/codebuddy-color.svg",
+    qoder: "./icons/qoder-color.svg",
+    trae: "./icons/trae-color.svg",
+    commandcode: "./icons/commandcode-color.svg",
   };
 
   const SHORT_NAMES = {
@@ -59,6 +62,9 @@
     kimi: "Kimi",
     minimax: "MiniMax",
     codebuddy: "Buddy",
+    qoder: "Qoder",
+    trae: "TRAE",
+    commandcode: "Cmd",
   };
 
   const TEXT = {

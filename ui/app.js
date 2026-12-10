@@ -10,7 +10,16 @@
     "kimi",
     "minimax",
     "codebuddy",
+    "qoder",
+    "trae",
+    "commandcode",
   ];
+  const LOCAL_TOKEN_PROVIDERS = new Set([
+    "codebuddy",
+    "qoder",
+    "trae",
+    "commandcode",
+  ]);
   const QUOTA_TRAY_PROVIDERS = [
     "antigravity",
     "codex",
@@ -178,11 +187,95 @@
       installCmd: "npm i -g @tencent-ai/codebuddy-code",
       installCmdWin: "npm i -g @tencent-ai/codebuddy-code",
       loginCmd: "codebuddy",
+      localOnlyDescEn:
+        "Tracked purely offline from ~/.codebuddy/projects (aligned with `/cost`) — input, output & cache breakdown on the right.",
+      localOnlyDescZh:
+        "纯离线解析 ~/.codebuddy/projects 会话日志（对齐 `/cost` 口径），按天与模型汇总输入、输出及缓存用量。",
+      localOnlySubEn: "Offline logs · /cost",
+      localOnlySubZh: "本地日志 · 对齐 /cost",
       customPathKey: "custom_codebuddy_path",
       inputId: "opt-codebuddy-path",
       dotId: "cli-dot-codebuddy",
       statusId: "cli-status-codebuddy",
       installBtnId: "cli-install-codebuddy",
+    },
+    qoder: {
+      id: "qoder",
+      name: "Qoder",
+      shortName: "Qoder",
+      cliName: "qodercli",
+      iconSrc: "./icons/qoder-color.svg",
+      engineBadge: "Official Qoder CLI",
+      engineBadgeZh: "官方 Qoder CLI",
+      poolsBadge: "Local Logs",
+      poolsBadgeZh: "本地日志",
+      logHint: "~/.qoder-cn/projects · ~/.qoder/projects",
+      installCmd: "curl -fsSL https://qoder.com/install | bash",
+      installCmdWin: "irm https://qoder.com/install.ps1 | iex",
+      loginCmd: "qodercli",
+      localOnlyDescEn:
+        "Tracked purely offline from ~/.qoder-cn/projects & ~/.qoder/projects (Qoder CN + Global). Reads exact usage when exposed (BYOK / EXPOSE_TOKEN_USAGE) and estimates by content length (cache 0%) when managed models scrub token fields.",
+      localOnlyDescZh:
+        "纯离线解析 ~/.qoder-cn/projects 与 ~/.qoder/projects 会话日志（兼容 Qoder CN 与国际版）。BYOK 或开启用量暴露时读取精确值，官方托管模型隐藏字段时按内容长度估算（缓存记为 0%）。",
+      localOnlySubEn: "Offline logs · Qoder CN & Global",
+      localOnlySubZh: "本地日志 · 兼容 Qoder CN",
+      customPathKey: "custom_qoder_path",
+      inputId: "opt-qoder-path",
+      dotId: "cli-dot-qoder",
+      statusId: "cli-status-qoder",
+      installBtnId: "cli-install-qoder",
+    },
+    trae: {
+      id: "trae",
+      name: "TRAE",
+      shortName: "TRAE",
+      cliName: "traecli",
+      iconSrc: "./icons/trae-color.svg",
+      engineBadge: "Official traecli",
+      engineBadgeZh: "官方 traecli",
+      poolsBadge: "Local Logs",
+      poolsBadgeZh: "本地日志",
+      logHint: "~/.trae/cli/sessions",
+      installCmd: "curl -fsSL https://lf-cdn.trae.com.cn/obj/trae-com-cn/trae-cli/install_v2.sh | sh",
+      installCmdWin: null,
+      loginCmd: "traecli",
+      localOnlyDescEn:
+        "Tracked purely offline from ~/.trae/cli/sessions ($TRAECLI_HOME) — input, output, reasoning & cache breakdown on the right.",
+      localOnlyDescZh:
+        "纯离线解析 ~/.trae/cli/sessions（$TRAECLI_HOME）会话日志，按天与模型汇总输入、输出、思考及缓存用量。",
+      localOnlySubEn: "Offline logs · traecli",
+      localOnlySubZh: "本地日志 · traecli",
+      customPathKey: "custom_trae_path",
+      inputId: "opt-trae-path",
+      dotId: "cli-dot-trae",
+      statusId: "cli-status-trae",
+      installBtnId: "cli-install-trae",
+    },
+    commandcode: {
+      id: "commandcode",
+      name: "Command Code",
+      shortName: "CmdCode",
+      cliName: "command-code",
+      iconSrc: "./icons/commandcode-color.svg",
+      engineBadge: "Official Command Code CLI",
+      engineBadgeZh: "官方 Command Code CLI",
+      poolsBadge: "Local Logs",
+      poolsBadgeZh: "本地日志",
+      logHint: "~/.commandcode/projects",
+      installCmd: "npm i -g command-code@latest",
+      installCmdWin: "npm i -g command-code@latest",
+      loginCmd: IS_WINDOWS ? "cmdc login" : "cmd login",
+      localOnlyDescEn:
+        "Tracked purely offline from ~/.commandcode/projects (active branch & fork-deduped) — input, output & cache breakdown on the right.",
+      localOnlyDescZh:
+        "纯离线解析 ~/.commandcode/projects 会话日志（自动过滤回退分支并跨分叉去重），按天与模型汇总输入、输出及缓存用量。",
+      localOnlySubEn: "Offline logs · Command Code",
+      localOnlySubZh: "本地日志 · Command Code",
+      customPathKey: "custom_commandcode_path",
+      inputId: "opt-commandcode-path",
+      dotId: "cli-dot-commandcode",
+      statusId: "cli-status-commandcode",
+      installBtnId: "cli-install-commandcode",
     },
   };
 
@@ -250,6 +343,9 @@
         kimi: "5-Hour Limit",
         minimax: "5-Hour Pool",
         codebuddy: "Local Logs",
+        qoder: "Local Logs",
+        trae: "Local Logs",
+        commandcode: "Local Logs",
       },
       kpiWeekly: "Weekly Pool",
       kpiTokens: (rangeLabel) => `Tokens (${rangeLabel})`,
@@ -304,6 +400,12 @@
         "Zero-OAuth: install the official MiniMax CLI (`mmx`) and run `mmx auth login`.",
       cliNotFoundCodebuddy:
         "Zero-OAuth: install the official CodeBuddy CLI and run `codebuddy` to sign in.",
+      cliNotFoundQoder:
+        "Zero-OAuth: install the official Qoder / Qoder CN CLI (`qodercli`) and start a session to track local token usage.",
+      cliNotFoundTrae:
+        "Zero-OAuth: install the official TRAE CLI (`traecli`) and start a session to track local token usage.",
+      cliNotFoundCommandcode:
+        "Zero-OAuth: install the official Command Code CLI (`command-code`) and run `cmd login` (or `cmdc login` on Windows).",
       cliNotFoundInstall: (name, loginCmd) =>
         `Zero-OAuth: install the official ${name} CLI and run \`${loginCmd}\` to sign in.`,
       installGuideBtn: "Install Guide",
@@ -362,6 +464,9 @@
       srcKimi: "Kimi",
       srcMinimax: "MiniMax",
       srcCodebuddy: "CodeBuddy",
+      srcQoder: "Qoder",
+      srcTrae: "TRAE",
+      srcCommandcode: "CmdCode",
       sessionsCount: (n) => (n === 1 ? "1 session" : `${n} sessions`),
       chartMetricTotal: "Local Tokens",
       planLocalTokens: "Local Tokens",
@@ -712,6 +817,9 @@
         kimi: "5小时限额",
         minimax: "5小时额度",
         codebuddy: "本地统计",
+        qoder: "本地统计",
+        trae: "本地统计",
+        commandcode: "本地统计",
       },
       kpiWeekly: "每周总额度",
       kpiTokens: (rangeLabel) => `${rangeLabel} 消耗`,
@@ -766,6 +874,12 @@
         "零 OAuth 架构：需先安装官方 MiniMax CLI（`mmx`）并运行 `mmx auth login` 登录。",
       cliNotFoundCodebuddy:
         "零 OAuth 架构：需先安装官方 CodeBuddy CLI 并运行 `codebuddy` 登录后即可统计本地用量。",
+      cliNotFoundQoder:
+        "零 OAuth 架构：安装官方 Qoder / Qoder CN CLI（`qodercli`）并开始对话后，即可纯离线统计本地 Token 用量。",
+      cliNotFoundTrae:
+        "零 OAuth 架构：安装官方 TRAE CLI（`traecli`）并开始对话后，即可纯离线统计本地 Token 用量。",
+      cliNotFoundCommandcode:
+        "零 OAuth 架构：安装官方 Command Code CLI（`command-code`）并运行 `cmd login`（Windows 为 `cmdc login`）后即可统计本地用量。",
       cliNotFoundInstall: (name, loginCmd) =>
         `零 OAuth 架构：需先安装官方 ${name} CLI 并运行 \`${loginCmd}\` 登录后即可查询额度。`,
       installGuideBtn: "前往官网安装",
@@ -823,6 +937,9 @@
       srcKimi: "Kimi",
       srcMinimax: "MiniMax",
       srcCodebuddy: "CodeBuddy",
+      srcQoder: "Qoder",
+      srcTrae: "TRAE",
+      srcCommandcode: "CmdCode",
       sessionsCount: (n) => `${n} 个会话`,
       chartMetricTotal: "本地消耗",
       planLocalTokens: "本地 Token",
@@ -1255,7 +1372,7 @@
     dirtyPathInputs: new Set(),
     cooldownDeadlines: new Map(),
     cooldownClearTimer: null,
-    shareScope: "all", // "all" | "antigravity" | "codex" | "claude" | "grok" | "kimi" | "minimax" | "codebuddy"
+    shareScope: "all", // "all" | "antigravity" | "codex" | "claude" | "grok" | "kimi" | "minimax" | "codebuddy" | "qoder" | "trae" | "commandcode"
     shareRange: "30d", // "30d" | "90d"
     shareRangeLocked: false,
     shareTheme: resolveShareTheme(initialResolvedTheme), // "alabaster" | "obsidian"
@@ -1693,7 +1810,9 @@
 
   function getProviderInstallCmd(meta) {
     if (!meta) return null;
-    if (IS_WINDOWS && meta.installCmdWin) return meta.installCmdWin;
+    if (IS_WINDOWS && Object.prototype.hasOwnProperty.call(meta, "installCmdWin")) {
+      return meta.installCmdWin || null;
+    }
     return meta.installCmd || null;
   }
 
@@ -1703,6 +1822,9 @@
     if (activePid === "kimi") return dict.cliNotFoundKimi;
     if (activePid === "minimax") return dict.cliNotFoundMinimax;
     if (activePid === "codebuddy") return dict.cliNotFoundCodebuddy;
+    if (activePid === "qoder") return dict.cliNotFoundQoder;
+    if (activePid === "trae") return dict.cliNotFoundTrae;
+    if (activePid === "commandcode") return dict.cliNotFoundCommandcode;
     return dict.cliNotFoundInstall(meta.name, meta.loginCmd);
   }
 
@@ -1916,6 +2038,9 @@
     if (!pState || !pState.snapshot || pState.refreshing || isProviderNeedsLogin(pState)) {
       return false;
     }
+    if (isLocalTokenOnlyMode(pState.snapshot) && !pState.last_error) {
+      return false;
+    }
     return Boolean(pState.last_error || !pState.detected_path);
   }
 
@@ -2006,9 +2131,54 @@
     const groups = snap.groups || [];
     if (groups.length > 0) return false;
     return (
+      LOCAL_TOKEN_PROVIDERS.has(snap.provider) ||
       snap.source === "official_codebuddy_cli_local" ||
-      snap.provider === "codebuddy"
+      snap.source === "official_qoder_cli_local" ||
+      snap.source === "official_trae_cli_local" ||
+      snap.source === "official_commandcode_cli_local"
     );
+  }
+
+  function getLocalOnlyDesc(providerId, dict) {
+    const meta = getProviderMeta(providerId);
+    if (state.lang === "zh") {
+      return meta.localOnlyDescZh || dict.localOnlyDesc;
+    }
+    return meta.localOnlyDescEn || dict.localOnlyDesc;
+  }
+
+  function getLocalOnlySub(providerId, dict) {
+    const meta = getProviderMeta(providerId);
+    if (state.lang === "zh") {
+      return meta.localOnlySubZh || dict.obsidianLocalOnlySub;
+    }
+    return meta.localOnlySubEn || dict.obsidianLocalOnlySub;
+  }
+
+  function getProviderSessionCount(report, providerId) {
+    if (!report) return 0;
+    switch (providerId) {
+      case "codex":
+        return Number(report.codex_sessions || 0);
+      case "grok":
+        return Number(report.grok_sessions || 0);
+      case "kimi":
+        return Number(report.kimi_sessions || 0);
+      case "minimax":
+        return Number(report.minimax_sessions || 0);
+      case "codebuddy":
+        return Number(report.codebuddy_sessions || 0);
+      case "qoder":
+        return Number(report.qoder_sessions || 0);
+      case "trae":
+        return Number(report.trae_sessions || 0);
+      case "commandcode":
+        return Number(report.commandcode_sessions || 0);
+      case "claude":
+        return Number(report.claude_sessions || 0);
+      default:
+        return 0;
+    }
   }
 
   function getPrimaryGroup(snapshot, providerId = getActiveProvider()) {
@@ -2114,7 +2284,7 @@
 
   function getScanPathHint() {
     if (state.tokenScope === "all") {
-      return "~/.gemini · ~/.codex · ~/.claude · ~/.grok · ~/.kimi-code · ~/.minimax · ~/.codebuddy";
+      return "~/.gemini · ~/.codex · ~/.claude · ~/.grok · ~/.kimi-code · ~/.minimax · ~/.codebuddy · ~/.qoder-cn · ~/.trae/cli · ~/.commandcode";
     }
     return getProviderMeta(getActiveProvider()).logHint;
   }
@@ -2132,6 +2302,9 @@
           "kimi",
           "minimax",
           "codebuddy",
+          "qoder",
+          "trae",
+          "commandcode",
         ].includes(state.tokenSource)
       ) {
         return state.tokenSource;
@@ -2162,6 +2335,9 @@
     if (key === "kimi") return rangeData.kimi || null;
     if (key === "minimax") return rangeData.minimax || null;
     if (key === "codebuddy") return rangeData.codebuddy || null;
+    if (key === "qoder") return rangeData.qoder || null;
+    if (key === "trae") return rangeData.trae || null;
+    if (key === "commandcode") return rangeData.commandcode || null;
     return rangeData.totals || null;
   }
 
@@ -2179,6 +2355,9 @@
     if (s === "kimi") return "Kimi";
     if (s === "minimax") return "MMX";
     if (s === "codebuddy") return "Buddy";
+    if (s === "qoder") return "Qoder";
+    if (s === "trae") return "TRAE";
+    if (s === "commandcode") return "CmdCode";
     return s || "";
   }
 
@@ -2376,6 +2555,9 @@
     setPlaceholder("opt-kimi-path", dict.cliPathPlaceholder("kimi"));
     setPlaceholder("opt-minimax-path", dict.cliPathPlaceholder("mmx"));
     setPlaceholder("opt-codebuddy-path", dict.cliPathPlaceholder("codebuddy"));
+    setPlaceholder("opt-qoder-path", dict.cliPathPlaceholder("qodercli"));
+    setPlaceholder("opt-trae-path", dict.cliPathPlaceholder("traecli"));
+    setPlaceholder("opt-commandcode-path", dict.cliPathPlaceholder("command-code"));
     setText("btn-save-paths", dict.saveBtn);
     setText("btn-back", dict.backBtn);
     setText("btn-quit", dict.quitBtn);
@@ -2628,9 +2810,9 @@
       dot.className = "prov-dot";
       if (refreshing) {
         dot.classList.add("refreshing");
-      } else if (pState?.last_error || (!detected && pState?.snapshot)) {
+      } else if (pState?.last_error || staleQuota) {
         dot.classList.add("warn");
-      } else if (detected) {
+      } else if (detected || isLocalTokenOnlyMode(pState?.snapshot)) {
         dot.classList.add("detected");
       } else {
         dot.classList.add("missing");
@@ -2872,7 +3054,7 @@
     const rangeData = getActiveRangeData();
     const totals = getSourceTotals(rangeData);
     const balInfo = getMinimaxBalanceInfo(effectiveSnap);
-    const isLocalOnly = activePid === "codebuddy" || isLocalTokenOnlyMode(effectiveSnap);
+    const isLocalOnly = isLocalTokenOnlyMode(effectiveSnap);
     const isMinimaxNo5h =
       activePid === "minimax" && !!primary?.weekly && !primary?.five_hour;
     const isStaleCached = Boolean(effectiveSnap && isProviderQuotaStale(pState));
@@ -2904,24 +3086,24 @@
     let slot2Label;
 
     if (isLocalOnly) {
-      const cbRangeTotals =
+      const localRangeTotals =
         state.tokenScope === "all"
-          ? getSourceTotalsByKey(rangeData, "codebuddy") || totals
+          ? getSourceTotalsByKey(rangeData, activePid) || totals
           : totals;
-      const cbSessions = state.tokenReport
-        ? Number(state.tokenReport.codebuddy_sessions || 0)
+      const localSessions = state.tokenReport
+        ? getProviderSessionCount(state.tokenReport, activePid)
         : null;
-      const cbTurns = cbRangeTotals ? Number(cbRangeTotals.turns || 0) : null;
+      const localTurns = localRangeTotals ? Number(localRangeTotals.turns || 0) : null;
       slot1ValRowHtml = tokenLoading
         ? `<span class="skel kpi-val-skel"></span>`
         : `<span class="kpi-val">${escapeHtml(
-            cbSessions != null ? String(cbSessions) : state.tokenScanning ? "…" : "--"
+            localSessions != null ? String(localSessions) : state.tokenScanning ? "…" : "--"
           )}</span>`;
       slot1Label = dict.kpiLocalSessions;
       slot2ValRowHtml = tokenLoading
         ? `<span class="skel kpi-val-skel"></span>`
         : `<span class="kpi-val">${escapeHtml(
-            cbTurns != null ? String(cbTurns) : state.tokenScanning ? "…" : "--"
+            localTurns != null ? String(localTurns) : state.tokenScanning ? "…" : "--"
           )}</span>`;
       slot2Label = dict.kpiTurns(getRangeLabel(state.tokenRange));
     } else if (balInfo) {
@@ -3152,7 +3334,7 @@
       const stateDesc = isBalance
         ? dict.apiBalanceDesc
         : isLocalOnly
-          ? dict.localOnlyDesc
+          ? getLocalOnlyDesc(activePid, dict)
           : isTeam
             ? dict.teamPlanDesc
             : dict.apiKeyDesc;
@@ -3534,7 +3716,7 @@
           : isTeamNoPersonalQuota(snap)
             ? dict.obsidianTeamSub
             : isLocalTokenOnlyMode(snap)
-              ? dict.obsidianLocalOnlySub
+              ? getLocalOnlySub(activePid, dict)
               : !pState?.detected_path
                 ? dict.obsidianNotInstalledSub
                 : dict.obsidianReady;
@@ -3754,6 +3936,9 @@
       if (src === "kimi") return d.kimi_tokens || 0;
       if (src === "minimax") return d.minimax_tokens || 0;
       if (src === "codebuddy") return d.codebuddy_tokens || 0;
+      if (src === "qoder") return d.qoder_tokens || 0;
+      if (src === "trae") return d.trae_tokens || 0;
+      if (src === "commandcode") return d.commandcode_tokens || 0;
       return d.total_tokens || 0;
     };
 
@@ -3767,6 +3952,9 @@
       if (src === "kimi") return d.kimi || null;
       if (src === "minimax") return d.minimax || null;
       if (src === "codebuddy") return d.codebuddy || null;
+      if (src === "qoder") return d.qoder || null;
+      if (src === "trae") return d.trae || null;
+      if (src === "commandcode") return d.commandcode || null;
       return d.totals || null;
     };
 
@@ -3813,6 +4001,9 @@
         { label: "Kimi", value: slice.reduce((a, d) => a + (d.kimi_tokens || 0), 0) },
         { label: "MMX", value: slice.reduce((a, d) => a + (d.minimax_tokens || 0), 0) },
         { label: "Buddy", value: slice.reduce((a, d) => a + (d.codebuddy_tokens || 0), 0) },
+        { label: "Qoder", value: slice.reduce((a, d) => a + (d.qoder_tokens || 0), 0) },
+        { label: "TRAE", value: slice.reduce((a, d) => a + (d.trae_tokens || 0), 0) },
+        { label: "CmdCode", value: slice.reduce((a, d) => a + (d.commandcode_tokens || 0), 0) },
       ].filter((x) => x.value > 0);
       sums.sort((a, b) => b.value - a.value);
       return sums.length >= 2 ? sums.slice(0, 3) : [];
@@ -4009,6 +4200,9 @@
         { key: "kimi", label: dict.srcKimi },
         { key: "minimax", label: dict.srcMinimax },
         { key: "codebuddy", label: dict.srcCodebuddy },
+        { key: "qoder", label: dict.srcQoder },
+        { key: "trae", label: dict.srcTrae },
+        { key: "commandcode", label: dict.srcCommandcode },
       ];
       return `
         <div class="source-tabs" role="tablist">
@@ -4047,18 +4241,7 @@
     }
 
     const meta = getProviderMeta(activePid);
-    const sessCount =
-      activePid === "codex"
-        ? state.tokenReport?.codex_sessions || 0
-        : activePid === "grok"
-          ? state.tokenReport?.grok_sessions || 0
-          : activePid === "kimi"
-            ? state.tokenReport?.kimi_sessions || 0
-            : activePid === "minimax"
-              ? state.tokenReport?.minimax_sessions || 0
-              : activePid === "codebuddy"
-                ? state.tokenReport?.codebuddy_sessions || 0
-                : state.tokenReport?.claude_sessions || 0;
+    const sessCount = getProviderSessionCount(state.tokenReport, activePid);
     const hintText = sessCount
       ? `${meta.logHint} · ${dict.sessionsCount(sessCount)}`
       : meta.logHint;
@@ -5049,7 +5232,7 @@
         const stateDesc = isBalance
           ? dict.apiBalanceDesc
           : isLocalOnly
-            ? dict.localOnlyDesc
+            ? getLocalOnlyDesc(activePid, dict)
             : isTeam
               ? dict.teamPlanDesc
               : dict.apiKeyDesc;
@@ -5710,9 +5893,10 @@
         : `${meta.name} · ${dict.cliNotDetected}`;
     });
 
-    const uninstalledVisible = visibleProvs.filter(
-      (pid) => !getProviderState(view, pid)?.detected_path
-    );
+    const uninstalledVisible = visibleProvs.filter((pid) => {
+      const pState = getProviderState(view, pid);
+      return !pState?.detected_path && !isLocalTokenOnlyMode(pState?.snapshot);
+    });
     const hideUninstBtn = $("btn-hide-uninstalled");
     if (hideUninstBtn) {
       if (uninstalledVisible.length > 0 && visibleProvs.length > uninstalledVisible.length) {
@@ -6966,6 +7150,9 @@
     if (s === "kimi") return "./icons/kimi-color.svg";
     if (s === "minimax") return "./icons/minimax-color.svg";
     if (s === "codebuddy") return "./icons/codebuddy-color.svg";
+    if (s === "qoder") return "./icons/qoder-color.svg";
+    if (s === "trae") return "./icons/trae-color.svg";
+    if (s === "commandcode") return "./icons/commandcode-color.svg";
     return "./icons/antigravity-color.svg";
   }
 
@@ -8658,6 +8845,9 @@
     const kimiVal = ($("opt-kimi-path")?.value || "").trim();
     const minimaxVal = ($("opt-minimax-path")?.value || "").trim();
     const codebuddyVal = ($("opt-codebuddy-path")?.value || "").trim();
+    const qoderVal = ($("opt-qoder-path")?.value || "").trim();
+    const traeVal = ($("opt-trae-path")?.value || "").trim();
+    const commandcodeVal = ($("opt-commandcode-path")?.value || "").trim();
     state.dirtyPathInputs.clear();
     await saveSettingsPatch({
       custom_agy_path: agyVal || null,
@@ -8667,6 +8857,9 @@
       custom_kimi_path: kimiVal || null,
       custom_minimax_path: minimaxVal || null,
       custom_codebuddy_path: codebuddyVal || null,
+      custom_qoder_path: qoderVal || null,
+      custom_trae_path: traeVal || null,
+      custom_commandcode_path: commandcodeVal || null,
     });
   }
 
@@ -9167,9 +9360,10 @@
         }
         const hidden = new Set(getHiddenProviders(state.view));
         const visible = getVisibleProviders(state.view);
-        const uninstalled = visible.filter(
-          (pid) => !getProviderState(state.view, pid)?.detected_path
-        );
+        const uninstalled = visible.filter((pid) => {
+          const pState = getProviderState(state.view, pid);
+          return !pState?.detected_path && !isLocalTokenOnlyMode(pState?.snapshot);
+        });
         if (!uninstalled.length || visible.length <= uninstalled.length) return;
         uninstalled.forEach((pid) => hidden.add(pid));
         await saveSettingsPatch({ hidden_providers: [...hidden] });
@@ -9356,6 +9550,9 @@
       "opt-kimi-path",
       "opt-minimax-path",
       "opt-codebuddy-path",
+      "opt-qoder-path",
+      "opt-trae-path",
+      "opt-commandcode-path",
     ].forEach((id) => {
       const el = $(id);
       if (el) {

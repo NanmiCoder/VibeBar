@@ -4,17 +4,20 @@ mod claude_quota;
 mod cli_proxy;
 mod codebuddy_quota;
 mod codex_quota;
+mod commandcode_quota;
 mod grok_quota;
 mod hover_preview;
 mod kimi_quota;
 mod macos_window;
 mod minimax_quota;
 mod pty_quota;
+mod qoder_quota;
 mod refresh_policy;
 mod request_metrics;
 mod storage;
 mod token_index;
 mod token_usage;
+mod trae_quota;
 mod tray_render;
 mod updater;
 
@@ -38,7 +41,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 use storage::{
     AppSettings, CachedHeatmapUsage, ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE,
-    PROVIDER_CODEBUDDY, PROVIDER_CODEX, PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX,
+    PROVIDER_CODEBUDDY, PROVIDER_CODEX, PROVIDER_COMMANDCODE, PROVIDER_GROK, PROVIDER_KIMI,
+    PROVIDER_MINIMAX, PROVIDER_QODER, PROVIDER_TRAE,
 };
 use tauri::image::Image;
 #[cfg(target_os = "macos")]
@@ -118,11 +122,14 @@ struct AutoSweepTracker {
     any_had_prev_snapshot: bool,
 }
 
-/// CodeBuddy quota probe only checks local `codebuddy --version` (no network call),
-/// so its success must never mask network outages or advance/reset error backoff for
+/// Local-token-only CLI probes only verify local `--version` / log files (no network call),
+/// so their success must never mask network outages or advance/reset error backoff for
 /// networked CLIs during an automatic sweep.
 fn is_networked_provider(provider_id: &str) -> bool {
-    provider_id != PROVIDER_CODEBUDDY
+    !matches!(
+        provider_id,
+        PROVIDER_CODEBUDDY | PROVIDER_QODER | PROVIDER_TRAE | PROVIDER_COMMANDCODE
+    )
 }
 
 /// Finalizes an automatic multi-provider sweep and updates `idle_streak` / `failure_streak`.
@@ -449,9 +456,51 @@ fn detect_provider_binary(provider: &str, settings: &AppSettings) -> Option<Stri
         PROVIDER_CODEBUDDY => {
             codebuddy_quota::find_codebuddy_binary(settings.custom_codebuddy_path.as_deref()).ok()
         }
+        PROVIDER_QODER => {
+            qoder_quota::find_qoder_binary(settings.custom_qoder_path.as_deref()).ok()
+        }
+        PROVIDER_TRAE => {
+            trae_quota::find_trae_binary(settings.custom_trae_path.as_deref()).ok()
+        }
+        PROVIDER_COMMANDCODE => {
+            commandcode_quota::find_commandcode_binary(settings.custom_commandcode_path.as_deref())
+                .ok()
+        }
         _ => None,
     };
     found.map(|p| p.to_string_lossy().into_owned())
+}
+
+fn has_custom_provider_path(provider: &str, settings: &AppSettings) -> bool {
+    provider_custom_path(settings, provider).is_some()
+}
+
+fn has_local_provider_logs(provider: &str) -> bool {
+    match provider {
+        PROVIDER_QODER => qoder_quota::has_local_qoder_logs(),
+        PROVIDER_TRAE => trae_quota::has_local_trae_logs(),
+        PROVIDER_COMMANDCODE => commandcode_quota::has_local_commandcode_logs(),
+        _ => false,
+    }
+}
+
+fn is_provider_refreshable_with(
+    binary_detected: bool,
+    has_custom_path: bool,
+    has_local_logs: bool,
+) -> bool {
+    binary_detected || (!has_custom_path && has_local_logs)
+}
+
+/// Returns true when a provider can produce a live or local-log snapshot: either its CLI binary
+/// is detected, or it is a local-log-capable provider with no explicit custom path override and
+/// existing session logs on disk.
+fn is_provider_refreshable(provider: &str, settings: &AppSettings) -> bool {
+    is_provider_refreshable_with(
+        detect_provider_binary(provider, settings).is_some(),
+        has_custom_provider_path(provider, settings),
+        has_local_provider_logs(provider),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -465,6 +514,9 @@ fn choose_default_provider(
     kimi_detected: bool,
     minimax_detected: bool,
     codebuddy_detected: bool,
+    qoder_detected: bool,
+    trae_detected: bool,
+    commandcode_detected: bool,
 ) -> &'static str {
     if settings_exists {
         return storage::normalize_provider(configured_provider);
@@ -483,6 +535,12 @@ fn choose_default_provider(
         PROVIDER_MINIMAX
     } else if codebuddy_detected {
         PROVIDER_CODEBUDDY
+    } else if qoder_detected {
+        PROVIDER_QODER
+    } else if trae_detected {
+        PROVIDER_TRAE
+    } else if commandcode_detected {
+        PROVIDER_COMMANDCODE
     } else {
         PROVIDER_ANTIGRAVITY
     }
@@ -492,11 +550,15 @@ fn choose_default_provider(
 /// three major global CLIs (Antigravity, Codex, Claude Code) plus any other CLI that is
 /// already installed on this machine. Uninstalled secondary CLIs start hidden and can be
 /// enabled on demand from the sidebar's "Add more CLIs" button or Settings.
+#[allow(clippy::too_many_arguments)]
 fn choose_initial_hidden_providers(
     grok_detected: bool,
     kimi_detected: bool,
     minimax_detected: bool,
     codebuddy_detected: bool,
+    qoder_detected: bool,
+    trae_detected: bool,
+    commandcode_detected: bool,
 ) -> Vec<String> {
     let mut hidden = Vec::new();
     if !grok_detected {
@@ -511,6 +573,15 @@ fn choose_initial_hidden_providers(
     if !codebuddy_detected {
         hidden.push(PROVIDER_CODEBUDDY.to_string());
     }
+    if !qoder_detected {
+        hidden.push(PROVIDER_QODER.to_string());
+    }
+    if !trae_detected {
+        hidden.push(PROVIDER_TRAE.to_string());
+    }
+    if !commandcode_detected {
+        hidden.push(PROVIDER_COMMANDCODE.to_string());
+    }
     hidden
 }
 
@@ -522,6 +593,9 @@ fn provider_display_name(provider: &str) -> &'static str {
         PROVIDER_KIMI => "Kimi Code",
         PROVIDER_MINIMAX => "MiniMax",
         PROVIDER_CODEBUDDY => "CodeBuddy",
+        PROVIDER_QODER => "Qoder",
+        PROVIDER_TRAE => "TRAE CLI",
+        PROVIDER_COMMANDCODE => "Command Code",
         _ => "Antigravity",
     }
 }
@@ -712,6 +786,27 @@ fn compact_group_tag(provider: &str, group_name: &str) -> String {
         PROVIDER_CODEBUDDY => {
             if upper.is_empty() || upper == "CODEBUDDY" || upper == "CODEBUDDY CLI" {
                 "CodeBuddy".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        PROVIDER_QODER => {
+            if upper.is_empty() || upper == "QODER" || upper == "QODER CLI" {
+                "Qoder".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        PROVIDER_TRAE => {
+            if upper.is_empty() || upper == "TRAE" || upper == "TRAE CLI" {
+                "TRAE CLI".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        PROVIDER_COMMANDCODE => {
+            if upper.is_empty() || upper == "COMMANDCODE" || upper == "COMMAND CODE" {
+                "Command Code".to_string()
             } else {
                 trimmed.to_string()
             }
@@ -1475,8 +1570,9 @@ fn build_hover_preview_payload(state: &AppStateHandle, seq: u64) -> TrayHoverPre
     };
 
     let is_zh = lang == "zh";
-    let active_detected = detect_provider_binary(active_id, &settings).is_some();
-    let active_stale = snapshot.is_some() && !refreshing && (last_error.is_some() || !active_detected);
+    let active_available = is_provider_refreshable(active_id, &settings);
+    let active_stale =
+        snapshot.is_some() && !refreshing && (last_error.is_some() || !active_available);
 
     let primary_group = snapshot
         .as_ref()
@@ -1544,8 +1640,8 @@ fn build_hover_preview_payload(state: &AppStateHandle, seq: u64) -> TrayHoverPre
             None
         };
         if rem.is_some() || status_tag.is_some() {
-            let other_detected = detect_provider_binary(pid, &settings).is_some();
-            let other_stale = !other_refreshing && (other_has_error || !other_detected);
+            let other_available = is_provider_refreshable(pid, &settings);
+            let other_stale = !other_refreshing && (other_has_error || !other_available);
             other_providers.push(HoverOtherProvider {
                 provider: pid.to_string(),
                 name: provider_display_name(pid).to_string(),
@@ -2222,6 +2318,9 @@ fn fetch_provider_quota_once(
         PROVIDER_KIMI => kimi_quota::fetch_kimi_quota(custom_path, timeout),
         PROVIDER_MINIMAX => minimax_quota::fetch_minimax_quota(custom_path, timeout),
         PROVIDER_CODEBUDDY => codebuddy_quota::fetch_codebuddy_quota(custom_path, timeout),
+        PROVIDER_QODER => qoder_quota::fetch_qoder_quota(custom_path, timeout),
+        PROVIDER_TRAE => trae_quota::fetch_trae_quota(custom_path, timeout),
+        PROVIDER_COMMANDCODE => commandcode_quota::fetch_commandcode_quota(custom_path, timeout),
         _ => pty_quota::fetch_live_quota(custom_path, timeout),
     }
 }
@@ -2234,6 +2333,9 @@ fn provider_custom_path<'a>(settings: &'a AppSettings, provider_id: &str) -> Opt
         PROVIDER_KIMI => settings.custom_kimi_path.as_deref(),
         PROVIDER_MINIMAX => settings.custom_minimax_path.as_deref(),
         PROVIDER_CODEBUDDY => settings.custom_codebuddy_path.as_deref(),
+        PROVIDER_QODER => settings.custom_qoder_path.as_deref(),
+        PROVIDER_TRAE => settings.custom_trae_path.as_deref(),
+        PROVIDER_COMMANDCODE => settings.custom_commandcode_path.as_deref(),
         _ => settings.custom_agy_path.as_deref(),
     };
     raw.map(str::trim).filter(|s| !s.is_empty())
@@ -2575,7 +2677,7 @@ fn trigger_refresh_all_detected(app: AppHandle, state: AppStateHandle, force: bo
         &has_cached_snapshot,
         &has_last_error,
         force,
-        |provider| detect_provider_binary(provider, &settings).is_some(),
+        |provider| is_provider_refreshable(provider, &settings),
     );
 
     if !force && !targets.is_empty() {
@@ -2695,6 +2797,38 @@ fn maybe_self_heal_errored_provider(app: &AppHandle, state: &AppStateHandle, pro
     };
 
     if detect_provider_binary(provider_id, &settings_for_detect).is_some() {
+        trigger_refresh_provider(
+            app.clone(),
+            state.clone(),
+            provider_id,
+            RefreshOrigin::SelfHeal,
+        );
+    }
+}
+
+/// Bootstrap a local-only provider (`codebuddy` / `qoder` / `trae` / `commandcode`) when it is
+/// visible, has no snapshot or error yet, and either its binary or local logs are available.
+/// Purely offline (zero network calls) so it also heals upgraded installs and newly unhidden tabs.
+fn maybe_bootstrap_local_only_provider(app: &AppHandle, state: &AppStateHandle, provider: &str) {
+    let provider_id = storage::normalize_provider(provider);
+    if is_networked_provider(provider_id) {
+        return;
+    }
+    let settings = {
+        let guard = state.inner.0.lock().unwrap();
+        if is_provider_hidden(&guard.settings, provider_id) {
+            return;
+        }
+        let Some(entry) = guard.providers.get(provider_id) else {
+            return;
+        };
+        if entry.refreshing || entry.snapshot.is_some() || entry.last_error.is_some() {
+            return;
+        }
+        guard.settings.clone()
+    };
+
+    if is_provider_refreshable(provider_id, &settings) {
         trigger_refresh_provider(
             app.clone(),
             state.clone(),
@@ -3642,6 +3776,7 @@ fn set_active_provider(
     }
     let snap = emit_state(&app, state.inner());
     maybe_self_heal_errored_provider(&app, state.inner(), &snap.active_provider);
+    maybe_bootstrap_local_only_provider(&app, state.inner(), &snap.active_provider);
     Ok(snap)
 }
 
@@ -3663,6 +3798,9 @@ async fn update_settings(
     custom_kimi_path: Option<String>,
     custom_minimax_path: Option<String>,
     custom_codebuddy_path: Option<String>,
+    custom_qoder_path: Option<String>,
+    custom_trae_path: Option<String>,
+    custom_commandcode_path: Option<String>,
     show_tray_title: Option<bool>,
     show_tray_tokens: Option<bool>,
     pinned: Option<bool>,
@@ -3746,6 +3884,21 @@ async fn update_settings(
                 } else {
                     custom_codebuddy_path.or(current.custom_codebuddy_path)
                 },
+                custom_qoder_path: if is_full_flat_payload {
+                    custom_qoder_path
+                } else {
+                    custom_qoder_path.or(current.custom_qoder_path)
+                },
+                custom_trae_path: if is_full_flat_payload {
+                    custom_trae_path
+                } else {
+                    custom_trae_path.or(current.custom_trae_path)
+                },
+                custom_commandcode_path: if is_full_flat_payload {
+                    custom_commandcode_path
+                } else {
+                    custom_commandcode_path.or(current.custom_commandcode_path)
+                },
                 show_tray_title: show_tray_title.unwrap_or(current.show_tray_title),
                 show_tray_tokens: show_tray_tokens.unwrap_or(current.show_tray_tokens),
                 tray_provider: tray_provider.unwrap_or(current.tray_provider),
@@ -3803,6 +3956,10 @@ async fn update_settings(
                 guard.settings.custom_minimax_path != clean.custom_minimax_path;
             let codebuddy_path_changed =
                 guard.settings.custom_codebuddy_path != clean.custom_codebuddy_path;
+            let qoder_path_changed = guard.settings.custom_qoder_path != clean.custom_qoder_path;
+            let trae_path_changed = guard.settings.custom_trae_path != clean.custom_trae_path;
+            let commandcode_path_changed =
+                guard.settings.custom_commandcode_path != clean.custom_commandcode_path;
             let lang_changed = guard.settings.language != clean.language;
             let theme_changed = guard.settings.theme != clean.theme;
             let pinned_changed = guard.settings.pinned != clean.pinned;
@@ -3824,6 +3981,9 @@ async fn update_settings(
                 (PROVIDER_KIMI, kimi_path_changed),
                 (PROVIDER_MINIMAX, minimax_path_changed),
                 (PROVIDER_CODEBUDDY, codebuddy_path_changed),
+                (PROVIDER_QODER, qoder_path_changed),
+                (PROVIDER_TRAE, trae_path_changed),
+                (PROVIDER_COMMANDCODE, commandcode_path_changed),
             ] {
                 if let Some(entry) = guard.providers.get_mut(provider_id) {
                     entry.cooldown_until = None;
@@ -3831,6 +3991,9 @@ async fn update_settings(
                         // Allow immediate manual refresh and clear stale path errors after changing a custom binary path.
                         entry.last_live_fetch = None;
                         entry.last_error = None;
+                        if !is_networked_provider(provider_id) {
+                            entry.snapshot = None;
+                        }
                     }
                 }
             }
@@ -3914,6 +4077,9 @@ async fn update_settings(
     }
 
     let emitted = emit_state(&app, state.inner());
+    for &provider_id in ALL_PROVIDERS {
+        maybe_bootstrap_local_only_provider(&app, state.inner(), provider_id);
+    }
     Ok(emitted)
 }
 
@@ -4306,6 +4472,21 @@ fn provider_install_url(provider: &str, lang: &str) -> &'static str {
                 "https://www.codebuddy.ai/docs/cli/quickstart"
             }
         }
+        PROVIDER_QODER => {
+            if is_zh {
+                "https://docs.qoder.cn/cli/quick-start"
+            } else {
+                "https://docs.qoder.com/cli/quick-start"
+            }
+        }
+        PROVIDER_TRAE => {
+            if is_zh {
+                "https://docs.trae.cn/"
+            } else {
+                "https://docs.trae.ai/"
+            }
+        }
+        PROVIDER_COMMANDCODE => "https://commandcode.ai/docs/quickstart",
         _ => "https://antigravity.google/download",
     }
 }
@@ -4668,11 +4849,21 @@ pub fn run() {
             detect_provider_binary(PROVIDER_MINIMAX, &initial_settings).is_some();
         let codebuddy_detected =
             detect_provider_binary(PROVIDER_CODEBUDDY, &initial_settings).is_some();
+        let qoder_detected = detect_provider_binary(PROVIDER_QODER, &initial_settings).is_some()
+            || qoder_quota::has_local_qoder_logs();
+        let trae_detected = detect_provider_binary(PROVIDER_TRAE, &initial_settings).is_some()
+            || trae_quota::has_local_trae_logs();
+        let commandcode_detected =
+            detect_provider_binary(PROVIDER_COMMANDCODE, &initial_settings).is_some()
+                || commandcode_quota::has_local_commandcode_logs();
         initial_settings.hidden_providers = choose_initial_hidden_providers(
             grok_detected,
             kimi_detected,
             minimax_detected,
             codebuddy_detected,
+            qoder_detected,
+            trae_detected,
+            commandcode_detected,
         );
         initial_settings.active_provider = choose_default_provider(
             false,
@@ -4684,6 +4875,9 @@ pub fn run() {
             kimi_detected,
             minimax_detected,
             codebuddy_detected,
+            qoder_detected,
+            trae_detected,
+            commandcode_detected,
         )
         .to_string();
         initial_settings = initial_settings.sanitize();
@@ -5024,6 +5218,10 @@ pub fn run() {
             update_tray_appearance(app.handle(), &shared);
             if initial_auto_bootstrap {
                 let _ = trigger_refresh_all_detected(app.handle().clone(), shared.clone(), false);
+            } else {
+                for &provider_id in ALL_PROVIDERS {
+                    maybe_bootstrap_local_only_provider(app.handle(), &shared, provider_id);
+                }
             }
             start_low_freq_scheduler(app.handle().clone(), shared.clone());
             start_tray_token_watcher(app.handle().clone(), shared.clone(), token_index_setup.clone());
@@ -5202,79 +5400,152 @@ mod tests {
     #[test]
     fn smart_startup_provider_selection() {
         assert_eq!(
-            choose_default_provider(false, "antigravity", true, true, true, true, true, true, true),
+            choose_default_provider(
+                false, "antigravity", true, true, true, true, true, true, true, true, true, true
+            ),
             PROVIDER_ANTIGRAVITY
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, true, true, true, true, true, true),
+            choose_default_provider(
+                false, "antigravity", false, true, true, true, true, true, true, true, true, true
+            ),
             PROVIDER_CODEX
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, true, true, true, true, true),
+            choose_default_provider(
+                false, "antigravity", false, false, true, true, true, true, true, true, true, true
+            ),
             PROVIDER_CLAUDE
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, false, true, true, true, true),
+            choose_default_provider(
+                false, "antigravity", false, false, false, true, true, true, true, true, true, true
+            ),
             PROVIDER_GROK
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, false, false, true, true, true),
+            choose_default_provider(
+                false, "antigravity", false, false, false, false, true, true, true, true, true, true
+            ),
             PROVIDER_KIMI
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, false, false, false, true, true),
+            choose_default_provider(
+                false, "antigravity", false, false, false, false, false, true, true, true, true, true
+            ),
             PROVIDER_MINIMAX
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, false, false, false, false, true),
+            choose_default_provider(
+                false, "antigravity", false, false, false, false, false, false, true, true, true, true
+            ),
             PROVIDER_CODEBUDDY
         );
         assert_eq!(
-            choose_default_provider(false, "antigravity", false, false, false, false, false, false, false),
+            choose_default_provider(
+                false, "antigravity", false, false, false, false, false, false, false, true, true, true
+            ),
+            PROVIDER_QODER
+        );
+        assert_eq!(
+            choose_default_provider(
+                false, "antigravity", false, false, false, false, false, false, false, false, true, true
+            ),
+            PROVIDER_TRAE
+        );
+        assert_eq!(
+            choose_default_provider(
+                false, "antigravity", false, false, false, false, false, false, false, false, false, true
+            ),
+            PROVIDER_COMMANDCODE
+        );
+        assert_eq!(
+            choose_default_provider(
+                false, "antigravity", false, false, false, false, false, false, false, false, false, false
+            ),
             PROVIDER_ANTIGRAVITY
         );
         // Existing settings always respected even if CLI isn't detected
         assert_eq!(
-            choose_default_provider(true, "claude", true, true, false, false, false, false, false),
+            choose_default_provider(
+                true, "claude", true, true, false, false, false, false, false, false, false, false
+            ),
             PROVIDER_CLAUDE
         );
         assert_eq!(
-            choose_default_provider(true, "kimi", true, true, true, true, false, false, false),
+            choose_default_provider(
+                true, "kimi", true, true, true, true, false, false, false, false, false, false
+            ),
             PROVIDER_KIMI
         );
         assert_eq!(
-            choose_default_provider(true, "minimax", true, true, true, true, true, false, false),
+            choose_default_provider(
+                true, "minimax", true, true, true, true, true, false, false, false, false, false
+            ),
             PROVIDER_MINIMAX
         );
         assert_eq!(
-            choose_default_provider(true, "codebuddy", true, true, true, true, true, true, false),
+            choose_default_provider(
+                true, "codebuddy", true, true, true, true, true, true, false, false, false, false
+            ),
             PROVIDER_CODEBUDDY
+        );
+        assert_eq!(
+            choose_default_provider(
+                true, "qoder", true, true, true, true, true, true, true, false, false, false
+            ),
+            PROVIDER_QODER
+        );
+        assert_eq!(
+            choose_default_provider(
+                true, "trae", true, true, true, true, true, true, true, true, false, false
+            ),
+            PROVIDER_TRAE
+        );
+        assert_eq!(
+            choose_default_provider(
+                true, "commandcode", true, true, true, true, true, true, true, true, true, false
+            ),
+            PROVIDER_COMMANDCODE
         );
     }
 
     #[test]
     fn initial_hidden_providers_defaults_to_global_three_plus_detected() {
-        // Fresh machine with nothing installed: hide the 4 secondary CLIs, keep Antigravity/Codex/Claude visible.
+        // Fresh machine with nothing installed: hide the 7 secondary CLIs, keep Antigravity/Codex/Claude visible.
         assert_eq!(
-            choose_initial_hidden_providers(false, false, false, false),
-            vec!["grok", "kimi", "minimax", "codebuddy"]
+            choose_initial_hidden_providers(false, false, false, false, false, false, false),
+            vec!["grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode"]
         );
 
-        // Machine with Kimi and CodeBuddy already installed: surface those automatically alongside the global 3.
+        // Machine with Kimi, CodeBuddy, Qoder, and TRAE detected: surface those automatically alongside the global 3.
         assert_eq!(
-            choose_initial_hidden_providers(false, true, false, true),
-            vec!["grok", "minimax"]
+            choose_initial_hidden_providers(false, true, false, true, true, true, false),
+            vec!["grok", "minimax", "commandcode"]
         );
 
         // Machine with all secondary CLIs installed: nothing hidden by default.
-        assert!(choose_initial_hidden_providers(true, true, true, true).is_empty());
+        assert!(choose_initial_hidden_providers(true, true, true, true, true, true, true).is_empty());
 
         // Ensure chosen active_provider is never hidden after sanitize().
         let mut s = AppSettings::default();
-        s.hidden_providers = choose_initial_hidden_providers(false, true, false, false);
-        s.active_provider =
-            choose_default_provider(false, &s.active_provider, false, false, false, false, true, false, false)
-                .to_string();
+        s.hidden_providers =
+            choose_initial_hidden_providers(false, true, false, false, false, false, false);
+        s.active_provider = choose_default_provider(
+            false,
+            &s.active_provider,
+            false,
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+        )
+        .to_string();
         let clean = s.sanitize();
         assert_eq!(clean.active_provider, PROVIDER_KIMI);
         assert!(!clean.hidden_providers.contains(&clean.active_provider));
@@ -5318,6 +5589,20 @@ mod tests {
         assert_eq!(
             provider_install_url("codebuddy", "zh"),
             "https://www.codebuddy.cn/docs/cli/quickstart"
+        );
+        assert_eq!(
+            provider_install_url("qoder", "en"),
+            "https://docs.qoder.com/cli/quick-start"
+        );
+        assert_eq!(
+            provider_install_url("qoder", "zh"),
+            "https://docs.qoder.cn/cli/quick-start"
+        );
+        assert_eq!(provider_install_url("trae", "en"), "https://docs.trae.ai/");
+        assert_eq!(provider_install_url("trae", "zh"), "https://docs.trae.cn/");
+        assert_eq!(
+            provider_install_url("commandcode", "en"),
+            "https://commandcode.ai/docs/quickstart"
         );
         // Unknown / untrusted provider input always normalizes to allowlisted Antigravity URL
         assert_eq!(
@@ -5467,6 +5752,9 @@ mod tests {
     #[test]
     fn sleep_wake_jump_and_networked_provider_helpers() {
         assert!(!is_networked_provider(PROVIDER_CODEBUDDY));
+        assert!(!is_networked_provider(PROVIDER_QODER));
+        assert!(!is_networked_provider(PROVIDER_TRAE));
+        assert!(!is_networked_provider(PROVIDER_COMMANDCODE));
         assert!(is_networked_provider(PROVIDER_ANTIGRAVITY));
         assert!(is_networked_provider(PROVIDER_MINIMAX));
         assert!(is_networked_provider(PROVIDER_GROK));
@@ -5982,5 +6270,25 @@ mod tests {
             codex_other.stale,
             "Errored other_provider must set stale=true in tray hover preview"
         );
+    }
+
+    #[test]
+    fn provider_refreshable_supports_local_log_only_fallback_unless_custom_path_overrides() {
+        // Binary detected -> always refreshable.
+        assert!(is_provider_refreshable_with(true, false, false));
+        assert!(is_provider_refreshable_with(true, true, false));
+        // No binary, no custom override, local logs exist -> refreshable (Local Token Mode).
+        assert!(is_provider_refreshable_with(false, false, true));
+        // No binary, explicit custom path broken -> NOT silently masked by local logs.
+        assert!(!is_provider_refreshable_with(false, true, true));
+        // Neither binary nor local logs -> not refreshable.
+        assert!(!is_provider_refreshable_with(false, false, false));
+
+        let mut settings = AppSettings::default();
+        assert!(!has_custom_provider_path(PROVIDER_QODER, &settings));
+        settings.custom_qoder_path = Some("   ".to_string());
+        assert!(!has_custom_provider_path(PROVIDER_QODER, &settings));
+        settings.custom_qoder_path = Some("/custom/qodercli".to_string());
+        assert!(has_custom_provider_path(PROVIDER_QODER, &settings));
     }
 }

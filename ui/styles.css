@@ -5051,7 +5051,10 @@ html[data-theme="dark"] .prov-vis-chip.active {
 
 .share-mini-icon-codex,
 .share-mini-icon-grok,
-.share-mini-icon-kimi {
+.share-mini-icon-kimi,
+.share-mini-icon-qoder,
+.share-mini-icon-trae,
+.share-mini-icon-commandcode {
   border-radius: 3px;
 }
 
@@ -5169,10 +5172,10 @@ html[data-theme="dark"] .prov-vis-chip.active {
   flex-shrink: 0;
 }
 
-/* Compress 7-provider labels to crisp icon-only pills on default & narrow widths (<=790px share container) */
-@container share (max-width: 790px) {
+/* Compress multi-provider labels to crisp icon-only pills on default & narrow widths */
+@container share (max-width: 980px) {
   .share-seg-scope .share-seg-btn[data-share-scope]:not([data-share-scope="all"]) {
-    width: 27px;
+    width: 26px;
     padding: 0;
   }
   .share-seg-scope .share-seg-btn[data-share-scope]:not([data-share-scope="all"]) .share-seg-label {
@@ -5182,6 +5185,18 @@ html[data-theme="dark"] .prov-vis-chip.active {
     width: 13.5px;
     height: 13.5px;
   }
+}
+
+.share-seg-scope,
+.req-seg-scope {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.share-seg-scope::-webkit-scrollbar,
+.req-seg-scope::-webkit-scrollbar {
+  display: none;
 }
 
 @container share (max-width: 545px) {

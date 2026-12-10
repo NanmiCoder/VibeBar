@@ -15,6 +15,9 @@
     "kimi",
     "minimax",
     "codebuddy",
+    "qoder",
+    "trae",
+    "commandcode",
   ];
 
   const THEMES = {
@@ -61,6 +64,9 @@
         kimi: "#1783FF",
         minimax: "#E2167E",
         codebuddy: "#00BC90",
+        qoder: "#22C55E",
+        trae: "#10B981",
+        commandcode: "#334155",
       },
       watermarkAlpha: 0.56,
     },
@@ -113,6 +119,9 @@
         kimi: "#38BDF8",
         minimax: "#F43F8E",
         codebuddy: "#10D9A8",
+        qoder: "#2ADB5C",
+        trae: "#32F08C",
+        commandcode: "#E2E8F0",
       },
       watermarkAlpha: 0.52,
     },
@@ -142,6 +151,9 @@
     kimi: { name: "Kimi Code", short: "Kimi", icon: "./icons/kimi-color.svg" },
     minimax: { name: "MiniMax", short: "MiniMax", icon: "./icons/minimax-color.svg" },
     codebuddy: { name: "CodeBuddy", short: "Buddy", icon: "./icons/codebuddy-color.svg" },
+    qoder: { name: "Qoder", short: "Qoder", icon: "./icons/qoder-color.svg" },
+    trae: { name: "TRAE CLI", short: "TRAE", icon: "./icons/trae-color.svg" },
+    commandcode: { name: "Command Code", short: "Cmd", icon: "./icons/commandcode-color.svg" },
   };
 
   const SOURCE_SHORT = {
@@ -153,6 +165,9 @@
     kimi: "Kimi",
     minimax: "MiniMax",
     codebuddy: "Buddy",
+    qoder: "Qoder",
+    trae: "TRAE",
+    commandcode: "Cmd",
   };
 
   const iconCache = new Map();
@@ -282,6 +297,9 @@
     if (scope === "kimi") return addTotals(emptyTotals(), dayPoint.kimi);
     if (scope === "minimax") return addTotals(emptyTotals(), dayPoint.minimax);
     if (scope === "codebuddy") return addTotals(emptyTotals(), dayPoint.codebuddy);
+    if (scope === "qoder") return addTotals(emptyTotals(), dayPoint.qoder);
+    if (scope === "trae") return addTotals(emptyTotals(), dayPoint.trae);
+    if (scope === "commandcode") return addTotals(emptyTotals(), dayPoint.commandcode);
     return addTotals(emptyTotals(), dayPoint.totals);
   }
 
@@ -375,6 +393,9 @@
       kimi: 0,
       minimax: 0,
       codebuddy: 0,
+      qoder: 0,
+      trae: 0,
+      commandcode: 0,
     };
 
     const cells = [];
@@ -404,6 +425,9 @@
           agentTotals.kimi += Number(pt.kimi?.total_tokens) || 0;
           agentTotals.minimax += Number(pt.minimax?.total_tokens) || 0;
           agentTotals.codebuddy += Number(pt.codebuddy?.total_tokens) || 0;
+          agentTotals.qoder += Number(pt.qoder?.total_tokens) || 0;
+          agentTotals.trae += Number(pt.trae?.total_tokens) || 0;
+          agentTotals.commandcode += Number(pt.commandcode?.total_tokens) || 0;
         }
 
         const val = dayTot.total_tokens;
@@ -443,6 +467,9 @@
             agentTotals.kimi += Number(pt.kimi?.total_tokens) || 0;
             agentTotals.minimax += Number(pt.minimax?.total_tokens) || 0;
             agentTotals.codebuddy += Number(pt.codebuddy?.total_tokens) || 0;
+            agentTotals.qoder += Number(pt.qoder?.total_tokens) || 0;
+            agentTotals.trae += Number(pt.trae?.total_tokens) || 0;
+            agentTotals.commandcode += Number(pt.commandcode?.total_tokens) || 0;
           }
 
           const val = dayTot.total_tokens;
@@ -493,6 +520,9 @@
       { id: "kimi", tokens: agentTotals.kimi },
       { id: "minimax", tokens: agentTotals.minimax },
       { id: "codebuddy", tokens: agentTotals.codebuddy },
+      { id: "qoder", tokens: agentTotals.qoder },
+      { id: "trae", tokens: agentTotals.trae },
+      { id: "commandcode", tokens: agentTotals.commandcode },
     ]
       .filter((a) => a.tokens > 0)
       .sort((a, b) => b.tokens - a.tokens);

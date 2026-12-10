@@ -71,6 +71,9 @@
     kimi: "Kimi Code",
     minimax: "MiniMax",
     codebuddy: "CodeBuddy",
+    qoder: "Qoder",
+    trae: "TRAE CLI",
+    commandcode: "Command Code",
   };
 
   const TEXT = {

@@ -3,7 +3,10 @@
 
 use crate::macos_window::LogicalRect;
 use crate::pty_quota::QuotaSnapshot;
-use crate::storage::{normalize_provider, PROVIDER_CODEBUDDY, PROVIDER_GROK};
+use crate::storage::{
+    normalize_provider, PROVIDER_CODEBUDDY, PROVIDER_COMMANDCODE, PROVIDER_GROK, PROVIDER_QODER,
+    PROVIDER_TRAE,
+};
 use serde::Serialize;
 use std::time::Instant;
 
@@ -324,7 +327,16 @@ pub fn classify_empty_groups_mode(snapshot: &QuotaSnapshot) -> Option<&'static s
         return None;
     }
     let provider = normalize_provider(&snapshot.provider);
-    if snapshot.source == "official_codebuddy_cli_local" || provider == PROVIDER_CODEBUDDY {
+    if matches!(
+        snapshot.source.as_str(),
+        "official_codebuddy_cli_local"
+            | "official_qoder_cli_local"
+            | "official_trae_cli_local"
+            | "official_commandcode_cli_local"
+    ) || matches!(
+        provider,
+        PROVIDER_CODEBUDDY | PROVIDER_QODER | PROVIDER_TRAE | PROVIDER_COMMANDCODE
+    ) {
         return Some("local_only");
     }
     if let Some(ref plan) = snapshot.plan {
