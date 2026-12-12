@@ -1,7 +1,9 @@
+use crate::api_pricing::{self, ApiEstimate};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Local, NaiveDate, TimeZone, Utc};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +18,12 @@ pub const HEATMAP_SCHEMA_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TokenTotals {
+    #[serde(default, skip_serializing_if = "ApiEstimate::is_unpriced")]
+    pub api_estimate: ApiEstimate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cache_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) price_inputs: Vec<PriceInput>,
     pub input_tokens: u64,
     pub cached_input_tokens: u64,
     pub output_tokens: u64,
@@ -24,8 +32,35 @@ pub struct TokenTotals {
     pub turns: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PriceInput {
+    pub prompt: u64,
+    pub input: u64,
+    pub cache_read: u64,
+    pub cache_write: Option<u64>,
+    pub generated: u64,
+    pub requests: u64,
+}
+
 impl TokenTotals {
+    pub(crate) fn with_cache_writes(mut self, cache_write: Option<u64>) -> Self {
+        self.cache_write_tokens = cache_write;
+        self
+    }
+
+    pub(crate) fn price_input(&self) -> Option<PriceInput> {
+        (self.turns == 1).then_some(PriceInput {
+            prompt: self.input_tokens.saturating_add(self.cached_input_tokens),
+            input: self.input_tokens,
+            cache_read: self.cached_input_tokens,
+            cache_write: self.cache_write_tokens,
+            generated: self.output_tokens.saturating_add(self.reasoning_tokens),
+            requests: 1,
+        })
+    }
+
     pub(crate) fn add(&mut self, other: &TokenTotals) {
+        self.api_estimate.add(&other.api_estimate);
         self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
         self.cached_input_tokens = self
             .cached_input_tokens
@@ -92,8 +127,29 @@ pub struct DailyUsagePoint {
     pub commandcode: TokenTotals,
 }
 
+// Record the matched source before grouping by model. A channel can start
+// publishing its own rate midway through a selected reporting window.
+pub(crate) type VendorTotals = BTreeMap<Cow<'static, str>, TokenTotals>;
+
+pub(crate) fn record_vendor(
+    vendors: &mut VendorTotals,
+    estimate: &ApiEstimate,
+    tokens: u64,
+    turns: u64,
+) {
+    let source = estimate.price_source.clone().unwrap_or_else(|| {
+        Cow::Borrowed(if estimate.is_unpriced() { "missing" } else { "other" })
+    });
+    let totals = vendors.entry(source).or_default();
+    totals.total_tokens = totals.total_tokens.saturating_add(tokens);
+    totals.turns = totals.turns.saturating_add(turns);
+    totals.api_estimate.add(estimate);
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RangeUsageSummary {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub vendor_totals: VendorTotals,
     pub totals: TokenTotals,
     pub antigravity: TokenTotals,
     pub gemini: TokenTotals,
@@ -119,6 +175,8 @@ pub struct RangeUsageSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalTokenUsageReport {
+    #[serde(default)]
+    pub pricing_version: u64,
     pub provider_filter: String,
     pub scanned_at: String,
     pub scan_duration_ms: u64,
@@ -181,6 +239,8 @@ pub struct HeatmapDayPoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HeatmapUsageReport {
     #[serde(default)]
+    pub pricing_version: u64,
+    #[serde(default)]
     pub schema_version: u32,
     pub today: String,
     pub days_scanned: u32,
@@ -203,23 +263,265 @@ pub(crate) struct UsageEvent {
     pub totals: TokenTotals,
 }
 
-#[derive(Debug, Clone, Default)]
+pub(crate) fn reprice_events(events: &mut [UsageEvent], catalog: &api_pricing::PriceCatalog) {
+    for event in events {
+        event.totals.api_estimate = ApiEstimate::default();
+        let estimate = |input: &PriceInput| {
+            catalog.estimate(event.source, &event.model, event.local_date, input)
+        };
+        if event.totals.price_inputs.is_empty() {
+            if let Some(input) = event.totals.price_input() {
+                event.totals.api_estimate = estimate(&input);
+            }
+        } else {
+            for input in std::mem::take(&mut event.totals.price_inputs) {
+                event.totals.api_estimate.add(&estimate(&input));
+            }
+        }
+        event.totals.cache_write_tokens = None;
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct AgyUsageIds([Option<String>; 3]);
+
+impl AgyUsageIds {
+    fn from_fields(fields: &[(u64, ProtoVal<'_>)]) -> Self {
+        Self([11, 12, 7].map(|tag| {
+            let id = std::str::from_utf8(find_bytes(fields, tag)?).ok()?.trim();
+            (id.len() >= 4
+                && !id.chars().any(char::is_control)
+                && !matches!(
+                    id.to_ascii_lowercase().as_str(),
+                    "unknown" | "null" | "none" | "default"
+                )
+                && !id.chars().all(|ch| ch == '0'))
+            .then(|| id.to_owned())
+        }))
+    }
+
+    fn count(&self) -> usize {
+        self.0.iter().flatten().count()
+    }
+
+    fn compatible(&self, other: &Self) -> bool {
+        self.0
+            .iter()
+            .zip(&other.0)
+            .all(|(a, b)| a.as_ref().zip(b.as_ref()).is_none_or(|(a, b)| a == b))
+    }
+}
+
+#[derive(Debug)]
+struct AgyUsage {
+    cache_write: Option<u64>,
+    ids: AgyUsageIds,
+    totals: TokenTotals,
+    visible_output: bool,
+}
+
+#[derive(Debug, Default)]
 struct AgyGenInfo {
     model: Option<String>,
     last_step_index: Option<i64>,
-    uncached_input: u64,
-    cached_input: u64,
-    billed_output: u64,
-    text_output: Option<u64>,
-    reasoning_output: u64,
-    has_usage_metadata: bool,
+    timestamp: Option<DateTime<Utc>>,
+    usages: Vec<(usize, Option<DateTime<Utc>>, AgyUsage)>,
 }
 
-#[derive(Debug, Clone)]
-struct AgyStepUsage {
-    local_date: NaiveDate,
-    model: Option<String>,
-    totals: TokenTotals,
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) enum AntigravityTimingGap {
+    None,
+    NonStreamingFlush,
+    BufferedToolCall,
+    BufferedThinking,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct AntigravityTiming {
+    pub latency_ms: i64,
+    pub ttft_ms: Option<i64>,
+    pub decode_ms: Option<i64>,
+    pub gap: AntigravityTimingGap,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct AntigravityRequest {
+    pub(crate) session_id: String,
+    pub(crate) local_date: NaiveDate,
+    pub(crate) model: String,
+    pub(crate) totals: TokenTotals,
+    ids: AgyUsageIds,
+    pub(crate) step: Option<i64>,
+    pub(crate) attempt: usize,
+    pub(crate) timestamp: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) generation: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) timing: Option<AntigravityTiming>,
+    time_rank: u8,
+    native_usage: bool,
+    visible_output: bool,
+}
+
+impl AntigravityRequest {
+    fn new(
+        session_id: &str,
+        location: (Option<i64>, usize),
+        time: (DateTime<Utc>, u8),
+        model: Option<&str>,
+        usage: AgyUsage,
+        native_usage: bool,
+    ) -> Self {
+        Self {
+            session_id: session_id.to_ascii_lowercase(),
+            local_date: time.0.with_timezone(&Local).date_naive(),
+            model: model.map_or_else(|| "antigravity".to_owned(), pretty_model_name),
+            totals: usage.totals.with_cache_writes(usage.cache_write),
+            ids: usage.ids,
+            step: location.0,
+            attempt: location.1,
+            timestamp: time.0,
+            generation: None,
+            timing: None,
+            time_rank: time.1,
+            native_usage,
+            visible_output: usage.visible_output,
+        }
+    }
+
+    pub(crate) fn into_event(self) -> UsageEvent {
+        UsageEvent {
+            local_date: self.local_date,
+            source: "antigravity",
+            model: self.model,
+            totals: self.totals,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum AgyRequestKey<'a> {
+    Id(usize, &'a str),
+    Step(&'a str, i64, usize),
+    Generation(&'a str, i64, usize),
+}
+
+fn request_keys(request: &AntigravityRequest) -> impl Iterator<Item = AgyRequestKey<'_>> {
+    request
+        .ids
+        .0
+        .iter()
+        .enumerate()
+        .filter_map(|(tag, id)| id.as_deref().map(|id| AgyRequestKey::Id(tag, id)))
+        .chain(
+            request
+                .step
+                .map(|step| AgyRequestKey::Step(&request.session_id, step, request.attempt))
+                .or_else(|| {
+                    request.generation.map(|generation| {
+                        AgyRequestKey::Generation(&request.session_id, generation, request.attempt)
+                    })
+                }),
+        )
+}
+
+fn antigravity_model_has_effort(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let parts = lower
+        .strip_suffix(')')
+        .and_then(|name| name.rsplit_once(" ("))
+        .or_else(|| lower.rsplit_once('-'));
+    parts.is_some_and(|(base, effort)| {
+        matches!(
+            effort,
+            "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "thinking"
+        ) && api_pricing::model_family(&lower) == api_pricing::model_family(base)
+    })
+}
+
+pub(crate) fn merge_antigravity_requests<'a>(
+    requests: impl IntoIterator<Item = &'a AntigravityRequest>,
+) -> Vec<AntigravityRequest> {
+    let mut sorted: Vec<_> = requests.into_iter().collect();
+    // Anchor complete identities before considering partial records that could match
+    // more than one attempt. Preserve source order for otherwise identical candidates.
+    sorted.sort_by_key(|r| std::cmp::Reverse((r.ids.count(), r.native_usage)));
+    let mut by_key: HashMap<AgyRequestKey<'_>, Vec<usize>> = HashMap::new();
+    let mut groups: Vec<AntigravityRequest> = Vec::new();
+    for request in sorted {
+        let candidate = request_keys(request)
+            .flat_map(|key| by_key.get(&key).into_iter().flatten().copied())
+            .filter(|&index| request.ids.compatible(&groups[index].ids))
+            .max_by_key(|&index| {
+                let matched_ids = request
+                    .ids
+                    .0
+                    .iter()
+                    .zip(&groups[index].ids.0)
+                    .filter(|(a, b)| a.is_some() && a == b)
+                    .count();
+                (matched_ids, std::cmp::Reverse(index))
+            });
+        let index = if let Some(index) = candidate {
+            let group = &mut groups[index];
+            for (target, source) in group.ids.0.iter_mut().zip(&request.ids.0) {
+                if target.is_none() {
+                    target.clone_from(source);
+                }
+            }
+            let quality = |r: &AntigravityRequest| {
+                (
+                    r.native_usage,
+                    r.totals
+                        .output_tokens
+                        .saturating_add(r.totals.reasoning_tokens),
+                    r.totals.total_tokens,
+                    r.visible_output,
+                )
+            };
+            if quality(request) > quality(group) {
+                group.totals.clone_from(&request.totals);
+                group.native_usage = request.native_usage;
+                group.visible_output = request.visible_output;
+            }
+            if (request.time_rank, std::cmp::Reverse(request.timestamp))
+                > (group.time_rank, std::cmp::Reverse(group.timestamp))
+            {
+                group.local_date = request.local_date;
+                group.timestamp = request.timestamp;
+                group.time_rank = request.time_rank;
+            }
+            let resolved_model =
+                api_pricing::is_missing_model(&group.model.to_ascii_lowercase(), "antigravity")
+                    && !api_pricing::is_missing_model(
+                        &request.model.to_ascii_lowercase(),
+                        "antigravity",
+                    );
+            let more_specific_model = group.model != request.model
+                && antigravity_model_has_effort(&request.model)
+                && !antigravity_model_has_effort(&group.model)
+                && api_pricing::model_family(&group.model)
+                    == api_pricing::model_family(&request.model);
+            if resolved_model || more_specific_model {
+                group.model.clone_from(&request.model);
+            }
+            if group.timing.is_none() {
+                group.timing = request.timing;
+            }
+            index
+        } else {
+            groups.push(request.clone());
+            groups.len() - 1
+        };
+
+        for key in request_keys(request) {
+            let candidates = by_key.entry(key).or_default();
+            if !candidates.contains(&index) {
+                candidates.push(index);
+            }
+        }
+    }
+    groups
 }
 
 enum ProtoVal<'a> {
@@ -351,38 +653,23 @@ fn resolve_antigravity_model(inner: &[(u64, ProtoVal<'_>)]) -> Option<String> {
 /// - tag 5: cache read tokens
 /// - tag 9: thinking / reasoning output tokens
 /// - tag 10: visible response output tokens
-fn parse_antigravity_step_usage(
-    usage_bytes: &[u8],
-) -> Option<(u64, u64, u64, Option<u64>, u64)> {
-    let f = parse_proto_fields(usage_bytes)?;
-    let prompt_input = safe_tok(find_varint(&f, 2));
-    let billed_output = safe_tok(find_varint(&f, 3));
-    let cache_write = safe_tok(find_varint(&f, 4));
-    let cache_read = safe_tok(find_varint(&f, 5));
-    let thinking = safe_tok(find_varint(&f, 9));
-    let response_output = safe_tok(find_varint(&f, 10));
-
-    if prompt_input.is_none()
-        && billed_output.is_none()
-        && cache_write.is_none()
-        && cache_read.is_none()
-        && thinking.is_none()
-        && response_output.is_none()
-    {
-        return None;
-    }
-
-    let uncached_input = prompt_input
-        .unwrap_or(0)
-        .saturating_add(cache_write.unwrap_or(0));
-    let cached_input = cache_read.unwrap_or(0);
-    Some((
-        uncached_input,
-        cached_input,
-        billed_output.unwrap_or(0),
-        response_output,
-        thinking.unwrap_or(0),
-    ))
+fn parse_antigravity_step_usage(usage_bytes: &[u8]) -> Option<AgyUsage> {
+    let fields = parse_proto_fields(usage_bytes)?;
+    let token = |tag| safe_tok(find_varint(&fields, tag));
+    let visible = token(10);
+    let totals = build_antigravity_totals(
+        token(2).unwrap_or(0).saturating_add(token(4).unwrap_or(0)),
+        token(5).unwrap_or(0),
+        token(3).unwrap_or(0),
+        visible,
+        token(9).unwrap_or(0),
+    )?;
+    Some(AgyUsage {
+        cache_write: Some(token(4).unwrap_or(0)),
+        ids: AgyUsageIds::from_fields(&fields),
+        totals,
+        visible_output: visible.is_some_and(|value| value > 0),
+    })
 }
 
 fn build_antigravity_totals(
@@ -390,337 +677,199 @@ fn build_antigravity_totals(
     cached_input: u64,
     billed_output: u64,
     text_output: Option<u64>,
-    reasoning_output: u64,
+    reasoning: u64,
 ) -> Option<TokenTotals> {
-    let (output, reasoning) = match text_output {
-        Some(vis) => (vis, reasoning_output),
-        None => {
-            let clamped_reasoning = reasoning_output.min(billed_output);
-            (billed_output.saturating_sub(clamped_reasoning), clamped_reasoning)
-        }
-    };
+    // Some incomplete attempts report only reasoning; others report billed output
+    // and omit visible output. Take the larger observed output without counting it twice.
+    let output = billed_output
+        .max(text_output.unwrap_or(0).saturating_add(reasoning))
+        .saturating_sub(reasoning);
     let total = uncached_input
         .saturating_add(cached_input)
         .saturating_add(output)
         .saturating_add(reasoning);
-    if total == 0 {
-        return None;
-    }
-    Some(TokenTotals {
+    (total > 0).then_some(TokenTotals {
         input_tokens: uncached_input,
         cached_input_tokens: cached_input,
         output_tokens: output,
         reasoning_tokens: reasoning,
         total_tokens: total,
         turns: 1,
+        api_estimate: Default::default(),
+        cache_write_tokens: None,
+        price_inputs: Vec::new(),
     })
 }
 
-/// Extract native usage metadata from Antigravity SQLite `gen_metadata.data` protobuf blobs.
+fn antigravity_attempts(
+    fields: &[(u64, ProtoVal<'_>)],
+    usage_tag: u64,
+    retry_tag: u64,
+) -> Vec<(usize, Option<DateTime<Utc>>, AgyUsage)> {
+    let mut attempts = Vec::new();
+    if let Some(usage) = find_bytes(fields, usage_tag).and_then(parse_antigravity_step_usage) {
+        attempts.push((0, None, usage));
+    }
+    for (index, retry) in fields
+        .iter()
+        .filter_map(|(tag, field)| match field {
+            ProtoVal::Bytes(bytes) if *tag == retry_tag => Some(*bytes),
+            _ => None,
+        })
+        .enumerate()
+    {
+        let Some(retry) = parse_proto_fields(retry) else {
+            continue;
+        };
+        if let Some(usage) = find_bytes(&retry, 2).and_then(parse_antigravity_step_usage) {
+            let timestamp = find_bytes(&retry, 7).and_then(parse_antigravity_timestamp);
+            attempts.push((index + 1, timestamp, usage));
+        }
+    }
+    attempts
+}
+
+/// Extract native use from the Antigravity SQLite generation envelope.
 fn extract_antigravity_gen_info(buf: &[u8]) -> Option<AgyGenInfo> {
     let root = parse_proto_fields(buf)?;
-    let f1 = find_bytes(&root, 1)?;
-    let inner = parse_proto_fields(f1)?;
-
-    let mut info = AgyGenInfo {
+    let inner = parse_proto_fields(find_bytes(&root, 1)?)?;
+    let last_step_index = inner.iter().find_map(|(number, field)| {
+        let ProtoVal::Bytes(bytes) = field else {
+            return None;
+        };
+        if *number != 20 {
+            return None;
+        }
+        let field = parse_proto_fields(bytes)?;
+        if find_bytes(&field, 1)? != b"last_step_index" {
+            return None;
+        }
+        std::str::from_utf8(find_bytes(&field, 2)?)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    });
+    let timestamp = find_bytes(&inner, 9)
+        .and_then(parse_proto_fields)
+        .and_then(|dates| find_bytes(&dates, 4).and_then(parse_antigravity_timestamp));
+    Some(AgyGenInfo {
         model: resolve_antigravity_model(&inner),
-        ..Default::default()
-    };
-
-    for (num, val) in &inner {
-        if *num != 20 {
-            continue;
-        }
-        let ProtoVal::Bytes(kv_bytes) = val else {
-            continue;
-        };
-        if let Some(kv) = parse_proto_fields(kv_bytes) {
-            if let (Some(k), Some(v)) = (find_bytes(&kv, 1), find_bytes(&kv, 2)) {
-                if k == b"last_step_index" {
-                    if let Ok(parsed) = String::from_utf8_lossy(v).trim().parse::<i64>() {
-                        info.last_step_index = Some(parsed);
-                    }
-                }
-            }
-        }
-    }
-
-    if let Some(f4_bytes) = find_bytes(&inner, 4) {
-        if let Some((uncached_input, cached_input, billed_output, text_output, reasoning_output)) =
-            parse_antigravity_step_usage(f4_bytes)
-        {
-            info.has_usage_metadata = true;
-            info.uncached_input = uncached_input;
-            info.cached_input = cached_input;
-            info.billed_output = billed_output;
-            info.text_output = text_output;
-            info.reasoning_output = reasoning_output;
-        }
-    }
-
-    if info.has_usage_metadata || info.model.is_some() {
-        Some(info)
-    } else {
-        None
-    }
+        last_step_index,
+        timestamp,
+        usages: antigravity_attempts(&inner, 4, 17),
+    })
 }
 
-fn has_active_wal_or_shm(path: &Path) -> bool {
-    let wal_or_shm_active = |p: &Path| {
-        let mut wal_os = p.as_os_str().to_os_string();
-        wal_os.push("-wal");
-        if fs::metadata(PathBuf::from(wal_os))
-            .map(|m| m.len() > 0)
-            .unwrap_or(false)
-        {
-            return true;
+fn parse_antigravity_timestamp(bytes: &[u8]) -> Option<DateTime<Utc>> {
+    let mut seconds = None;
+    let mut nanos = None;
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let (wire_tag, next) = decode_varint(bytes, offset)?;
+        let (value, next) = decode_varint(bytes, next)?;
+        match wire_tag {
+            8 if seconds.is_none() => seconds = Some(i64::try_from(value).ok()?),
+            16 if nanos.is_none() => nanos = Some(u32::try_from(value).ok()?),
+            _ => return None,
         }
-        let mut shm_os = p.as_os_str().to_os_string();
-        shm_os.push("-shm");
-        fs::metadata(PathBuf::from(shm_os)).is_ok()
-    };
-    if wal_or_shm_active(path) {
-        return true;
+        offset = next;
     }
-    path.canonicalize()
-        .ok()
-        .filter(|canonical| canonical != path)
-        .is_some_and(|canonical| wal_or_shm_active(&canonical))
-}
-
-fn encode_sqlite_file_uri(abs_path: &Path) -> Option<String> {
-    let raw = abs_path.to_str()?;
-    let normalized = raw.replace('\\', "/");
-    let mut uri = String::from("file://");
-    if !normalized.starts_with('/') {
-        uri.push('/');
-    }
-    for byte in normalized.bytes() {
-        match byte {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'~'
-            | b'/'
-            | b':' => uri.push(byte as char),
-            _ => uri.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    uri.push_str("?immutable=1");
-    Some(uri)
-}
-
-fn is_sqlite_retryable_read_err(err: &rusqlite::Error, is_immutable: bool) -> bool {
-    matches!(
-        err,
-        rusqlite::Error::SqliteFailure(e, _)
-            if matches!(
-                e.code,
-                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-            ) || (is_immutable && e.code == rusqlite::ErrorCode::DatabaseCorrupt)
-    )
-}
-
-fn open_antigravity_db_normal(db_path: &Path) -> Result<Connection, String> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(db_path, flags)
-        .map_err(|e| format!("Failed to open Antigravity DB {}: {e}", db_path.display()))?;
-    let _ = conn.busy_timeout(Duration::from_millis(500));
-    conn.prepare("SELECT 1 FROM sqlite_master LIMIT 1")
-        .map_err(|e| format!("Antigravity DB unreadable {}: {e}", db_path.display()))?;
-    Ok(conn)
-}
-
-/// Open an Antigravity conversation SQLite DB read-only.
-/// Uses `immutable=1` URI when no active `-wal` or `-shm` exists so SQLite never creates or
-/// touches `-wal`/`-shm` sibling files on read. Returns `(Connection, is_immutable)` so callers
-/// can retry via normal read-only open if a concurrent writer triggers `SQLITE_CORRUPT`.
-fn open_antigravity_db(db_path: &Path) -> Result<(Connection, bool), String> {
-    if !db_path.is_file() {
-        return Err(format!("Antigravity DB not found: {}", db_path.display()));
-    }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-
-    // Fast, side-effect-free path: when no active WAL/SHM exists, open with `immutable=1`
-    // first so SQLite NEVER creates/touches/deletes `-wal` or `-shm` files on read
-    // (preserving file mtime stamps for incremental indexing & avoiding disk writes).
-    if !has_active_wal_or_shm(db_path) {
-        let abs = if db_path.is_absolute() {
-            Some(db_path.to_path_buf())
-        } else {
-            std::env::current_dir().ok().map(|cwd| cwd.join(db_path))
-        };
-        if let Some(uri) = abs.as_deref().and_then(encode_sqlite_file_uri) {
-            if let Ok(conn) = Connection::open_with_flags(&uri, flags | OpenFlags::SQLITE_OPEN_URI) {
-                let _ = conn.busy_timeout(Duration::ZERO);
-                if conn.prepare("SELECT 1 FROM sqlite_master LIMIT 1").is_ok() {
-                    return Ok((conn, true));
-                }
-            }
-        }
-    }
-
-    Ok((open_antigravity_db_normal(db_path)?, false))
-}
-
-fn parse_proto_timestamp_local_date(ts_bytes: &[u8]) -> Option<NaiveDate> {
-    let fields = parse_proto_fields(ts_bytes)?;
-    let secs = find_varint(&fields, 1)? as i64;
-    if secs <= 0 {
+    let seconds = seconds?;
+    let nanos = nanos.unwrap_or(0);
+    if !(1_577_836_800..=4_102_444_800).contains(&seconds) || nanos >= 1_000_000_000 {
         return None;
     }
-    let nanos = find_varint(&fields, 2).unwrap_or(0).min(999_999_999) as u32;
-    DateTime::<Utc>::from_timestamp(secs, nanos).map(|dt| dt.with_timezone(&Local).date_naive())
+    Utc.timestamp_opt(seconds, nanos).single()
 }
 
-/// Primary Antigravity extraction path: reads completed planner steps (`step_type=15 AND status=3`)
-/// directly from `steps.metadata`, skipping forked steps (`source_session != session_id`) and
-/// joining `gen_metadata` by generation index for exact model attribution.
-fn read_antigravity_steps_table(
-    conn: &Connection,
-    session_uuid: &str,
-    gen_models: &HashMap<i64, String>,
-    is_immutable: bool,
-) -> Result<Option<Vec<AgyStepUsage>>, String> {
-    let mut stmt = match conn
-        .prepare("SELECT metadata FROM steps WHERE step_type=15 AND status=3 ORDER BY idx")
-    {
-        Ok(stmt) => stmt,
-        Err(e) if is_sqlite_retryable_read_err(&e, is_immutable) => {
-            return Err(format!("Antigravity steps prepare retryable: {e}"));
-        }
-        Err(_) => return Ok(None),
-    };
-    let rows = match stmt.query_map([], |row| row.get::<_, Option<Vec<u8>>>(0)) {
-        Ok(rows) => rows,
-        Err(e) if is_sqlite_retryable_read_err(&e, is_immutable) => {
-            return Err(format!("Antigravity steps query retryable: {e}"));
-        }
-        Err(_) => return Ok(None),
-    };
-
-    let mut out = Vec::new();
-    let mut saw_any_step_usage = false;
-
-    for row_res in rows {
-        let blob_opt = match row_res {
-            Ok(v) => v,
-            Err(e) if is_sqlite_retryable_read_err(&e, is_immutable) => {
-                return Err(format!("Antigravity steps row retryable: {e}"));
-            }
-            Err(_) => continue,
-        };
-        let Some(blob) = blob_opt else {
-            continue;
-        };
-        let Some(meta) = parse_proto_fields(&blob) else {
-            continue;
-        };
-        let Some(usage_bytes) = find_bytes(&meta, 9) else {
-            continue;
-        };
-        let Some((uncached_input, cached_input, billed_output, text_output, reasoning_output)) =
-            parse_antigravity_step_usage(usage_bytes)
-        else {
-            continue;
-        };
-        saw_any_step_usage = true;
-
-        // Skip forked steps replayed from another session.
-        let mut model: Option<String> = None;
-        if let Some(gen_ref_bytes) = find_bytes(&meta, 20) {
-            if let Some(gen_ref) = parse_proto_fields(gen_ref_bytes) {
-                if let Some(src_bytes) = find_bytes(&gen_ref, 4) {
-                    let src = String::from_utf8_lossy(src_bytes).trim().to_string();
-                    if !src.is_empty() && !src.eq_ignore_ascii_case(session_uuid) {
-                        continue;
-                    }
-                }
-                // Protobuf v3 omits scalar fields equal to default `0`, so an absent
-                // tag 3 inside `gen_ref` (tag 20) refers to generation index 0.
-                let gen_idx = find_varint(&gen_ref, 3).unwrap_or(0);
-                if let Ok(idx_i64) = i64::try_from(gen_idx) {
-                    model = gen_models.get(&idx_i64).cloned();
-                }
-            }
-        }
-
-        let Some(created_bytes) = find_bytes(&meta, 1) else {
-            continue;
-        };
-        let Some(local_date) = parse_proto_timestamp_local_date(created_bytes) else {
-            continue;
-        };
-        let Some(totals) = build_antigravity_totals(
-            uncached_input,
-            cached_input,
-            billed_output,
-            text_output,
-            reasoning_output,
-        ) else {
-            continue;
-        };
-
-        out.push(AgyStepUsage {
-            local_date,
-            model,
-            totals,
-        });
-    }
-
-    if saw_any_step_usage {
-        Ok(Some(out))
-    } else {
-        Ok(None)
-    }
+struct AgyStep {
+    index: i64,
+    step_type: i64,
+    generation: Option<i64>,
+    borrowed: bool,
+    date: Option<DateTime<Utc>>,
+    model: Option<String>,
+    usages: Vec<(usize, Option<DateTime<Utc>>, AgyUsage)>,
 }
 
-fn read_antigravity_gen_metadata(
+// An old session database may only have one of the two tables.
+fn read_antigravity_rows<T>(
     conn: &Connection,
-    is_immutable: bool,
-) -> Result<(HashMap<i64, String>, HashMap<i64, AgyGenInfo>), String> {
-    let mut gen_models = HashMap::new();
-    let mut step_map = HashMap::new();
-
-    let mut stmt = match conn.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx") {
-        Ok(stmt) => stmt,
-        Err(e) if is_sqlite_retryable_read_err(&e, is_immutable) => {
-            return Err(format!("Antigravity gen_metadata prepare retryable: {e}"));
-        }
-        Err(_) => return Ok((gen_models, step_map)),
+    sql: &str,
+    row: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, String> {
+    let mut statement = match conn.prepare(sql) {
+        Ok(statement) => statement,
+        Err(error) if error.to_string().contains("no such table") => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
     };
-    let rows = match stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))) {
-        Ok(rows) => rows,
-        Err(e) if is_sqlite_retryable_read_err(&e, is_immutable) => {
-            return Err(format!("Antigravity gen_metadata query retryable: {e}"));
-        }
-        Err(_) => return Ok((gen_models, step_map)),
-    };
-
-    for row_res in rows {
-        let (idx, blob) = match row_res {
-            Ok(pair) => pair,
-            Err(e) if is_sqlite_retryable_read_err(&e, is_immutable) => {
-                return Err(format!("Antigravity gen_metadata row retryable: {e}"));
-            }
-            Err(_) => continue,
-        };
-        if let Some(info) = extract_antigravity_gen_info(&blob) {
-            if let Some(ref m) = info.model {
-                gen_models.insert(idx, m.clone());
-            }
-            if info.has_usage_metadata {
-                if let Some(last_step) = info.last_step_index {
-                    step_map.insert(last_step + 1, info);
-                }
-            }
+    let rows = statement
+        .query_map([], row)
+        .map_err(|error| error.to_string())?;
+    let mut output = Vec::new();
+    for row in rows {
+        match row {
+            Ok(row) => output.push(row),
+            Err(error) => return Err(error.to_string()),
         }
     }
+    Ok(output)
+}
 
-    Ok((gen_models, step_map))
+fn read_antigravity_steps(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Vec<AgyStep>, String> {
+    let rows = read_antigravity_rows(
+        conn,
+        "SELECT idx, step_type, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx",
+        |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, Vec<u8>>(2)?)),
+    )?;
+    let mut steps = Vec::new();
+    for (index, step_type, blob) in rows {
+        let Some(fields) = parse_proto_fields(&blob) else {
+            continue;
+        };
+        let reference = find_bytes(&fields, 20).and_then(parse_proto_fields);
+        let generation = reference
+            .as_ref()
+            .and_then(|reference| i64::try_from(find_varint(reference, 3).unwrap_or(0)).ok());
+        let borrowed = reference
+            .as_ref()
+            .and_then(|reference| std::str::from_utf8(find_bytes(reference, 4)?).ok())
+            .is_some_and(|source| !source.is_empty() && !source.eq_ignore_ascii_case(session_id));
+        let model = find_bytes(&fields, 24)
+            .and_then(parse_proto_fields)
+            .and_then(|model| {
+                [12, 8]
+                    .into_iter()
+                    .filter_map(|tag| std::str::from_utf8(find_bytes(&model, tag)?).ok())
+                    .find(|name| {
+                        !name.is_empty()
+                            && !name.starts_with("model_")
+                            && !name.starts_with("model-")
+                            && !name.contains("orchestrator")
+                    })
+                    .map(str::to_owned)
+            });
+        let date = [8, 1]
+            .into_iter()
+            .find_map(|tag| find_bytes(&fields, tag).and_then(parse_antigravity_timestamp));
+        let usages = antigravity_attempts(&fields, 9, 28);
+        if !usages.is_empty() || generation.is_some() || step_type == 15 {
+            steps.push(AgyStep {
+                index,
+                step_type,
+                generation,
+                borrowed,
+                date,
+                model,
+                usages,
+            });
+        }
+    }
+    Ok(steps)
 }
 
 pub(crate) fn pretty_model_name(raw: &str) -> String {
@@ -734,12 +883,6 @@ pub(crate) fn pretty_model_name(raw: &str) -> String {
     }
     // Strip verbose prefixes/suffixes cleanly while keeping model family & variant recognizable
     s.strip_prefix("models/").unwrap_or(s).to_string()
-}
-
-fn parse_rfc3339_local_date(ts: &str) -> Option<NaiveDate> {
-    DateTime::parse_from_rfc3339(ts)
-        .ok()
-        .map(|dt| dt.with_timezone(&Local).date_naive())
 }
 
 fn file_recently_modified(path: &Path, cutoff: SystemTime) -> bool {
@@ -809,7 +952,7 @@ pub(crate) fn collect_antigravity_candidates(
     home: &Path,
     cutoff_sys: SystemTime,
 ) -> Vec<AntigravityCandidate> {
-    let mut seen_sessions: HashSet<String> = HashSet::new();
+    let mut seen_paths = HashSet::new();
     let mut worklist: Vec<AntigravityCandidate> = Vec::new();
 
     for base_dir in collect_antigravity_roots(home) {
@@ -876,14 +1019,15 @@ pub(crate) fn collect_antigravity_candidates(
                 continue;
             }
 
-            let uuid_key = uuid.to_ascii_lowercase();
-            if !seen_sessions.insert(uuid_key.clone()) {
+            let path = fs::canonicalize(&db_path).unwrap_or_else(|_| db_path.clone());
+            let key = path.to_string_lossy().into_owned();
+            if !seen_paths.insert(key.clone()) {
                 continue;
             }
 
             worklist.push(AntigravityCandidate {
                 uuid,
-                key: uuid_key,
+                key,
                 db_path,
                 wal_path,
                 transcript_full,
@@ -895,142 +1039,267 @@ pub(crate) fn collect_antigravity_candidates(
     worklist
 }
 
+#[derive(Default)]
+struct AgyTranscriptStep {
+    time: Option<DateTime<Utc>>,
+    model: Option<String>,
+    totals: Option<TokenTotals>,
+}
+
+fn antigravity_transcript_steps(full: &Path, compact: &Path) -> BTreeMap<i64, AgyTranscriptStep> {
+    let mut output = BTreeMap::new();
+    let transcript = fs::File::open(full).or_else(|_| fs::File::open(compact));
+    let Ok(transcript) = transcript else {
+        return output;
+    };
+    use std::io::BufRead;
+
+    for line in std::io::BufReader::new(transcript)
+        .lines()
+        .map_while(Result::ok)
+    {
+        if !line.contains("PLANNER_RESPONSE") {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if row.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE") {
+            continue;
+        }
+        let Some(index) = row.get("step_index").and_then(Value::as_i64) else {
+            continue;
+        };
+        let time = row
+            .get("created_at")
+            .and_then(Value::as_str)
+            .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+            .map(|value| value.with_timezone(&Utc));
+        let token = |key| safe_tok(row.get(key).and_then(Value::as_u64));
+        let totals = token("input_tokens")
+            .zip(token("cache_read_tokens"))
+            .zip(token("output_tokens"))
+            .and_then(|((input, cached), output)| {
+                build_antigravity_totals(input, cached, output, None, 0)
+            });
+        let entry = output
+            .entry(index)
+            .or_insert_with(AgyTranscriptStep::default);
+        if let Some(time) = time {
+            entry.time = Some(time);
+        }
+        if let Some(model) = row
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|m| !m.is_empty())
+        {
+            entry.model = Some(model.to_owned());
+        }
+        if totals.as_ref().is_some_and(|totals| {
+            entry
+                .totals
+                .as_ref()
+                .is_none_or(|old| totals.total_tokens >= old.total_tokens)
+        }) {
+            entry.totals = totals;
+        }
+    }
+    output
+}
+
+type AgyDatabaseRows = (BTreeMap<i64, AgyGenInfo>, Vec<AgyStep>);
+
+fn read_antigravity_session(
+    conn: &Connection,
+    uuid: &str,
+) -> Result<AgyDatabaseRows, String> {
+    let generations = read_antigravity_rows(
+        conn,
+        "SELECT idx, data FROM gen_metadata ORDER BY idx",
+        |row| Ok((row.get(0)?, row.get::<_, Vec<u8>>(1)?)),
+    )?
+    .into_iter()
+    .filter_map(|(index, bytes)| extract_antigravity_gen_info(&bytes).map(|record| (index, record)))
+    .collect();
+    let steps = read_antigravity_steps(conn, uuid)?;
+    Ok((generations, steps))
+}
+
 pub(crate) fn try_scan_single_antigravity_session(
     uuid: &str,
     db_path: &Path,
     transcript_full: &Path,
     transcript_compact: &Path,
     cutoff_date: NaiveDate,
-) -> Result<Vec<UsageEvent>, String> {
-    let mut out = Vec::new();
-    if !db_path.is_file() {
-        return Ok(out);
-    }
-    let (conn, is_immutable) = open_antigravity_db(db_path)?;
-    let read_from_conn = |c: &Connection, imm: bool| -> Result<(HashMap<i64, AgyGenInfo>, Option<Vec<AgyStepUsage>>), String> {
-        let (gen_models, step_map) = read_antigravity_gen_metadata(c, imm)?;
-        let steps = read_antigravity_steps_table(c, uuid, &gen_models, imm)?;
-        Ok((step_map, steps))
-    };
-    let (step_map, steps_opt) = match read_from_conn(&conn, is_immutable) {
-        Ok(res) => res,
-        Err(_) if is_immutable => {
-            drop(conn);
-            let normal = open_antigravity_db_normal(db_path)?;
-            read_from_conn(&normal, false)?
-        }
-        Err(e) => return Err(e),
+) -> Result<Vec<AntigravityRequest>, String> {
+    let transcript = antigravity_transcript_steps(transcript_full, transcript_compact);
+    let (generations, steps) = if db_path.try_exists().map_err(|e| e.to_string())? {
+        let conn = crate::log_db::open(db_path)?;
+        read_antigravity_session(&conn, uuid)?
+    } else {
+        (BTreeMap::new(), Vec::new())
     };
 
-    let mut current_model = String::from("antigravity");
-
-    // Preferred path: completed steps from SQLite `steps` table (fork-safe, per-step
-    // exact counters, works even when transcripts were not exported).
-    if let Some(steps) = steps_opt {
-        for step in steps {
-            if let Some(ref m) = step.model {
-                current_model = pretty_model_name(m);
-            }
-            if step.local_date < cutoff_date {
-                continue;
-            }
-            out.push(UsageEvent {
-                local_date: step.local_date,
-                source: "antigravity",
-                model: current_model.clone(),
-                totals: step.totals,
-            });
+    let mut requests = Vec::new();
+    let mut borrowed_steps = HashSet::new();
+    let mut borrowed_generations = HashSet::new();
+    let mut borrowed_ids = Vec::new();
+    let mut generation_steps = HashMap::new();
+    let mut step_dates = HashMap::new();
+    let mut represented_steps = HashSet::new();
+    for step in steps {
+        if step.borrowed {
+            borrowed_steps.insert(step.index);
+            borrowed_generations.extend(step.generation);
+            borrowed_ids.extend(
+                step.usages
+                    .into_iter()
+                    .filter_map(|(_, _, usage)| (usage.ids.count() > 0).then_some(usage.ids)),
+            );
+            continue;
         }
-    } else if !step_map.is_empty() {
-        // Legacy fallback: join transcript_full.jsonl (preferred) or transcript.jsonl
-        // with `gen_metadata`, keeping the latest completed entry per `step_index`.
-        let transcript_path = if transcript_full.is_file() {
-            transcript_full
-        } else if transcript_compact.is_file() {
-            transcript_compact
-        } else {
-            return Ok(out);
-        };
-        let Ok(raw) = fs::read_to_string(transcript_path) else {
-            return Ok(out);
-        };
-
-        let mut latest_by_step: BTreeMap<i64, NaiveDate> = BTreeMap::new();
-        for line in raw.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || !trimmed.contains("PLANNER_RESPONSE") {
-                continue;
-            }
-            let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
-                continue;
-            };
-            if v.get("type").and_then(Value::as_str) != Some("PLANNER_RESPONSE") {
-                continue;
-            }
-            if let Some(status) = v.get("status").and_then(Value::as_str) {
-                if status != "DONE" {
-                    continue;
-                }
-            }
-            let Some(step_idx) = v.get("step_index").and_then(Value::as_i64) else {
-                continue;
-            };
-            let Some(ts) = v.get("created_at").and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(local_date) = parse_rfc3339_local_date(ts) else {
-                continue;
-            };
-            latest_by_step.insert(step_idx, local_date);
+        if let Some(index) = step.generation {
+            generation_steps
+                .entry(index)
+                .and_modify(|previous| *previous = None)
+                .or_insert(Some(step.index));
         }
-
-        for (step_idx, local_date) in latest_by_step {
-            let Some(turn) = step_map.get(&step_idx) else {
-                continue;
-            };
-            if let Some(ref m) = turn.model {
-                current_model = pretty_model_name(m);
-            }
-            if local_date < cutoff_date {
-                continue;
-            }
-            let Some(totals) = build_antigravity_totals(
-                turn.uncached_input,
-                turn.cached_input,
-                turn.billed_output,
-                turn.text_output,
-                turn.reasoning_output,
-            ) else {
-                continue;
-            };
-
-            out.push(UsageEvent {
-                local_date,
-                source: "antigravity",
-                model: current_model.clone(),
-                totals,
+        let generation = step.generation.and_then(|index| generations.get(&index));
+        let context = transcript.get(&step.index);
+        let date = step
+            .date
+            .map(|time| (time, 3))
+            .or_else(|| context.and_then(|row| row.time).map(|time| (time, 2)))
+            .or_else(|| {
+                generation
+                    .and_then(|row| row.timestamp)
+                    .map(|time| (time, 1))
             });
+        if let Some(date) = date {
+            step_dates.insert(step.index, date);
+        }
+        let generated_model = generation.and_then(|row| row.model.as_ref());
+        let model = match (step.model, generated_model) {
+            (Some(step_model), Some(generated_model))
+                if api_pricing::model_family(&step_model)
+                    == api_pricing::model_family(generated_model)
+                    && (antigravity_model_has_effort(generated_model)
+                        || !antigravity_model_has_effort(&step_model)) =>
+            {
+                // The generation metadata carries this request's reasoning tier.
+                Some(generated_model.clone())
+            }
+            (Some(step_model), _)
+                if !api_pricing::is_missing_model(
+                    &step_model.to_ascii_lowercase(),
+                    "antigravity",
+                ) =>
+            {
+                Some(step_model)
+            }
+            (step_model, model) => model
+                .cloned()
+                .or_else(|| context.and_then(|row| row.model.clone()))
+                .or(step_model),
+        };
+        for (attempt, own_time, usage) in step.usages {
+            if attempt == 0 && step.step_type != 15 && usage.ids.count() == 0 {
+                continue;
+            }
+            let Some(time) = own_time.map(|time| (time, 4)).or(date) else {
+                continue;
+            };
+            if attempt == 0 {
+                represented_steps.insert(step.index);
+            }
+            requests.push(AntigravityRequest::new(
+                uuid,
+                (Some(step.index), attempt),
+                time,
+                model.as_deref(),
+                usage,
+                true,
+            ));
         }
     }
 
-    Ok(out)
-}
+    for (index, generation) in generations {
+        if borrowed_generations.contains(&index) && !generation_steps.contains_key(&index) {
+            continue;
+        }
+        let step = generation_steps.get(&index).copied().flatten().or_else(|| {
+            generation
+                .last_step_index
+                .and_then(|index| index.checked_add(1))
+        });
+        if step.is_some_and(|step| borrowed_steps.contains(&step)) {
+            continue;
+        }
+        let context = step.and_then(|step| transcript.get(&step));
+        let date = generation
+            .timestamp
+            .map(|time| (time, 3))
+            .or_else(|| step.and_then(|step| step_dates.get(&step).copied()))
+            .or_else(|| context.and_then(|row| row.time).map(|time| (time, 2)));
+        for (attempt, own_time, usage) in generation.usages {
+            if borrowed_ids.iter().any(|ids| {
+                ids.compatible(&usage.ids)
+                    && ids
+                        .0
+                        .iter()
+                        .zip(&usage.ids.0)
+                        .any(|(a, b)| a.is_some() && a == b)
+            }) {
+                continue;
+            }
+            let Some(time) = own_time.map(|time| (time, 4)).or(date) else {
+                continue;
+            };
+            if attempt == 0 {
+                represented_steps.extend(step);
+            }
+            let model = generation
+                .model
+                .as_deref()
+                .or_else(|| context.and_then(|row| row.model.as_deref()));
+            let mut request = AntigravityRequest::new(
+                uuid,
+                (step, attempt),
+                time,
+                model,
+                usage,
+                true,
+            );
+            request.generation = Some(index);
+            requests.push(request);
+        }
+    }
 
-pub(crate) fn scan_single_antigravity_session(
-    uuid: &str,
-    db_path: &Path,
-    transcript_full: &Path,
-    transcript_compact: &Path,
-    cutoff_date: NaiveDate,
-) -> Vec<UsageEvent> {
-    try_scan_single_antigravity_session(
-        uuid,
-        db_path,
-        transcript_full,
-        transcript_compact,
-        cutoff_date,
-    )
-    .unwrap_or_default()
+    for (step, record) in transcript {
+        if borrowed_steps.contains(&step) || represented_steps.contains(&step) {
+            continue;
+        }
+        if let (Some(time), Some(totals)) = (record.time, record.totals) {
+            requests.push(AntigravityRequest::new(
+                uuid,
+                (Some(step), 0),
+                (time, 2),
+                record.model.as_deref(),
+                AgyUsage {
+                    cache_write: None,
+                    ids: AgyUsageIds::default(),
+                    totals,
+                    visible_output: false,
+                },
+                false,
+            ));
+        }
+    }
+    // Keep a small boundary margin so different encodings of the same timestamp can
+    // still be merged before the caller applies its exact reporting window.
+    let boundary = cutoff_date.pred_opt().unwrap_or(cutoff_date);
+    requests.retain(|request| request.local_date >= boundary);
+    Ok(requests)
 }
 
 fn scan_antigravity_sessions(
@@ -1040,71 +1309,55 @@ fn scan_antigravity_sessions(
     events: &mut Vec<UsageEvent>,
 ) -> u64 {
     let worklist = collect_antigravity_candidates(home, cutoff_sys);
-
     let worker_count = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .clamp(1, 4)
-        .min(worklist.len().max(1));
-
-    let mut sessions_counted: u64 = 0;
-
-    if worker_count <= 1 || worklist.len() < 8 {
-        for cand in &worklist {
-            let evs = scan_single_antigravity_session(
-                &cand.uuid,
-                &cand.db_path,
-                &cand.transcript_full,
-                &cand.transcript_compact,
-                cutoff_date,
-            );
-            if !evs.is_empty() {
-                sessions_counted += 1;
-                events.extend(evs);
-            }
-        }
-    } else {
-        let chunk_size = worklist.len().div_ceil(worker_count);
-        let parts: Vec<(u64, Vec<UsageEvent>)> = std::thread::scope(|s| {
-            let handles: Vec<_> = worklist
-                .chunks(chunk_size)
-                .map(|chunk| {
-                    s.spawn(move || {
-                        let mut local_sessions = 0u64;
-                        let mut local_events = Vec::new();
-                        for cand in chunk {
-                            let evs = scan_single_antigravity_session(
-                                &cand.uuid,
-                                &cand.db_path,
-                                &cand.transcript_full,
-                                &cand.transcript_compact,
+        .map_or(4, |n| n.get())
+        .clamp(1, 4);
+    if worklist.is_empty() {
+        return 0;
+    }
+    let chunk_size = worklist.len().div_ceil(worker_count);
+    let parts: Vec<Vec<AntigravityRequest>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = worklist
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .filter_map(|candidate| {
+                            try_scan_single_antigravity_session(
+                                &candidate.uuid,
+                                &candidate.db_path,
+                                &candidate.transcript_full,
+                                &candidate.transcript_compact,
                                 cutoff_date,
-                            );
-                            if !evs.is_empty() {
-                                local_sessions += 1;
-                                local_events.extend(evs);
-                            }
-                        }
-                        (local_sessions, local_events)
-                    })
+                            )
+                            .ok()
+                        })
+                        .flatten()
+                        .collect()
                 })
-                .collect();
-            handles
-                .into_iter()
-                .filter_map(|h| h.join().ok())
-                .collect()
-        });
-        for (s_cnt, evs) in parts {
-            sessions_counted += s_cnt;
-            events.extend(evs);
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok())
+            .collect()
+    });
+    let mut sessions = HashSet::new();
+    for request in merge_antigravity_requests(parts.iter().flatten()) {
+        if request.local_date >= cutoff_date {
+            sessions.insert(request.session_id.clone());
+            events.push(request.into_event());
         }
     }
-
-    sessions_counted
+    sessions.len() as u64
 }
 
 fn val_u64(obj: &Value, key: &str) -> u64 {
-    obj.get(key).and_then(Value::as_u64).unwrap_or(0)
+    obj.get(key)
+        .and_then(Value::as_u64)
+        .filter(|&count| count <= 1_000_000_000)
+        .unwrap_or(0)
 }
 
 fn is_gemini_session_file(path: &Path) -> bool {
@@ -1121,12 +1374,14 @@ fn is_gemini_session_file(path: &Path) -> bool {
     }
 }
 
+#[cfg(test)]
 #[derive(Default)]
 struct GeminiMessageLog {
     messages: Vec<Value>,
     index: HashMap<String, usize>,
 }
 
+#[cfg(test)]
 impl GeminiMessageLog {
     fn upsert(&mut self, msg: Value) {
         let Some(id) = msg.get("id").and_then(Value::as_str).map(str::to_string) else {
@@ -1158,6 +1413,7 @@ impl GeminiMessageLog {
 
 /// Parse either a legacy Gemini CLI `session-*.json` document or a modern `session-*.jsonl`
 /// append-only log (supporting `$set`, `$rewindTo`, and per-`id` message upserts).
+#[cfg(test)]
 pub(crate) fn parse_gemini_session_document(data: &str) -> Option<Value> {
     if let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(data) {
         map.entry("messages")
@@ -1200,8 +1456,128 @@ pub(crate) fn parse_gemini_session_document(data: &str) -> Option<Value> {
     Some(Value::Object(metadata))
 }
 
+fn gemini_usage_totals(message: &Value) -> Option<TokenTotals> {
+    let tokens = message.get("tokens").filter(|tokens| tokens.is_object())?;
+    let raw_input = val_u64(tokens, "input");
+    let cached = val_u64(tokens, "cached").min(raw_input);
+    let output = val_u64(tokens, "output");
+    let reasoning = val_u64(tokens, "thoughts");
+    let total = raw_input.saturating_add(output).saturating_add(reasoning);
+    let tool = val_u64(tokens, "tool");
+    let reported = val_u64(tokens, "total");
+    let extra_input = if total == 0 {
+        tool.max(reported)
+    } else if reported > total && total.saturating_add(tool) == reported {
+        tool
+    } else {
+        0
+    };
+    let total = total.saturating_add(extra_input);
+    (total > 0).then_some(TokenTotals {
+        input_tokens: raw_input.saturating_sub(cached).saturating_add(extra_input),
+        cached_input_tokens: cached,
+        output_tokens: output,
+        reasoning_tokens: reasoning,
+        total_tokens: total,
+        turns: 1,
+        api_estimate: Default::default(),
+        cache_write_tokens: None,
+        price_inputs: Vec::new(),
+    })
+}
+
+#[derive(Default)]
+struct GeminiUsageHistory {
+    messages: Vec<Value>,
+    positions: HashMap<String, usize>,
+}
+
+impl GeminiUsageHistory {
+    fn record(&mut self, message: Value) {
+        let Some(usage) = gemini_usage_totals(&message) else {
+            return;
+        };
+        let id = message
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("id:{id}"))
+            .or_else(|| {
+                // A legacy snapshot can repeat the same anonymous message in a reset.
+                let timestamp = message.get("timestamp")?.as_str()?;
+                let model = message.get("model").and_then(Value::as_str).unwrap_or("");
+                Some(format!(
+                    "snapshot:{timestamp}:{model}:{}",
+                    message.get("tokens")?
+                ))
+            });
+        if let Some(id) = id {
+            if let Some(&position) = self.positions.get(&id) {
+                let old = &mut self.messages[position];
+                if usage.total_tokens
+                    > gemini_usage_totals(old).map_or(0, |totals| totals.total_tokens)
+                {
+                    *old = message;
+                }
+                return;
+            }
+            self.positions.insert(id, self.messages.len());
+        }
+        self.messages.push(message);
+    }
+}
+
+// Rewind and set change the visible chat. They cannot reverse requests already made.
+fn parse_gemini_usage_document(data: &str) -> std::io::Result<(String, Vec<Value>)> {
+    let mut history = GeminiUsageHistory::default();
+    let mut session_id = String::new();
+    let mut record = |mut row: Value| {
+        if let Some(set) = row.get_mut("$set") {
+            row = set.take();
+        }
+        if let Some(id) = row
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            session_id = id.to_owned();
+        }
+        if let Some(messages) = row
+            .get_mut("messages")
+            .and_then(Value::as_array_mut)
+            .map(std::mem::take)
+        {
+            for message in messages {
+                history.record(message);
+            }
+        } else if row.get("tokens").is_some() {
+            history.record(row);
+        }
+    };
+    if let Ok(json) = serde_json::from_str(data) {
+        record(json);
+    } else {
+        let mut read_object = false;
+        for line in data.lines() {
+            if let Ok(row @ Value::Object(_)) = serde_json::from_str(line) {
+                record(row);
+                read_object = true;
+            }
+        }
+        if !read_object && !data.trim().is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "No valid Gemini session records",
+            ));
+        }
+    }
+    Ok((session_id, history.messages))
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct GeminiParsedTurn {
+    pub ts_ms: i64,
     pub local_date: NaiveDate,
     pub msg_id: Option<String>,
     pub model: String,
@@ -1237,22 +1613,15 @@ pub(crate) fn parse_gemini_candidate_file(
     path: &Path,
     cutoff_date: NaiveDate,
 ) -> (String, Vec<GeminiParsedTurn>) {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return (String::new(), Vec::new());
-    };
-    let Some(root) = parse_gemini_session_document(&raw) else {
-        return (String::new(), Vec::new());
-    };
-    let session_id = root
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-    let Some(messages) = root.get("messages").and_then(Value::as_array) else {
-        return (session_id, Vec::new());
-    };
+    try_parse_gemini_candidate_file(path, cutoff_date).unwrap_or_default()
+}
 
+pub(crate) fn try_parse_gemini_candidate_file(
+    path: &Path,
+    cutoff_date: NaiveDate,
+) -> std::io::Result<(String, Vec<GeminiParsedTurn>)> {
+    let raw = fs::read_to_string(path)?;
+    let (session_id, messages) = parse_gemini_usage_document(&raw)?;
     let mut turns = Vec::new();
     let mut last_model = String::from("gemini");
 
@@ -1267,7 +1636,7 @@ pub(crate) fn parse_gemini_candidate_file(
                 last_model = pretty_model_name(m);
             }
         }
-        let Some(tok) = msg.get("tokens").filter(|v| v.is_object()) else {
+        let Some(totals) = gemini_usage_totals(&msg) else {
             continue;
         };
         let msg_id = msg
@@ -1279,47 +1648,24 @@ pub(crate) fn parse_gemini_candidate_file(
         let Some(ts) = msg.get("timestamp").and_then(Value::as_str) else {
             continue;
         };
-        let Some(local_date) = parse_rfc3339_local_date(ts) else {
+        let Ok(timestamp) = DateTime::parse_from_rfc3339(ts) else {
             continue;
         };
+        let local_date = timestamp.with_timezone(&Local).date_naive();
         if local_date < cutoff_date {
             continue;
         }
 
-        let raw_input = val_u64(tok, "input");
-        let cached = val_u64(tok, "cached").min(raw_input);
-        let mut uncached_input = raw_input.saturating_sub(cached);
-        let output = val_u64(tok, "output");
-        let reasoning = val_u64(tok, "thoughts");
-        let mut total = uncached_input
-            .saturating_add(cached)
-            .saturating_add(output)
-            .saturating_add(reasoning);
-        if total == 0 {
-            let fallback = val_u64(tok, "tool").max(val_u64(tok, "total"));
-            if fallback == 0 {
-                continue;
-            }
-            uncached_input = fallback;
-            total = fallback;
-        }
-
         turns.push(GeminiParsedTurn {
+            ts_ms: timestamp.timestamp_millis(),
             local_date,
             msg_id,
             model: last_model.clone(),
-            totals: TokenTotals {
-                input_tokens: uncached_input,
-                cached_input_tokens: cached,
-                output_tokens: output,
-                reasoning_tokens: reasoning,
-                total_tokens: total,
-                turns: 1,
-            },
+            totals: totals,
         });
     }
 
-    (session_id, turns)
+    Ok((session_id, turns))
 }
 
 fn scan_gemini_cli_sessions(
@@ -1328,38 +1674,66 @@ fn scan_gemini_cli_sessions(
     cutoff_sys: SystemTime,
     events: &mut Vec<UsageEvent>,
 ) -> u64 {
-    let files = collect_gemini_candidates(home, cutoff_sys);
-    let mut sessions_counted: u64 = 0;
-    let mut seen_msg_keys: HashSet<(String, String)> = HashSet::new();
-
-    for path in files {
-        let (session_id, turns) = parse_gemini_candidate_file(&path, cutoff_date);
-        let mut session_has_event = false;
-        for turn in turns {
-            if let Some(msg_id) = turn.msg_id {
-                if !session_id.is_empty()
-                    && !seen_msg_keys.insert((session_id.clone(), msg_id))
-                {
-                    continue;
+    let mut sessions = HashSet::new();
+    let mut by_message: HashMap<(String, String), GeminiParsedTurn> = HashMap::new();
+    let mut unique = Vec::new();
+    for path in collect_gemini_candidates(home, cutoff_sys) {
+        let (session, turns) =
+            parse_gemini_candidate_file(&path, cutoff_date.pred_opt().unwrap_or(cutoff_date));
+        let session = if session.is_empty() {
+            path.to_string_lossy().into_owned()
+        } else {
+            session
+        };
+        for mut turn in turns {
+            if let Some(msg_id) = turn.msg_id.take() {
+                let winner = by_message.entry((session.clone(), msg_id));
+                match winner {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(turn);
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        if turn.totals.total_tokens > entry.get().totals.total_tokens {
+                            entry.insert(turn);
+                        }
+                    }
                 }
+            } else {
+                unique.push((session.clone(), turn));
             }
-            session_has_event = true;
-            events.push(UsageEvent {
-                local_date: turn.local_date,
-                source: "gemini",
-                model: turn.model,
-                totals: turn.totals,
-            });
-        }
-        if session_has_event {
-            sessions_counted += 1;
         }
     }
-
-    sessions_counted
+    for (session, turn) in unique.into_iter().chain(
+        by_message
+            .into_iter()
+            .map(|((session, _), turn)| (session, turn)),
+    ) {
+        if turn.local_date < cutoff_date {
+            continue;
+        }
+        sessions.insert(session);
+        events.push(UsageEvent {
+            local_date: turn.local_date,
+            source: "gemini",
+            model: turn.model,
+            totals: turn.totals,
+        });
+    }
+    sessions.len() as u64
 }
 
 pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64) -> RangeUsageSummary {
+    let limit = if days > SCAN_DAYS { 12 } else { 8 };
+    aggregate_model_range(events, today, days, limit)
+}
+
+/// The scrollable ranking needs all rows. Keep the compact overview's per-source limit.
+pub(crate) fn aggregate_model_range(
+    events: &[UsageEvent],
+    today: NaiveDate,
+    days: i64,
+    per_source_limit: usize,
+) -> RangeUsageSummary {
     let start_date = today - ChronoDuration::days(days - 1);
     let mut totals = TokenTotals::default();
     let mut antigravity = TokenTotals::default();
@@ -1374,6 +1748,7 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
     let mut trae = TokenTotals::default();
     let mut commandcode = TokenTotals::default();
     let mut by_model: HashMap<(String, String), TokenTotals> = HashMap::new();
+    let mut vendor_totals = VendorTotals::new();
     let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 11]> = BTreeMap::new();
 
     for d in 0..days {
@@ -1386,6 +1761,14 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
             continue;
         }
         totals.add(&ev.totals);
+        if per_source_limit == usize::MAX {
+            record_vendor(
+                &mut vendor_totals,
+                &ev.totals.api_estimate,
+                ev.totals.total_tokens,
+                ev.totals.turns,
+            );
+        }
         match ev.source {
             "antigravity" => antigravity.add(&ev.totals),
             "gemini" => gemini.add(&ev.totals),
@@ -1401,7 +1784,7 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
             _ => {}
         }
         by_model
-            .entry((ev.source.to_string(), ev.model.clone()))
+            .entry((ev.source.to_string(), api_pricing::model_family(&ev.model).into_owned()))
             .or_default()
             .add(&ev.totals);
 
@@ -1435,7 +1818,6 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
             });
     }
 
-    let per_source_limit = if days > SCAN_DAYS { 12 } else { 8 };
     let mut models: Vec<ModelUsageRow> = Vec::new();
     for mut rows in by_source_models.into_values() {
         rows.sort_by(|a, b| {
@@ -1518,6 +1900,7 @@ pub(crate) fn aggregate_range(events: &[UsageEvent], today: NaiveDate, days: i64
         .collect();
 
     RangeUsageSummary {
+        vendor_totals,
         totals,
         antigravity,
         gemini,
@@ -1651,6 +2034,9 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: None,
+                            price_inputs: Vec::new(),
                         },
                     });
                 }
@@ -1674,7 +2060,10 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
-                        },
+                            api_estimate: Default::default(),
+                            cache_write_tokens: None,
+                            price_inputs: Vec::new(),
+                        }.with_cache_writes(Some(rec.cache_write_tokens)),
                     });
                 }
             }
@@ -1697,6 +2086,9 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: None,
+                            price_inputs: Vec::new(),
                         },
                     });
                 }
@@ -1720,6 +2112,9 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: Some(rec.cache_write_tokens),
+                            price_inputs: Vec::new(),
                         },
                     });
                 }
@@ -1743,6 +2138,9 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: Some(rec.cache_write_tokens),
+                            price_inputs: Vec::new(),
                         },
                     });
                 }
@@ -1766,6 +2164,9 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: Some(rec.cache_write_tokens),
+                            price_inputs: Vec::new(),
                         },
                     });
                 }
@@ -1789,6 +2190,9 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: Some(rec.cache_write_tokens),
+                            price_inputs: Vec::new(),
                         },
                     });
                 }
@@ -1812,6 +2216,9 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: None,
+                            price_inputs: Vec::new(),
                         },
                     });
                 }
@@ -1835,6 +2242,9 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: Some(rec.cache_write_tokens),
+                            price_inputs: Vec::new(),
                         },
                     });
                 }
@@ -1842,7 +2252,10 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
         }
     });
 
+    let catalog = api_pricing::current();
+    reprice_events(&mut events, &catalog);
     LocalTokenUsageReport {
+        pricing_version: catalog.cache_version(),
         provider_filter: filter.to_string(),
         scanned_at: Utc::now().to_rfc3339(),
         scan_duration_ms: started.elapsed().as_millis() as u64,
@@ -2208,6 +2621,9 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
                         reasoning_tokens: rec.reasoning_tokens,
                         total_tokens: rec.total_tokens,
                         turns: rec.turns,
+                        api_estimate: Default::default(),
+                        cache_write_tokens: None,
+                        price_inputs: Vec::new(),
                     },
                 });
             }
@@ -2228,7 +2644,10 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
                         reasoning_tokens: rec.reasoning_tokens,
                         total_tokens: rec.total_tokens,
                         turns: rec.turns,
-                    },
+                        api_estimate: Default::default(),
+                        cache_write_tokens: None,
+                        price_inputs: Vec::new(),
+                    }.with_cache_writes(Some(rec.cache_write_tokens)),
                 });
             }
         }
@@ -2248,6 +2667,9 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
                         reasoning_tokens: rec.reasoning_tokens,
                         total_tokens: rec.total_tokens,
                         turns: rec.turns,
+                        api_estimate: Default::default(),
+                        cache_write_tokens: None,
+                        price_inputs: Vec::new(),
                     },
                 });
             }
@@ -2268,6 +2690,9 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
                         reasoning_tokens: rec.reasoning_tokens,
                         total_tokens: rec.total_tokens,
                         turns: rec.turns,
+                        api_estimate: Default::default(),
+                        cache_write_tokens: Some(rec.cache_write_tokens),
+                        price_inputs: Vec::new(),
                     },
                 });
             }
@@ -2288,6 +2713,9 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
                         reasoning_tokens: rec.reasoning_tokens,
                         total_tokens: rec.total_tokens,
                         turns: rec.turns,
+                        api_estimate: Default::default(),
+                        cache_write_tokens: Some(rec.cache_write_tokens),
+                        price_inputs: Vec::new(),
                     },
                 });
             }
@@ -2308,6 +2736,9 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
                         reasoning_tokens: rec.reasoning_tokens,
                         total_tokens: rec.total_tokens,
                         turns: rec.turns,
+                        api_estimate: Default::default(),
+                        cache_write_tokens: Some(rec.cache_write_tokens),
+                        price_inputs: Vec::new(),
                     },
                 });
             }
@@ -2328,6 +2759,9 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
                         reasoning_tokens: rec.reasoning_tokens,
                         total_tokens: rec.total_tokens,
                         turns: rec.turns,
+                        api_estimate: Default::default(),
+                        cache_write_tokens: Some(rec.cache_write_tokens),
+                        price_inputs: Vec::new(),
                     },
                 });
             }
@@ -2348,6 +2782,9 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
                         reasoning_tokens: rec.reasoning_tokens,
                         total_tokens: rec.total_tokens,
                         turns: rec.turns,
+                        api_estimate: Default::default(),
+                        cache_write_tokens: None,
+                        price_inputs: Vec::new(),
                     },
                 });
             }
@@ -2368,13 +2805,19 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
                         reasoning_tokens: rec.reasoning_tokens,
                         total_tokens: rec.total_tokens,
                         turns: rec.turns,
+                        api_estimate: Default::default(),
+                        cache_write_tokens: Some(rec.cache_write_tokens),
+                        price_inputs: Vec::new(),
                     },
                 });
             }
         }
     });
 
+    let catalog = api_pricing::current();
+    reprice_events(&mut events, &catalog);
     HeatmapUsageReport {
+        pricing_version: catalog.cache_version(),
         schema_version: HEATMAP_SCHEMA_VERSION,
         today: today.format("%Y-%m-%d").to_string(),
         days_scanned: HEATMAP_SCAN_DAYS as u32,
@@ -2448,20 +2891,8 @@ mod tests {
         // Orchestrator alias should resolve to concrete model name
         assert_eq!(info.model.as_deref(), Some("gemini-4-neon"));
         assert_eq!(info.last_step_index, Some(4));
-        // uncached_input = prompt(800) + cache_write(200) = 1000 (model enum 1532 ignored!)
-        assert_eq!(info.uncached_input, 1000);
-        assert_eq!(info.cached_input, 5000);
-        assert_eq!(info.text_output, Some(600));
-        assert_eq!(info.reasoning_output, 350);
-
-        let totals = build_antigravity_totals(
-            info.uncached_input,
-            info.cached_input,
-            info.billed_output,
-            info.text_output,
-            info.reasoning_output,
-        )
-        .expect("totals");
+        // The model enum does not contribute to usage.
+        let totals = &info.usages[0].2.totals;
         assert_eq!(totals.input_tokens, 1000);
         assert_eq!(totals.cached_input_tokens, 5000);
         assert_eq!(totals.output_tokens, 600);
@@ -2497,6 +2928,35 @@ mod tests {
     }
 
     #[test]
+    fn overview_merges_effort_variants_and_keeps_unpriced_usage_in_totals() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+        let mut events: Vec<_> = ["Gemini 4 Neon (High)", "gemini-4-neon-xhigh", "custom"].into_iter()
+            .map(|model| UsageEvent {
+                local_date: today,
+                model: model.into(),
+                source: "antigravity",
+                totals: TokenTotals {
+                    input_tokens: 1000,
+                    cached_input_tokens: 500,
+                    output_tokens: 40,
+                    total_tokens: 1540,
+                    turns: 1,
+                    ..Default::default()
+                },
+            })
+            .collect();
+        reprice_events(&mut events, &api_pricing::current());
+        let range = aggregate_range(&events, today, 1);
+        assert_eq!(range.totals.total_tokens, 4620);
+        assert_eq!(range.totals.turns, 3);
+        assert_eq!(range.totals.api_estimate.priced_requests, 2);
+        assert_eq!(range.models.len(), 2);
+        assert_eq!(range.models[0].model, "gemini-4-neon");
+        assert_eq!(range.models[0].totals.total_tokens, 3080);
+        assert_eq!(range.models[0].totals.api_estimate, range.totals.api_estimate);
+    }
+
+    #[test]
     fn aggregates_ranges_and_models_cleanly() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
         let events = vec![
@@ -2511,6 +2971,9 @@ mod tests {
                     reasoning_tokens: 200,
                     total_tokens: 5700,
                     turns: 1,
+                    api_estimate: Default::default(),
+                    cache_write_tokens: None,
+                    price_inputs: Vec::new(),
                 },
             },
             UsageEvent {
@@ -2524,6 +2987,9 @@ mod tests {
                     reasoning_tokens: 50,
                     total_tokens: 450,
                     turns: 1,
+                    api_estimate: Default::default(),
+                    cache_write_tokens: None,
+                    price_inputs: Vec::new(),
                 },
             },
         ];
@@ -2536,7 +3002,7 @@ mod tests {
         let r7 = aggregate_range(&events, today, 7);
         assert_eq!(r7.totals.total_tokens, 6150);
         assert_eq!(r7.models.len(), 2);
-        assert_eq!(r7.models[0].model, "gemini-4-neon-high");
+        assert_eq!(r7.models[0].model, "gemini-4-neon");
         assert_eq!(r7.daily.len(), 7);
     }
 
@@ -2562,6 +3028,9 @@ mod tests {
                     reasoning_tokens: 150,
                     total_tokens: 3300,
                     turns: 2,
+                    api_estimate: Default::default(),
+                    cache_write_tokens: None,
+                    price_inputs: Vec::new(),
                 },
             },
             UsageEvent {
@@ -2575,6 +3044,9 @@ mod tests {
                     reasoning_tokens: 100,
                     total_tokens: 2400,
                     turns: 1,
+                    api_estimate: Default::default(),
+                    cache_write_tokens: None,
+                    price_inputs: Vec::new(),
                 },
             },
         ];
@@ -2616,6 +3088,9 @@ mod tests {
                     reasoning_tokens: 0,
                     total_tokens: i * 1000,
                     turns: 1,
+                    api_estimate: Default::default(),
+                    cache_write_tokens: None,
+                    price_inputs: Vec::new(),
                 },
             });
         }
@@ -2631,12 +3106,20 @@ mod tests {
                     reasoning_tokens: 0,
                     total_tokens: tok,
                     turns: 1,
+                    api_estimate: Default::default(),
+                    cache_write_tokens: None,
+                    price_inputs: Vec::new(),
                 },
             });
         }
 
         let summary = aggregate_range(&events, today, 1);
         assert_eq!(summary.models.len(), 10);
+        let full = aggregate_model_range(&events, today, 1, usize::MAX);
+        assert_eq!(full.models.len(), 12);
+        assert_eq!(full.vendor_totals["missing"].total_tokens, full.totals.total_tokens);
+        assert_eq!(full.totals.total_tokens, summary.totals.total_tokens);
+        assert_eq!(full.models.last().unwrap().model, "claude-sonnet-4-6");
         let codex_models: Vec<_> = summary
             .models
             .iter()
@@ -2660,6 +3143,32 @@ mod tests {
     }
 
     #[test]
+    fn ranking_splits_a_single_models_usage_by_historical_price_source() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 12).unwrap();
+        let events = [("anthropic", 100), ("commandcode", 200)].map(|(source, cost)| UsageEvent {
+            local_date: today,
+            source: "commandcode",
+            model: "claude-opus-5-5".into(),
+            totals: TokenTotals {
+                turns: 1,
+                total_tokens: 50,
+                api_estimate: ApiEstimate {
+                    price_source: Some(Cow::Borrowed(source)),
+                    input_nanos: cost,
+                    priced_requests: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        });
+        let full = aggregate_model_range(&events, today, 1, usize::MAX);
+        assert_eq!(full.models.len(), 1);
+        assert_eq!(full.models[0].totals.api_estimate.input_nanos, 300);
+        assert_eq!(full.vendor_totals["anthropic"].api_estimate.input_nanos, 100);
+        assert_eq!(full.vendor_totals["commandcode"].api_estimate.input_nanos, 200);
+    }
+
+    #[test]
     fn aggregates_heatmap_daily_with_iso_dates_and_per_source_totals() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
         let events = vec![
@@ -2674,6 +3183,9 @@ mod tests {
                     reasoning_tokens: 300,
                     total_tokens: 11500,
                     turns: 4,
+                    api_estimate: Default::default(),
+                    cache_write_tokens: None,
+                    price_inputs: Vec::new(),
                 },
             },
             UsageEvent {
@@ -2687,6 +3199,9 @@ mod tests {
                     reasoning_tokens: 100,
                     total_tokens: 10500,
                     turns: 5,
+                    api_estimate: Default::default(),
+                    cache_write_tokens: None,
+                    price_inputs: Vec::new(),
                 },
             },
             UsageEvent {
@@ -2700,6 +3215,9 @@ mod tests {
                     reasoning_tokens: 0,
                     total_tokens: 2200,
                     turns: 2,
+                    api_estimate: Default::default(),
+                    cache_write_tokens: None,
+                    price_inputs: Vec::new(),
                 },
             },
             UsageEvent {
@@ -2713,6 +3231,9 @@ mod tests {
                     reasoning_tokens: 50,
                     total_tokens: 1150,
                     turns: 1,
+                    api_estimate: Default::default(),
+                    cache_write_tokens: None,
+                    price_inputs: Vec::new(),
                 },
             },
         ];
@@ -2871,6 +3392,285 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_attempts_merge_partial_identities_without_joining_conflicts() {
+        let mut time = Vec::new();
+        push_varint_field(1, Utc::now().timestamp() as u64, &mut time);
+        let ts = parse_antigravity_timestamp(&time).unwrap();
+        let attempt = |step, ids: [Option<&str>; 3], input, session| {
+            AntigravityRequest::new(
+                session,
+                (Some(step), 0),
+                (ts, 3),
+                Some("test-model"),
+                AgyUsage {
+                    cache_write: None,
+                    ids: AgyUsageIds(ids.map(|id| id.map(str::to_string))),
+                    totals: build_antigravity_totals(input, 0, 0, None, 25).unwrap(),
+                    visible_output: false,
+                },
+                true,
+            )
+        };
+        let mut rows = [
+            attempt(1, [Some("req-group"), Some("first"), None], 20, "parent"),
+            attempt(1, [Some("req-group"), Some("retry"), None], 70, "parent"),
+            attempt(
+                5,
+                [Some("req-group"), Some("first"), Some("trace-first")],
+                30,
+                "mirror",
+            ),
+            attempt(1, [Some("req-group"), None, None], 20, "mirror"),
+        ];
+        rows[0].model = "Gemini 4 Neon (High)".into();
+        rows[2].model = "gemini-4-neon".into();
+        let merged = merge_antigravity_requests(&rows);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(
+            merged.iter().map(|r| r.totals.total_tokens).sum::<u64>(),
+            150
+        );
+        assert!(merged.iter().all(|r| r.totals.reasoning_tokens == 25));
+        assert_eq!(merged[0].model, "Gemini 4 Neon (High)");
+
+        let mut invalid = Vec::new();
+        push_bytes_field(11, &[0xff, 0xff, 0xff, 0xff], &mut invalid);
+        push_bytes_field(12, b"unknown", &mut invalid);
+        push_bytes_field(7, b"0000", &mut invalid);
+        assert_eq!(
+            AgyUsageIds::from_fields(&parse_proto_fields(&invalid).unwrap()).count(),
+            0
+        );
+        push_varint_field(3, 1, &mut time);
+        assert!(parse_antigravity_timestamp(&time).is_none());
+        assert_eq!(
+            build_antigravity_totals(0, 0, 80, Some(0), 25)
+                .unwrap()
+                .output_tokens,
+            55
+        );
+    }
+
+    #[test]
+    fn antigravity_unfinished_attempts_and_retries_are_counted_once_and_forks_are_excluded() {
+        use crate::request_metrics::{RequestMetricsManager, RequestMetricsQuery};
+        use crate::token_index::ScanRoots;
+
+        let root = std::env::temp_dir().join(format!("vibebar-agy-retries-{}", std::process::id()));
+        let native = root.join(".gemini/antigravity");
+        let acp = root.join(".t3/userdata/providers/antigravity/demo/antigravity-acp");
+        let logs = native.join("brain/session/.system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::create_dir_all(native.join("conversations")).unwrap();
+        fs::create_dir_all(acp.join("conversations")).unwrap();
+        let db = native.join("conversations/session.db");
+        let transcript = logs.join("transcript.jsonl");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+             CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);",
+        ).unwrap();
+        let now = Utc::now();
+        let mut date = Vec::new();
+        push_varint_field(1, now.timestamp() as u64, &mut date);
+        let usage = |id: &[u8], input, reasoning| {
+            let mut buf = Vec::new();
+            push_bytes_field(11, id, &mut buf);
+            push_varint_field(2, input, &mut buf);
+            push_varint_field(9, reasoning, &mut buf);
+            buf
+        };
+        let primary = usage(b"primary-request", 100, 10);
+        let retry = usage(b"attempt-retried", 300, 20);
+        let inherited = usage(b"forked-request", 999, 0);
+        let mut retry_record = Vec::new();
+        push_bytes_field(2, &retry, &mut retry_record);
+        let generation = |primary: &[u8], retry: Option<&[u8]>| {
+            let mut inner = Vec::new();
+            let mut when = Vec::new();
+            push_bytes_field(4, &date, &mut when);
+            push_bytes_field(9, &when, &mut inner);
+            push_bytes_field(19, b"gemini-pro-orchestrator-neon", &mut inner);
+            push_bytes_field(4, primary, &mut inner);
+            let mut duration = Vec::new();
+            push_varint_field(1, 2, &mut duration);
+            push_bytes_field(11, &duration, &mut inner);
+            duration.clear();
+            push_varint_field(1, 5, &mut duration);
+            push_bytes_field(12, &duration, &mut inner);
+            if let Some(retry) = retry {
+                push_bytes_field(17, retry, &mut inner);
+            }
+            let mut root = Vec::new();
+            push_bytes_field(1, &inner, &mut root);
+            root
+        };
+        conn.execute(
+            "INSERT INTO gen_metadata VALUES (10, ?1)",
+            [generation(&primary, Some(&retry_record))],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO gen_metadata VALUES (12, ?1)",
+            [generation(&inherited, Some(&retry_record))],
+        )
+        .unwrap();
+        let step = |usage: &[u8], idx, parent: &[u8], retry: Option<&[u8]>| {
+            let mut reference = Vec::new();
+            push_varint_field(3, idx, &mut reference);
+            push_bytes_field(4, parent, &mut reference);
+            let mut row = Vec::new();
+            push_bytes_field(1, &date, &mut row);
+            push_bytes_field(9, usage, &mut row);
+            push_bytes_field(20, &reference, &mut row);
+            if let Some(retry) = retry {
+                push_bytes_field(28, retry, &mut row);
+            }
+            row
+        };
+        conn.execute(
+            "INSERT INTO steps VALUES (1, 15, 5, ?1)",
+            [step(&primary, 10, b"session", Some(&retry_record))],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO steps VALUES (2, 15, 3, ?1)",
+            [step(&inherited, 12, b"parent", None)],
+        )
+        .unwrap();
+        drop(conn);
+        fs::write(&transcript, serde_json::json!({
+            "type":"PLANNER_RESPONSE", "step_index":2,"status":"DONE",
+            "created_at":now.to_rfc3339(), "input_tokens":999,"cache_read_tokens":0,"output_tokens":0
+        }).to_string()).unwrap();
+        let rows = try_scan_single_antigravity_session(
+            "session",
+            &db,
+            &transcript,
+            &transcript,
+            now.with_timezone(&Local).date_naive(),
+        )
+        .unwrap();
+        let merged = merge_antigravity_requests(&rows);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(
+            merged.iter().map(|r| r.totals.total_tokens).sum::<u64>(),
+            430
+        );
+        assert!(merged.iter().all(|row| row.model == "gemini-4-neon"));
+
+        let replica = acp.join("conversations/session.db");
+        fs::copy(&db, &replica).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute("UPDATE steps SET status = 3 WHERE idx = 1", [])
+            .unwrap();
+        let mut stamp = Vec::new();
+        push_bytes_field(4, &date, &mut stamp);
+        let mut checkpoint = Vec::new();
+        push_bytes_field(9, &stamp, &mut checkpoint);
+        push_bytes_field(4, &usage(b"checkpoint-id", 600, 50), &mut checkpoint);
+        let mut checkpoint_blob = Vec::new();
+        push_bytes_field(1, &checkpoint, &mut checkpoint_blob);
+        conn.execute(
+            "INSERT INTO gen_metadata VALUES (13, ?1)",
+            [checkpoint_blob],
+        )
+        .unwrap();
+        drop(conn);
+
+        // The second scan must detect the transcript change after the hot-file grace period.
+        let modified = SystemTime::now() - Duration::from_secs(10);
+        for path in [&db, &replica, &transcript] {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(modified))
+                .unwrap();
+        }
+
+        let metrics_db = root.join("metrics.sqlite");
+        let query = RequestMetricsQuery {
+            provider: Some("antigravity".into()),
+            range: Some("7d".into()),
+            ..Default::default()
+        };
+        let scan = || {
+            RequestMetricsManager::with_config(metrics_db.clone(), ScanRoots::under_home(&root))
+                .query(&query)
+                .unwrap()
+        };
+        let report = scan();
+        assert_eq!(report.summary.total_requests, 3);
+        assert_eq!(
+            report.summary.api_estimate.priced_requests,
+            report.summary.total_requests
+        );
+        assert_eq!(report.summary.api_estimate.assumed_model_requests, 1);
+        assert_eq!(
+            report.rows.iter().map(|row| row.total_tokens).sum::<u64>(),
+            1080
+        );
+        let timings: Vec<_> = report
+            .rows
+            .iter()
+            .filter_map(|row| row.ttft_ms.zip(row.decode_ms))
+            .collect();
+        assert_eq!(timings, [(2000, 5000)]);
+        let mut summed_cost = crate::api_pricing::ApiEstimate::default();
+        for row in &report.rows {
+            summed_cost.add(&row.api_estimate);
+        }
+        assert_eq!(report.summary.api_estimate, summed_cost);
+
+        // Reparse transcript changes even when the DB itself is unchanged. Removing
+        // the duplicate ACP source must leave the original requests counted once.
+        let mut log = fs::read_to_string(&transcript).unwrap();
+        log.push('\n');
+        log.push_str(&serde_json::json!({
+            "type":"PLANNER_RESPONSE", "step_index":3, "created_at":now.to_rfc3339(),
+            "model":"gemini-4-neon", "input_tokens":20, "cache_read_tokens":0, "output_tokens":20
+        }).to_string());
+        fs::write(&transcript, log).unwrap();
+        fs::remove_file(replica).unwrap();
+        let updated = scan();
+        assert_eq!(updated.summary.total_requests, 4);
+        assert_eq!(
+            updated.rows.iter().map(|row| row.total_tokens).sum::<u64>(),
+            1120
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn gemini_usage_preserves_rewound_requests_and_the_most_complete_snapshot() {
+        let data = [
+            r#"{"sessionId":"usage-session"}"#,
+            r#"{"id":"m1","tokens":{"input":150,"output":10,"tool":50,"total":160}}"#,
+            r#"{"id":"m1","tokens":{"input":150,"output":20,"tool":50,"total":170}}"#,
+            r#"{"id":"m2","tokens":{"total":100}}"#,
+            r#"{"$rewindTo":"m2"}"#,
+            r#"{"$set":{"messages":[{"id":"m1","tokens":{"input":150,"output":10}},{"id":"m3","tokens":{"input":125,"output":25,"tool":20,"total":170}}]}}"#,
+        ].join("\n");
+        let (session, messages) = parse_gemini_usage_document(&data).unwrap();
+        assert_eq!(session, "usage-session");
+        assert_eq!(
+            messages
+                .iter()
+                .filter_map(gemini_usage_totals)
+                .map(|row| row.total_tokens)
+                .collect::<Vec<_>>(),
+            [170, 100, 170]
+        );
+        let current = parse_gemini_session_document(&data).unwrap();
+        assert!(current["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|msg| msg["id"] != "m2"));
+    }
+
+    #[test]
     fn gemini_cli_enforces_four_part_sum_invariant_for_tool_and_total_only_turns() {
         let tmp_dir = std::env::temp_dir().join(format!(
             "vibebar-gemini-sum-{}",
@@ -2914,12 +3714,12 @@ mod tests {
             );
         }
 
-        // m1: 400 uncached + 600 cached + 100 output + 40 reasoning = 1140
-        assert_eq!(turns[0].totals.input_tokens, 400);
+        // The reported total confirms these 250 tool-prompt tokens are additional.
+        assert_eq!(turns[0].totals.input_tokens, 650);
         assert_eq!(turns[0].totals.cached_input_tokens, 600);
         assert_eq!(turns[0].totals.output_tokens, 100);
         assert_eq!(turns[0].totals.reasoning_tokens, 40);
-        assert_eq!(turns[0].totals.total_tokens, 1140);
+        assert_eq!(turns[0].totals.total_tokens, 1390);
 
         // m2: tool-only remainder attributed into input_tokens
         assert_eq!(turns[1].totals.input_tokens, 250);

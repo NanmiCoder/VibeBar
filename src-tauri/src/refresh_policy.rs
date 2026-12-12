@@ -6,6 +6,7 @@ use std::time::SystemTime;
 
 pub const REFRESH_MODE_RANDOM: &str = "random";
 pub const REFRESH_MODE_FIXED: &str = "fixed";
+pub const REFRESH_MODE_LOCAL: &str = "local";
 pub const REFRESH_MODE_MANUAL: &str = "manual";
 
 pub const RANDOM_TIER_ACTIVE: &str = "active";
@@ -51,6 +52,7 @@ pub fn normalize_refresh_mode(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "fixed" => REFRESH_MODE_FIXED,
         "manual" => REFRESH_MODE_MANUAL,
+        "local" => REFRESH_MODE_LOCAL,
         _ => REFRESH_MODE_RANDOM,
     }
 }
@@ -258,6 +260,7 @@ mod tests {
 
     fn make_snap(five_hour_pct: f64, weekly_pct: f64, resets_in: &str) -> QuotaSnapshot {
         QuotaSnapshot {
+            account_observed_since_ms: None,
             provider: "antigravity".to_string(),
             source: "official_agy_cli_usage".to_string(),
             agy_binary: "/bin/agy".to_string(),
@@ -270,12 +273,14 @@ mod tests {
                 name: "GEMINI MODELS".to_string(),
                 models: vec![],
                 five_hour: Some(QuotaWindow {
+                    cycle: None,
                     remaining_percent: five_hour_pct,
                     used_percent: 100.0 - five_hour_pct,
                     status_text: format!("Refreshes in {resets_in}"),
                     resets_in: Some(resets_in.to_string()),
                 }),
                 weekly: Some(QuotaWindow {
+                    cycle: None,
                     remaining_percent: weekly_pct,
                     used_percent: 100.0 - weekly_pct,
                     status_text: "Refreshes in 3d".to_string(),

@@ -19,12 +19,13 @@
 //!   never double-counted.
 
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
-use rusqlite::{Connection, OpenFlags};
+#[cfg(test)]
+use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -34,18 +35,17 @@ use crate::codebuddy_quota::{
 };
 use crate::pty_quota::QuotaSnapshot;
 
-const MAX_JSONL_LINE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SANITY_TOKENS: u64 = 1_000_000_000;
 const MAX_SCAN_DEPTH: usize = 6;
 /// Cap accumulated context estimation at 2 MiB (~500K tokens) to avoid runaway estimates on huge tool logs.
 const MAX_ESTIMATED_CONTEXT_BYTES: usize = 2 * 1024 * 1024;
-const MIGRATION_SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(1500);
 
 pub const QODER_LOCAL_SOURCE: &str = "official_qoder_cli_local";
 const DEFAULT_MODEL_NAME: &str = "auto";
 
 #[derive(Debug, Clone)]
 pub struct QoderUsageRecord {
+    pub cache_write_tokens: u64,
     pub local_date: NaiveDate,
     pub model: String,
     pub input_tokens: u64,
@@ -95,12 +95,7 @@ impl QoderMigrationLedger {
             if !db_path.is_file() {
                 continue;
             }
-            let conn = Connection::open_with_flags(
-                db_path,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )
-            .map_err(|e| format!("open {}: {e}", db_path.display()))?;
-            let _ = conn.busy_timeout(MIGRATION_SQLITE_BUSY_TIMEOUT);
+            let conn = crate::log_db::open(db_path)?;
             let mut stmt = match conn.prepare(
                 "SELECT source_product, target_session_id, target_jsonl_path, imported_at, status, emitted_line_count FROM migration_ledger",
             ) {
@@ -490,6 +485,7 @@ pub fn fetch_qoder_quota(
                 ));
             };
             Ok(QuotaSnapshot {
+                account_observed_since_ms: None,
                 provider: "qoder".to_string(),
                 source: QODER_LOCAL_SOURCE.to_string(),
                 agy_binary: binary_display,
@@ -504,6 +500,7 @@ pub fn fetch_qoder_quota(
         Err(err) => {
             if !has_custom && has_local_qoder_logs() {
                 return Ok(QuotaSnapshot {
+                    account_observed_since_ms: None,
                     provider: "qoder".to_string(),
                     source: QODER_LOCAL_SOURCE.to_string(),
                     agy_binary: String::new(),
@@ -712,6 +709,7 @@ fn count_content_bytes(content: Option<&Value>) -> (usize, usize) {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct AuthoritativeUsage {
+    cache_write_tokens: u64,
     input_tokens: u64,
     cached_input_tokens: u64,
     output_tokens: u64,
@@ -761,6 +759,7 @@ fn extract_authoritative_usage(usage: &Value) -> Option<AuthoritativeUsage> {
             (candidates, thoughts)
         };
         let parsed = AuthoritativeUsage {
+            cache_write_tokens: 0,
             input_tokens,
             cached_input_tokens: cache_read,
             output_tokens,
@@ -874,6 +873,7 @@ fn extract_authoritative_usage(usage: &Value) -> Option<AuthoritativeUsage> {
     let output_tokens = raw_output.saturating_sub(reasoning_tokens);
 
     let parsed = AuthoritativeUsage {
+        cache_write_tokens: cache_write,
         input_tokens,
         cached_input_tokens: cache_read,
         output_tokens,
@@ -906,6 +906,7 @@ struct AssembledQoderTurn {
 
 impl AssembledQoderTurn {
     fn into_record(self) -> Option<(Option<String>, i64, QoderUsageRecord)> {
+        let cache_write_tokens = self.authoritative.as_ref().map_or(0, |usage| usage.cache_write_tokens);
         let (input_tokens, cached_input_tokens, output_tokens, reasoning_tokens) =
             if let Some(auth) = self.authoritative {
                 (
@@ -933,6 +934,7 @@ impl AssembledQoderTurn {
             self.dedup_key,
             self.ts_ms,
             QoderUsageRecord {
+                cache_write_tokens,
                 local_date: self.local_date,
                 model: self.model,
                 input_tokens,
@@ -949,15 +951,13 @@ impl AssembledQoderTurn {
 /// Core per-file parser for Qoder & Qoder CN JSONL transcripts, returning
 /// `(dedup_key, ts_ms, QoderUsageRecord)` records for both incremental token indexing and
 /// per-request telemetry.
-pub(crate) fn parse_qoder_jsonl_file_with_ts(
+pub(crate) fn try_parse_qoder_jsonl_file_with_ts(
     path: &Path,
     cutoff_date: Option<NaiveDate>,
     cutoff_ms: Option<i64>,
     ledger: &QoderMigrationLedger,
-) -> Vec<(Option<String>, i64, QoderUsageRecord)> {
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
+) -> std::io::Result<Vec<(Option<String>, i64, QoderUsageRecord)>> {
+    let file = fs::File::open(path)?;
     let migration_import = ledger.lookup_for_path(path);
     let fallback_ts_ms = fs::metadata(path)
         .ok()
@@ -977,25 +977,8 @@ pub(crate) fn parse_qoder_jsonl_file_with_ts(
     let mut turns: Vec<AssembledQoderTurn> = Vec::new();
     let mut turn_idx_by_key: HashMap<String, usize> = HashMap::new();
 
-    loop {
-        raw_line.clear();
-        let Ok(n) = (&mut reader)
-            .take((MAX_JSONL_LINE_BYTES + 1) as u64)
-            .read_until(b'\n', &mut raw_line)
-        else {
-            break;
-        };
-        if n == 0 {
-            break;
-        }
-        if raw_line.len() > MAX_JSONL_LINE_BYTES {
-            while !raw_line.ends_with(b"\n") {
-                raw_line.clear();
-                match (&mut reader).take(64 * 1024).read_until(b'\n', &mut raw_line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
+    while let Some(ok_len) = crate::request_metrics::try_read_capped_line(&mut reader, &mut raw_line)? {
+        if !ok_len {
             continue;
         }
         let Ok(line) = std::str::from_utf8(&raw_line) else {
@@ -1232,7 +1215,7 @@ pub(crate) fn parse_qoder_jsonl_file_with_ts(
             out.push(rec);
         }
     }
-    out
+    Ok(out)
 }
 
 pub(crate) fn parse_qoder_jsonl_file(
@@ -1240,10 +1223,20 @@ pub(crate) fn parse_qoder_jsonl_file(
     cutoff_date: NaiveDate,
     ledger: &QoderMigrationLedger,
 ) -> Vec<(Option<String>, QoderUsageRecord)> {
-    parse_qoder_jsonl_file_with_ts(path, Some(cutoff_date), None, ledger)
-        .into_iter()
-        .map(|(id, _ts, rec)| (id, rec))
-        .collect()
+    try_parse_qoder_jsonl_file(path, cutoff_date, ledger).unwrap_or_default()
+}
+
+pub(crate) fn try_parse_qoder_jsonl_file(
+    path: &Path,
+    cutoff_date: NaiveDate,
+    ledger: &QoderMigrationLedger,
+) -> std::io::Result<Vec<(Option<String>, QoderUsageRecord)>> {
+    Ok(
+        try_parse_qoder_jsonl_file_with_ts(path, Some(cutoff_date), None, ledger)?
+            .into_iter()
+            .map(|(id, _ts, rec)| (id, rec))
+            .collect(),
+    )
 }
 
 /// Collapse `<project>/<sessionId>.jsonl` and `<project>/<sessionId>/subagents/agent-*.jsonl`

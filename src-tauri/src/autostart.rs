@@ -217,7 +217,7 @@ fn should_reconcile_registered_path(registered: &Path, current_exe: &Path) -> bo
 /// executable path was moved or deleted (e.g. dragged from ~/Downloads to /Applications,
 /// or a Linux AppImage was replaced with a newer filename), refresh the entry so login
 /// launch keeps working without overwriting valid alternate installs or dev builds.
-#[cfg(not(debug_assertions))]
+#[cfg(all(not(debug_assertions), any(target_os = "macos", target_os = "linux")))]
 pub fn reconcile_stale_entry_if_needed() {
     let Ok(true) = is_enabled() else {
         return;
@@ -264,7 +264,7 @@ pub fn reconcile_stale_entry_if_needed() {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, not(any(target_os = "macos", target_os = "linux"))))]
 pub fn reconcile_stale_entry_if_needed() {}
 
 #[cfg(test)]

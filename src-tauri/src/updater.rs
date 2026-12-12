@@ -1,6 +1,6 @@
 use chrono::Utc;
 use semver::Version;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::env;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -9,7 +9,10 @@ use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use url::Url;
 
-pub const GITHUB_RELEASES_LATEST_URL: &str = "https://github.com/NanmiCoder/VibeBar/releases/latest";
+pub const GITHUB_RELEASES_LATEST_URL: &str =
+    "https://github.com/NanmiCoder/VibeBar/releases/latest";
+const PRICE_FEED_URL: &str =
+    "https://github.com/NanmiCoder/VibeBar/releases/download/pricing-feed/api-prices.json";
 const CHECK_TIMEOUT_SECS: u64 = 18;
 const DOWNLOAD_TIMEOUT_SECS: u64 = 300;
 const PROGRESS_EMIT_INTERVAL_MS: u64 = 120;
@@ -143,16 +146,15 @@ fn format_host_port(host: &str, port: &str) -> String {
     }
 }
 
-fn normalize_no_proxy_entries<'a>(raw_entries: impl IntoIterator<Item = &'a str>) -> Option<String> {
+fn normalize_no_proxy_entries<'a>(
+    raw_entries: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
     let mut cleaned: Vec<String> = Vec::new();
     for raw in raw_entries {
         for part in raw.split([',', ';']) {
             for token in part.split_whitespace() {
                 let trimmed = token.trim();
-                if trimmed.is_empty()
-                    || trimmed == "*"
-                    || trimmed.eq_ignore_ascii_case("<local>")
-                {
+                if trimmed.is_empty() || trimmed == "*" || trimmed.eq_ignore_ascii_case("<local>") {
                     continue;
                 }
                 if !cleaned
@@ -482,6 +484,45 @@ pub fn detect_system_proxy() -> Option<String> {
     detect_system_proxy_state().0
 }
 
+// Keep authentication available to the networking layer only. Never send
+// URL userinfo, paths or query strings to the webview.
+fn proxy_label(url: &Url) -> String {
+    let host = url.host().map(|h| h.to_string()).unwrap_or_default();
+    let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    format!("{}://{host}{port}", url.scheme())
+}
+
+fn display_proxy(raw: &str) -> Option<String> {
+    normalize_proxy_url(raw).ok().map(|url| proxy_label(&url))
+}
+
+pub(crate) fn proxy_contains_auth(raw: &str) -> bool {
+    raw.contains('@')
+        || normalize_proxy_url(raw).ok().is_some_and(|u| {
+            !u.username().is_empty()
+                || u.password().is_some()
+                || u.query().is_some()
+                || u.fragment().is_some()
+                || !matches!(u.path(), "" | "/")
+        })
+}
+
+pub(crate) fn redact_error(message: &str) -> String {
+    static AUTH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:https?|socks5h?)://[^\s]+").unwrap()
+    });
+    AUTH.replace_all(message, |caps: &regex::Captures<'_>| {
+        let raw = &caps[0];
+        if proxy_contains_auth(raw) && (raw.contains('@') || raw.contains('?') || raw.contains('#'))
+        {
+            display_proxy(raw).unwrap_or_else(|| "[redacted]".to_owned())
+        } else {
+            raw.to_owned()
+        }
+    })
+    .into_owned()
+}
+
 fn resolve_proxy_choice(
     mode: &str,
     custom_proxy: Option<&str>,
@@ -498,13 +539,13 @@ fn resolve_proxy_choice(
                         .to_string()
                 })?;
             let url = normalize_proxy_url(raw)?;
-            let display = url.to_string();
+            let display = proxy_label(&url);
             Ok((ProxyChoice::Explicit(url), Some(display)))
         }
         _ => {
             if let Some(sys) = detected_system {
                 if let Ok(url) = normalize_proxy_url(sys) {
-                    let display = url.to_string();
+                    let display = proxy_label(&url);
                     return Ok((ProxyChoice::Explicit(url), Some(display)));
                 }
             }
@@ -561,10 +602,25 @@ fn is_current_exe_non_updatable() -> bool {
     false
 }
 
-fn build_reqwest_client(choice: &ProxyChoice, timeout: Duration) -> Result<reqwest::Client, String> {
+fn build_reqwest_client(
+    choice: &ProxyChoice,
+    timeout: Duration,
+) -> Result<reqwest::Client, String> {
+    build_reqwest_client_with_redirects(choice, timeout, reqwest::redirect::Policy::none())
+}
+
+fn build_reqwest_client_with_redirects(
+    choice: &ProxyChoice,
+    timeout: Duration,
+    redirects: reqwest::redirect::Policy,
+) -> Result<reqwest::Client, String> {
+    // Pricing can run before the Tauri updater has initialized rustls.
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
     let mut builder = reqwest::Client::builder()
         .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(redirects)
         .user_agent(format!("VibeBar/{}", env!("CARGO_PKG_VERSION")));
 
     match choice {
@@ -582,6 +638,495 @@ fn build_reqwest_client(choice: &ProxyChoice, timeout: Duration) -> Result<reqwe
     builder
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))
+}
+
+use crate::api_pricing::documents::{self, Changes, Observation, Source};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PriceSourceStatus {
+    id: &'static str,
+    #[serde(flatten)]
+    details: crate::api_pricing::PriceSource,
+}
+
+#[derive(Clone, Serialize)]
+pub struct PriceSyncStatus {
+    state: &'static str,
+    revision: u64,
+    edition: String,
+    model_count: usize,
+    checked_at: Option<String>,
+    source_checked_at: Option<String>,
+    sources: Vec<PriceSourceStatus>,
+    scope: Option<&'static str>,
+    changes: Changes,
+}
+
+struct PriceAttempt {
+    state: &'static str,
+    checked_at: Option<String>,
+    scope: Option<&'static str>,
+    changes: Changes,
+}
+
+#[derive(Clone)]
+pub struct PriceSync {
+    attempt: Arc<Mutex<PriceAttempt>>,
+}
+
+impl Default for PriceSync {
+    fn default() -> Self {
+        Self {
+            attempt: Arc::new(Mutex::new(PriceAttempt {
+                state: "ready",
+                checked_at: None,
+                scope: None,
+                changes: Changes::default(),
+            })),
+        }
+    }
+}
+
+const DOCUMENT_LIMIT: usize = 10 * 1024 * 1024;
+
+fn decode_public_prices(bytes: &[u8]) -> Result<String, &'static str> {
+    use std::io::Read;
+    if bytes.len() > DOCUMENT_LIMIT {
+        return Err("parse_failed");
+    }
+    let mut text = String::new();
+    if bytes.starts_with(&[0x1f, 0x8b]) {
+        flate2::read::GzDecoder::new(bytes)
+            .take(DOCUMENT_LIMIT as u64 + 1)
+            .read_to_string(&mut text)
+            .map_err(|_| "parse_failed")?;
+    } else {
+        text.push_str(std::str::from_utf8(bytes).map_err(|_| "parse_failed")?);
+    }
+    if text.is_empty() || text.len() > DOCUMENT_LIMIT {
+        return Err("parse_failed");
+    }
+    Ok(text)
+}
+
+async fn fetch_price_page(
+    client: &reqwest::Client,
+    source: Source,
+) -> Result<Vec<u8>, &'static str> {
+    // Only these compile-time URLs, no redirects, cookies, credentials or local usage.
+    let request = || {
+        client
+            .get(source.url)
+            .header("Accept", "text/markdown,text/html;q=0.9")
+            .header("Accept-Encoding", "identity")
+            .header("User-Agent", "VibeBar public pricing catalog")
+            .send()
+    };
+    // Retry a transient gateway or connection failure once. A rate limit,
+    // redirect or denial must never trigger a second request.
+    let first = request().await;
+    let transient = match &first {
+        Err(err) => err.is_connect() && !err.is_timeout(),
+        Ok(resp) => {
+            matches!(resp.status().as_u16(), 502..=504)
+                && !resp.headers().contains_key(reqwest::header::RETRY_AFTER)
+        }
+    };
+    let mut response = if transient {
+        drop(first);
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        request().await
+    } else {
+        first
+    }
+    .map_err(|_| "stale")?;
+    if !response.status().is_success()
+        || response
+            .content_length()
+            .is_some_and(|n| n > DOCUMENT_LIMIT as u64)
+    {
+        return Err("stale");
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "stale")? {
+        if bytes.len().saturating_add(chunk.len()) > DOCUMENT_LIMIT {
+            return Err("parse_failed");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+async fn collect_public_prices(
+    choice: &ProxyChoice,
+    selected: Vec<Source>,
+) -> Result<Vec<Observation>, String> {
+    use futures_util::stream::{self, StreamExt};
+    let client = build_reqwest_client_with_redirects(
+        choice,
+        Duration::from_secs(CHECK_TIMEOUT_SECS),
+        reqwest::redirect::Policy::none(),
+    )?;
+    let jobs = stream::iter(selected).map(|source| {
+        let client = client.clone();
+        async move {
+            let result = match fetch_price_page(&client, source).await {
+                Ok(data) => tokio::task::spawn_blocking(move || {
+                    decode_public_prices(&data).and_then(|text| source.parse(&text).result)
+                })
+                .await
+                .unwrap_or(Err("parse_failed")),
+                Err(reason) => Err(reason),
+            };
+            Observation { source, result }
+        }
+    });
+    Ok(jobs.buffered(4).collect().await)
+}
+
+#[cfg(test)]
+#[test]
+fn price_client_can_start_before_the_app_updater() {
+    assert!(build_reqwest_client(&ProxyChoice::Direct, Duration::from_secs(1)).is_ok());
+}
+
+#[cfg(test)]
+#[test]
+fn accepts_plain_and_bounded_gzip_price_docs_only() {
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+    let gzip = |plain: &[u8]| {
+        let mut compressed = GzEncoder::new(Vec::new(), Compression::fast());
+        compressed.write_all(plain).unwrap();
+        compressed.finish().unwrap()
+    };
+    assert_eq!(decode_public_prices(b"Test"), Ok("Test".to_string()));
+    assert_eq!(
+        decode_public_prices(&gzip(b"Table")),
+        Ok("Table".to_string())
+    );
+    assert!(decode_public_prices(&gzip(&vec![b'x'; DOCUMENT_LIMIT + 1])).is_err());
+    assert!(decode_public_prices(&[0x1f, 0x8b]).is_err());
+    assert!(decode_public_prices(&[0xff]).is_err());
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Contacts allowlisted public pricing documents"]
+fn live_price_documents_smoke() {
+    tauri::async_runtime::block_on(async {
+        for scope in [Some("openai"), None] {
+            let selected = documents::select(scope).unwrap();
+            let pages = collect_public_prices(&ProxyChoice::SystemDefault, selected)
+                .await
+                .unwrap();
+            assert_eq!(
+                pages.len(),
+                if scope.is_some() {
+                    1
+                } else {
+                    documents::SOURCES.len()
+                }
+            );
+            let openai = pages.iter().find(|o| o.source.id == "openai").unwrap();
+            assert!(openai
+                .result
+                .as_ref()
+                .unwrap()
+                .contains_key("gpt-6.3-astra"));
+            for obs in &pages {
+                println!(
+                    "{} {:?}",
+                    obs.source.id,
+                    obs.result.as_ref().map(|r| r.len())
+                );
+            }
+            let mut catalog = (*crate::api_pricing::current()).clone();
+            let changes = catalog.apply_documents(pages, Utc::now());
+            println!(
+                "Verified {} reference {} failed {} changed {} added {:?}",
+                changes.verified, changes.reference, changes.failed, changes.changed, changes.added
+            );
+            for s in &catalog.sources {
+                if s.status != "ok" {
+                    println!("{} {}", s.name, s.status);
+                }
+            }
+            catalog.revision = catalog.revision.max(1);
+            let bytes = serde_json::to_vec_pretty(&catalog).unwrap();
+            crate::api_pricing::PriceCatalog::parse(&bytes).unwrap();
+            if scope.is_none() {
+                assert_eq!(changes.verified, 12);
+                assert_eq!(changes.reference, 3);
+            } else {
+                assert_eq!(changes.verified, 1);
+            }
+        }
+    });
+}
+
+fn official_price_cache_path() -> std::path::PathBuf {
+    crate::storage::app_data_dir().join("official-prices-v1.json")
+}
+
+fn read_limited(path: &Path, cap: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(cap as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() <= cap).then_some(bytes)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedPriceFeed {
+    payload: String,
+    signature: String,
+}
+
+const PRICE_ENVELOPE_LIMIT: usize = crate::api_pricing::MAX_CATALOG_BYTES * 2;
+
+fn price_cache_path() -> std::path::PathBuf {
+    crate::storage::app_data_dir().join("signed-api-prices-v1.json")
+}
+
+fn verify_price_feed(bytes: &[u8], key: &str) -> Result<crate::api_pricing::PriceCatalog, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use minisign_verify::{PublicKey, Signature};
+
+    if bytes.len() > PRICE_ENVELOPE_LIMIT {
+        return Err("Price feed is too large".into());
+    }
+    let feed: SignedPriceFeed = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let decode = |encoded: &str| {
+        let decoded = STANDARD.decode(encoded.trim()).map_err(|e| e.to_string())?;
+        String::from_utf8(decoded).map_err(|e| e.to_string())
+    };
+    let key = PublicKey::decode(&decode(key)?).map_err(|e| e.to_string())?;
+    let signature = Signature::decode(&decode(&feed.signature)?).map_err(|e| e.to_string())?;
+    key.verify(feed.payload.as_bytes(), &signature, true)
+        .map_err(|e| e.to_string())?;
+    crate::api_pricing::PriceCatalog::parse(feed.payload.as_bytes())
+}
+
+#[cfg(test)]
+#[test]
+fn verifies_signed_price_fixture_and_rejects_modified_payload() {
+    const PUBLIC_KEY: &str = include_str!("test-data/price-feed-public-key.txt");
+    let signed = include_bytes!("test-data/signed-price-feed.json");
+    let catalog = verify_price_feed(signed, PUBLIC_KEY).unwrap();
+    assert_eq!(catalog.revision, 42);
+    let modified = String::from_utf8_lossy(signed).replace("test-model", "another-model");
+    assert!(verify_price_feed(modified.as_bytes(), PUBLIC_KEY).is_err());
+    assert!(verify_price_feed(signed, "invalid-signing-key").is_err());
+}
+
+async fn download_price_feed(choice: &ProxyChoice) -> Result<Option<Vec<u8>>, String> {
+    let redirects = reqwest::redirect::Policy::custom(|attempt| {
+        let url = attempt.url();
+        if attempt.previous().len() > 3
+            || url.scheme() != "https"
+            || url.port().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || !matches!(
+                url.host_str(),
+                Some(
+                    "release-assets.githubusercontent.com"
+                        | "objects.githubusercontent.com"
+                        | "github-releases.githubusercontent.com"
+                )
+            )
+        {
+            return attempt.error("Unexpected GitHub price feed redirect");
+        }
+        attempt.follow()
+    });
+    let client = build_reqwest_client_with_redirects(
+        choice,
+        Duration::from_secs(CHECK_TIMEOUT_SECS),
+        redirects,
+    )?;
+    let mut response = client
+        .get(PRICE_FEED_URL)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    response = response.error_for_status().map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if bytes.len().saturating_add(chunk.len()) > PRICE_ENVELOPE_LIMIT {
+            return Err("Price feed is too large".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Some(bytes))
+}
+
+impl PriceSync {
+    pub fn load<R: Runtime>(app: &AppHandle<R>) {
+        // Signed releases remain independently verified. A document-derived cache
+        // never occupies the signed asset path or passes through its trust chain.
+        if let Some(key) = configured_pubkey(app) {
+            if let Some(bytes) = read_limited(&price_cache_path(), PRICE_ENVELOPE_LIMIT) {
+                if let Ok(catalog) = verify_price_feed(&bytes, &key) {
+                    if catalog.checked_at >= crate::api_pricing::current().checked_at
+                        && catalog.includes_models_of(&crate::api_pricing::current())
+                    {
+                        crate::api_pricing::adopt(catalog);
+                    }
+                }
+            }
+        }
+        if let Some(bytes) = read_limited(
+            &official_price_cache_path(),
+            crate::api_pricing::MAX_CATALOG_BYTES,
+        ) {
+            if let Ok(catalog) = crate::api_pricing::PriceCatalog::parse(&bytes) {
+                if catalog.checked_at >= crate::api_pricing::current().checked_at
+                    && catalog.includes_models_of(&crate::api_pricing::current())
+                {
+                    crate::api_pricing::adopt(catalog);
+                }
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> PriceSyncStatus {
+        let attempt = self.attempt.lock().unwrap();
+        let catalog = crate::api_pricing::current();
+        let sources = documents::SOURCES
+            .iter()
+            .map(|source| PriceSourceStatus {
+                id: source.id,
+                details: catalog
+                    .sources
+                    .iter()
+                    .find(|s| s.name == source.name)
+                    .cloned()
+                    .unwrap_or_else(|| crate::api_pricing::PriceSource {
+                        name: source.name.to_owned(),
+                        status: "stale".to_owned(),
+                        last_success_at: None,
+                        models: 0,
+                    }),
+            })
+            .collect();
+        PriceSyncStatus {
+            state: attempt.state,
+            scope: attempt.scope,
+            changes: attempt.changes.clone(),
+            revision: catalog.price_revision(),
+            edition: catalog.edition(),
+            model_count: catalog.model_count(),
+            checked_at: attempt.checked_at.clone(),
+            source_checked_at: catalog.checked_at.map(|t| t.to_rfc3339()),
+            sources,
+        }
+    }
+
+    async fn try_refresh<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        proxy_mode: &str,
+        custom_proxy: Option<&str>,
+        selected: Vec<Source>,
+    ) -> Result<(&'static str, Changes), String> {
+        let (detected, _) = if proxy_mode == "system" {
+            tauri::async_runtime::spawn_blocking(detect_system_proxy_state)
+                .await
+                .map_err(|e| e.to_string())?
+        } else {
+            (None, false)
+        };
+        let (choice, _) = resolve_proxy_choice(proxy_mode, custom_proxy, detected.as_deref())?;
+        let all_sources = selected.len() == documents::SOURCES.len();
+        let pages = collect_public_prices(&choice, selected).await?;
+        let current = crate::api_pricing::current();
+        let mut catalog = (*current).clone();
+        let changes = catalog.apply_documents(pages, Utc::now());
+        let changed = !changes.added.is_empty() || changes.changed > 0;
+        // Optional recovery for a failed full refresh on an installation with
+        // only the bundled table. Never replace a single-source update with a feed.
+        if all_sources && !changed && changes.verified == 0 && current.revision == 0 {
+            if let Some(key) = configured_pubkey(app) {
+                if let Ok(Some(bytes)) = download_price_feed(&choice).await {
+                    if let Ok(feed) = verify_price_feed(&bytes, &key) {
+                        if feed.checked_at > current.checked_at && feed.includes_models_of(&current)
+                        {
+                            crate::storage::write_atomic_bytes(&price_cache_path(), &bytes)?;
+                            crate::api_pricing::adopt(feed);
+                            return Ok(("signed_fallback", changes));
+                        }
+                    }
+                }
+            }
+        }
+        let state = if changes.failed > 0 {
+            if changes.verified == 0 && !changed {
+                "failed"
+            } else {
+                "partial"
+            }
+        } else if changes.reference > 0 && changes.verified == 0 {
+            "reference"
+        } else if changed {
+            "updated"
+        } else {
+            "current"
+        };
+        // Keep old price components on failed reads; don't write a failed-only
+        // attempt as a new on-disk edition.
+        if changes.verified + changes.reference > 0 || changed {
+            if catalog.revision == 0 {
+                catalog.revision = current.price_revision().max(1);
+            }
+            let bytes = serde_json::to_vec(&catalog).map_err(|e| e.to_string())?;
+            crate::api_pricing::PriceCatalog::parse(&bytes)?;
+            crate::storage::write_atomic_bytes(&official_price_cache_path(), &bytes)?;
+        }
+        crate::api_pricing::adopt(catalog);
+        Ok((state, changes))
+    }
+
+    pub async fn refresh<R: Runtime>(
+        &self,
+        app: &AppHandle<R>,
+        proxy_mode: &str,
+        custom_proxy: Option<&str>,
+        source: Option<&str>,
+    ) -> Result<PriceSyncStatus, String> {
+        let selected = documents::select(source)?;
+        {
+            let mut attempt = self.attempt.lock().unwrap();
+            if attempt.state == "checking" {
+                return Err("Price refresh in progress".to_owned());
+            }
+            attempt.state = "checking";
+            attempt.scope = source.map(|_| selected[0].id);
+            attempt.changes = Changes::default();
+        }
+        let _ = app.emit_to("main", "price-catalog-status", self.snapshot());
+        let outcome = self
+            .try_refresh(app, proxy_mode, custom_proxy, selected)
+            .await;
+        {
+            let mut attempt = self.attempt.lock().unwrap();
+            let (status, changes) = outcome.unwrap_or_else(|_| ("failed", Changes::default()));
+            attempt.state = status;
+            attempt.changes = changes;
+            attempt.checked_at = Some(Utc::now().to_rfc3339());
+        }
+        let snapshot = self.snapshot();
+        let _ = app.emit_to("main", "price-catalog-status", &snapshot);
+        Ok(snapshot)
+    }
 }
 
 async fn check_latest_github_tag_fallback(choice: &ProxyChoice) -> Result<Option<String>, String> {
@@ -703,8 +1248,9 @@ async fn check_with_choice<R: Runtime>(
 impl UpdateManager {
     pub fn refresh_system_proxy(&self) -> Option<String> {
         let detected = detect_system_proxy();
-        self.inner.lock().unwrap().detected_system_proxy = detected.clone();
-        detected
+        self.inner.lock().unwrap().detected_system_proxy =
+            detected.as_deref().and_then(display_proxy);
+        detected.as_deref().and_then(display_proxy)
     }
 
     async fn refresh_system_proxy_state_async(&self) -> (Option<String>, bool) {
@@ -712,7 +1258,8 @@ impl UpdateManager {
             tauri::async_runtime::spawn_blocking(detect_system_proxy_state)
                 .await
                 .unwrap_or((None, false));
-        self.inner.lock().unwrap().detected_system_proxy = detected.clone();
+        self.inner.lock().unwrap().detected_system_proxy =
+            detected.as_deref().and_then(display_proxy);
         (detected, had_unreachable_proxy)
     }
 
@@ -740,7 +1287,7 @@ impl UpdateManager {
             downloaded_bytes: guard.downloaded_bytes,
             total_bytes: guard.total_bytes,
             last_checked_at: guard.last_checked_at.clone(),
-            last_error: guard.last_error.clone(),
+            last_error: guard.last_error.as_deref().map(redact_error),
             detected_system_proxy: guard.detected_system_proxy.clone(),
             effective_proxy: guard.effective_proxy.clone(),
             skipped,
@@ -1047,7 +1594,7 @@ impl UpdateManager {
                         let mut guard = self.inner.lock().unwrap();
                         guard.busy = false;
                         guard.status = "error".to_string();
-                        guard.last_error = Some(err.clone());
+                        guard.last_error = Some(redact_error(&err));
                     }
                     let _ = self.emit_snapshot(app, skipped_version);
                     return Err(err);
@@ -1074,11 +1621,8 @@ impl UpdateManager {
         let mut used_direct = matches!(choice, ProxyChoice::Direct);
         let mut check_res = fetch_pending(&choice).await;
         let should_retry_check_direct = match &check_res {
-            Err(err_msg) => {
-                !used_direct
-                    && matches!(choice, ProxyChoice::Explicit(_))
-                    && (proxy_mode == "system"
-                        || crate::cli_proxy::looks_like_transient_network_error(err_msg))
+            Err(_) => {
+                !used_direct && matches!(choice, ProxyChoice::Explicit(_)) && proxy_mode == "system"
             }
             Ok(_) => false,
         };
@@ -1123,10 +1667,10 @@ impl UpdateManager {
                     guard.status = "error".to_string();
                     guard.downloaded_bytes = 0;
                     guard.total_bytes = None;
-                    guard.last_error = Some(msg.clone());
+                    guard.last_error = Some(redact_error(&msg));
                 }
                 let _ = self.emit_snapshot(app, skipped_version);
-                return Err(msg);
+                return Err(redact_error(&msg));
             }
         };
 
@@ -1138,11 +1682,12 @@ impl UpdateManager {
             .download_update_bytes(app, &pending, skipped_version)
             .await;
 
-        // If binary download via an explicit proxy (System or Custom mode) fails with a network
+        // If binary download via the system proxy fails with a network
         // error, automatically retry once directly.
         let should_retry_download_direct = match &download_res {
             Err(first_err) => {
                 !used_direct
+                    && proxy_mode == "system"
                     && !pending.no_proxy
                     && matches!(choice, ProxyChoice::Explicit(_))
                     && is_updater_network_error(first_err)
@@ -1199,7 +1744,7 @@ impl UpdateManager {
                     guard.status = "error".to_string();
                     guard.downloaded_bytes = 0;
                     guard.total_bytes = None;
-                    guard.last_error = Some(msg.clone());
+                    guard.last_error = Some(redact_error(&msg));
                 }
                 let _ = self.emit_snapshot(app, skipped_version);
                 Err(msg)
@@ -1211,6 +1756,23 @@ impl UpdateManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_details_are_never_part_of_display_or_errors() {
+        let raw = "http://user:test-pass@proxy.example:1234/private?token=xyz";
+        assert!(proxy_contains_auth(raw));
+        assert!(proxy_contains_auth("http://proxy.example:1234/private"));
+        assert!(!proxy_contains_auth("socks5h://127.0.0.1:1080"));
+        assert_eq!(
+            display_proxy(raw).as_deref(),
+            Some("http://proxy.example:1234")
+        );
+        let (_, label) = resolve_proxy_choice("system", None, Some(raw)).unwrap();
+        assert_eq!(label, display_proxy(raw));
+        let msg = redact_error(&format!("network failed for {raw}"));
+        assert!(!msg.contains("test-pass"));
+        assert!(!msg.contains("xyz"));
+    }
 
     #[test]
     fn parses_macos_scutil_proxy_priority() {
@@ -1291,11 +1853,15 @@ mod tests {
             "http://127.0.0.1:7897/"
         );
         assert_eq!(
-            normalize_proxy_url("socks5://127.0.0.1:1080").unwrap().as_str(),
+            normalize_proxy_url("socks5://127.0.0.1:1080")
+                .unwrap()
+                .as_str(),
             "socks5://127.0.0.1:1080"
         );
         assert_eq!(
-            normalize_proxy_url("socks://127.0.0.1:1080").unwrap().as_str(),
+            normalize_proxy_url("socks://127.0.0.1:1080")
+                .unwrap()
+                .as_str(),
             "socks5h://127.0.0.1:1080"
         );
         assert!(normalize_proxy_url("http://http://127.0.0.1:7890").is_err());
@@ -1392,8 +1958,7 @@ mod tests {
 
     #[test]
     fn env_proxy_detection_skips_unreachable_loopback_proxies() {
-        let listener =
-            std::net::TcpListener::bind("127.0.0.1:0").expect("bind live loopback port");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind live loopback port");
         let live_port = listener.local_addr().unwrap().port();
         let dead_listener =
             std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
@@ -1494,7 +2059,10 @@ mod tests {
             "connection refused".to_string(),
         );
         assert_eq!(interactive_inner.status, "error");
-        assert_eq!(interactive_inner.last_error.as_deref(), Some("connection refused"));
+        assert_eq!(
+            interactive_inner.last_error.as_deref(),
+            Some("connection refused")
+        );
     }
 
     #[test]

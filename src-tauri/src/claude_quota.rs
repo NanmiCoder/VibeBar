@@ -6,9 +6,9 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -20,6 +20,7 @@ const PIPE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderTokenRecord {
+    pub cache_write_tokens: u64,
     pub local_date: chrono::NaiveDate,
     pub model: String,
     pub input_tokens: u64,
@@ -103,28 +104,7 @@ fn strip_ansi(raw: &str) -> String {
     regexes().ansi.replace_all(raw, "").into_owned()
 }
 
-fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .map(|m| (m.permissions().mode() & 0o111) != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(windows)]
-    {
-        matches!(
-            path.extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase())
-                .as_deref(),
-            Some("exe" | "cmd" | "bat" | "com")
-        )
-    }
-}
+use crate::cli_guard::is_executable_file;
 
 fn search_in_path(binary_names: &[&str]) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
@@ -372,60 +352,6 @@ fn augmented_path_env(claude_path: &Path) -> String {
         .unwrap_or_default()
 }
 
-struct ChildGuard {
-    child: Child,
-    pid: u32,
-}
-
-impl ChildGuard {
-    fn new(child: Child) -> Self {
-        let pid = child.id();
-        Self { child, pid }
-    }
-
-    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
-        self.child.try_wait()
-    }
-
-    fn force_kill_process_group(&self) {
-        #[cfg(windows)]
-        if self.pid > 0 {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let _ = Command::new("taskkill")
-                .args(["/PID", &self.pid.to_string(), "/T", "/F"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-        }
-        #[cfg(unix)]
-        if self.pid > 1 {
-            unsafe {
-                libc::kill(-(self.pid as i32), libc::SIGKILL);
-            }
-        }
-    }
-
-    fn force_kill(&mut self) {
-        #[cfg(windows)]
-        self.force_kill_process_group();
-        let _ = self.child.kill();
-        #[cfg(unix)]
-        self.force_kill_process_group();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        if let Ok(None) = self.child.try_wait() {
-            self.force_kill();
-        }
-    }
-}
-
 struct CommandOutput {
     success: bool,
     stdout: String,
@@ -451,7 +377,7 @@ fn build_claude_command(
             Some("cmd" | "bat")
         );
         let mut c = if is_batch {
-            let comspec = env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+            let comspec = crate::cli_guard::system_cmd();
             let mut inner = Command::new(comspec);
             let raw_cmd = crate::pty_quota::format_windows_cmd_c_raw_arg(
                 &claude_path.to_string_lossy(),
@@ -543,18 +469,18 @@ fn run_claude_command(
     proxy_plan: &crate::cli_proxy::CliProxyPlan,
 ) -> Result<CommandOutput, String> {
     let mut cmd = build_claude_command(claude_path, sandbox_dir, args, proxy_plan);
-    let mut child = cmd
-        .spawn()
+    let mut guard = crate::cli_guard::ProbeChild::spawn(&mut cmd, claude_path)
         .map_err(|e| format!("Failed to launch official `claude` CLI ({label}): {e}"))?;
+    let child = &mut guard.child;
 
     let stdout_cap = child.stdout.take().map(spawn_pipe_reader);
     let stderr_cap = child.stderr.take().map(spawn_pipe_reader);
 
-    let mut guard = ChildGuard::new(child);
     let deadline = Instant::now() + timeout;
 
     let status = loop {
-        match guard.try_wait() {
+        crate::check_refresh_allowed()?;
+        match guard.child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
                 if Instant::now() >= deadline {
@@ -684,6 +610,26 @@ fn is_valid_usage_cli_response(resp: &UsageCliResponse) -> bool {
 
 fn parse_auth_status(raw: &str) -> Option<AuthStatus> {
     extract_json_object(raw, is_valid_auth_status)
+}
+
+/// A prompt-mode quota probe requires a successful, unambiguous stdout
+/// response. Noisy text and stderr may describe an error but must not
+/// authorize a second process.
+fn confirmed_auth_status(out: &CommandOutput) -> Result<AuthStatus, String> {
+    if out.success {
+        if let Ok(auth) = serde_json::from_str::<AuthStatus>(out.stdout.trim()) {
+            if auth.logged_in == Some(true) {
+                return Ok(auth);
+            }
+        }
+    }
+    if [&out.stdout, &out.stderr].iter().any(|raw| {
+        parse_auth_status(raw).is_some_and(|auth| auth.logged_in == Some(false))
+            || is_logged_out_message(&strip_ansi(raw))
+    }) {
+        return Err("Not logged in to Claude Code CLI. Run 'claude auth login'.".to_string());
+    }
+    Err("Claude Code auth status was not confirmed. Quota prompt skipped.".to_string())
 }
 
 fn parse_usage_cli_response(raw: &str) -> Option<UsageCliResponse> {
@@ -996,20 +942,30 @@ fn parse_reset_info_with_now(
     raw_reset: &str,
     now_local: DateTime<Local>,
     local_iana_tz: Option<&str>,
-) -> (Option<String>, String) {
-    let trimmed = raw_reset
-        .trim()
-        .trim_end_matches('.')
-        .trim();
+    duration_ms: i64,
+) -> (
+    Option<String>,
+    String,
+    Option<crate::quota_cycle::QuotaCycle>,
+) {
+    use crate::quota_cycle::{QuotaCycle, WEEK_MS};
+    let trimmed = raw_reset.trim().trim_end_matches('.').trim();
     if trimmed.is_empty() {
-        return (None, String::new());
+        return (None, String::new(), None);
     }
 
     // Already a relative duration like "in 2h 15m" or "in 3d 4h".
-    if trimmed.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("in ")) {
+    if trimmed
+        .get(..3)
+        .is_some_and(|p| p.eq_ignore_ascii_case("in "))
+    {
         let rel = trimmed[3..].trim();
         if !rel.is_empty() {
-            return (Some(rel.to_string()), format!("Resets in {rel}"));
+            return (
+                Some(rel.to_string()),
+                format!("Resets in {rel}"),
+                QuotaCycle::from_countdown(Some(rel), now_local.timestamp_millis(), duration_ms),
+            );
         }
     }
 
@@ -1035,10 +991,14 @@ fn parse_reset_info_with_now(
             let target_utc = Utc.from_utc_datetime(&target_naive);
             let diff_secs = (target_utc - now_utc).num_seconds();
             if (-300..=35 * 86_400).contains(&diff_secs) {
-                return (Some(format_countdown_secs(diff_secs)), status_text);
+                return (
+                    Some(format_countdown_secs(diff_secs)),
+                    status_text,
+                    QuotaCycle::from_reset(target_utc.timestamp_millis(), duration_ms, 60_000),
+                );
             }
         }
-        return (None, status_text);
+        return (None, status_text, None);
     }
 
     let tz_matches_local = match (tz_name.as_deref(), local_iana_tz) {
@@ -1054,14 +1014,24 @@ fn parse_reset_info_with_now(
             if let Some(target_local) = resolve_local_datetime(target_naive) {
                 let diff_secs = (target_local - now_local).num_seconds();
                 if (-300..=35 * 86_400).contains(&diff_secs) {
-                    return (Some(format_countdown_secs(diff_secs)), status_text);
+                    let end_ms = target_local.timestamp_millis();
+                    let cycle = if duration_ms == WEEK_MS {
+                        target_local
+                            .checked_sub_days(chrono::Days::new(7))
+                            .and_then(|start| {
+                                QuotaCycle::anchored(start.timestamp_millis(), end_ms, 60_000, true)
+                            })
+                    } else {
+                        QuotaCycle::from_reset(end_ms, duration_ms, 60_000)
+                    };
+                    return (Some(format_countdown_secs(diff_secs)), status_text, cycle);
                 }
             }
         }
     }
 
     // Keep `resets_in` strictly for relative countdown durations; put absolute timestamps in `status_text`.
-    (None, status_text)
+    (None, status_text, None)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1219,11 +1189,17 @@ fn parse_usage_text_with_now(
             return;
         };
         let remaining_percent = round2((100.0 - used_percent).clamp(0.0, 100.0));
-        let (resets_in, status_text) = match item.raw_reset.as_deref() {
-            Some(r) => parse_reset_info_with_now(r, now_local, local_iana_tz),
-            None => (None, format!("{used_percent:.0}% used")),
+        let duration_ms = if item.kind == PoolKind::Session {
+            crate::quota_cycle::FIVE_HOURS_MS
+        } else {
+            crate::quota_cycle::WEEK_MS
+        };
+        let (resets_in, status_text, cycle) = match item.raw_reset.as_deref() {
+            Some(r) => parse_reset_info_with_now(r, now_local, local_iana_tz, duration_ms),
+            None => (None, format!("{used_percent:.0}% used"), None),
         };
         let window = QuotaWindow {
+            cycle,
             remaining_percent,
             used_percent,
             status_text,
@@ -1364,6 +1340,7 @@ fn build_snapshot(
     groups: Vec<QuotaGroup>,
 ) -> QuotaSnapshot {
     QuotaSnapshot {
+        account_observed_since_ms: None,
         provider: "claude".to_string(),
         source: "official-claude-cli".to_string(),
         agy_binary: claude_display.to_string(),
@@ -1527,23 +1504,16 @@ pub fn fetch_live_quota(
     let overall_deadline = Instant::now() + timeout;
     let proxy_plan = crate::cli_proxy::resolve_cli_proxy_plan();
 
-    // Run `claude --version` concurrently with Step A so it adds zero wall-clock latency.
-    let ver_path = claude_path.clone();
-    let ver_sandbox = sandbox_dir.clone();
-    let ver_timeout = timeout.min(Duration::from_secs(4));
-    let ver_proxy_plan = proxy_plan.clone();
-    let version_handle = thread::spawn(move || {
+    // Keep every launch on the refresh worker so the generation guard
+    // also protects secondary version checks.
+    let version = || {
+        let remaining = overall_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { return None; }
         run_claude_command(
-            &ver_path,
-            &ver_sandbox,
-            &["--version"],
-            ver_timeout,
-            "--version",
-            &ver_proxy_plan,
-        )
-        .ok()
-        .and_then(|out| parse_cli_version(&out.stdout))
-    });
+            &claude_path, &sandbox_dir, &["--version"],
+            remaining.min(Duration::from_secs(3)), "--version", &proxy_plan,
+        ).ok().filter(|out| out.success).and_then(|out| parse_cli_version(&out.stdout))
+    };
 
     // Step A: `claude auth status` (~0.14s)
     let step_a_timeout = overall_deadline
@@ -1561,46 +1531,19 @@ pub fn fetch_live_quota(
         &proxy_plan,
     )?;
 
-    let auth_status = parse_auth_status(&auth_out.stdout)
-        .or_else(|| parse_auth_status(&auth_out.stderr));
-
-    if let Some(ref auth) = auth_status {
-        if auth.logged_in == Some(false) {
-            let _ = version_handle.join();
-            return Err("Not logged in to Claude Code CLI. Run `claude auth login`.".to_string());
-        }
-        if is_api_key_auth(auth) {
-            let cli_version = version_handle.join().ok().flatten();
-            let account = non_empty_trimmed(auth.email.as_deref())
-                .or_else(|| non_empty_trimmed(auth.org_name.as_deref()));
-            let plan = format_plan_label(auth).or_else(|| Some("API Key".to_string()));
-            return Ok(build_snapshot(
-                &claude_display,
-                cli_version,
-                account,
-                plan,
-                Vec::new(),
-            ));
-        }
-    } else if !auth_out.success {
-        let combined = strip_ansi(&format!("{} {}", auth_out.stdout, auth_out.stderr));
-        if is_logged_out_message(&combined) {
-            return Err("Not logged in to Claude Code CLI. Run `claude auth login`.".to_string());
-        }
-        // If an older CLI doesn't support `auth status`, fall through gracefully to `/usage`.
-        let lower = combined.to_ascii_lowercase();
-        let unknown_subcmd = lower.contains("unknown command")
-            || lower.contains("not a command")
-            || lower.contains("unexpected argument");
-        if !unknown_subcmd {
-            let raw_snippet = combined
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .unwrap_or("unknown error");
-            let snippet: String = raw_snippet.chars().take(180).collect();
-            return Err(format!("`claude auth status` failed: {snippet}"));
-        }
+    let auth = confirmed_auth_status(&auth_out)?;
+    if is_api_key_auth(&auth) {
+        let cli_version = version();
+        let account = non_empty_trimmed(auth.email.as_deref())
+            .or_else(|| non_empty_trimmed(auth.org_name.as_deref()));
+        let plan = format_plan_label(&auth).or_else(|| Some("API Key".to_string()));
+        return Ok(build_snapshot(
+            &claude_display,
+            cli_version,
+            account,
+            plan,
+            Vec::new(),
+        ));
     }
 
     // Step B: `claude -p "/usage" --output-format json --no-session-persistence --strict-mcp-config --setting-sources ""`
@@ -1628,13 +1571,13 @@ pub fn fetch_live_quota(
         &proxy_plan,
     )?;
 
-    let cli_version = version_handle.join().ok().flatten();
+    let cli_version = version();
     let local_tz = detect_local_iana_tz();
 
     assemble_quota_snapshot_from_outputs(QuotaAssemblyInput {
         claude_display: &claude_display,
         cli_version,
-        auth: auth_status.as_ref(),
+        auth: Some(&auth),
         usage_raw_stdout: &usage_out.stdout,
         usage_stderr: &usage_out.stderr,
         usage_success: usage_out.success,
@@ -1645,6 +1588,8 @@ pub fn fetch_live_quota(
 
 #[derive(Deserialize)]
 struct JsonlAssistantLine {
+    #[serde(rename = "requestRef", default)]
+    request_ref: Option<String>,
     #[serde(rename = "type", default)]
     kind: Option<String>,
     #[serde(default)]
@@ -1761,6 +1706,24 @@ pub(crate) fn claude_record_wins(
         || (new_combined_out == old_combined_out && candidate.total_tokens > existing.total_tokens)
 }
 
+/// Use the same identity in the usage index and the request ledger. Some
+/// compatible gateways only expose requestRef for all chunks of one reply.
+pub(crate) fn claude_message_key(
+    message_id: Option<&str>,
+    request_ref: Option<&str>,
+) -> Option<String> {
+    message_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            request_ref
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|id| format!("req:{id}"))
+        })
+}
+
 fn parse_claude_assistant_line(
     line: &str,
     cutoff_date: NaiveDate,
@@ -1827,16 +1790,12 @@ fn parse_claude_assistant_line(
         return None;
     }
 
-    let msg_id = message
-        .id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let msg_id = claude_message_key(message.id.as_deref(), entry.request_ref.as_deref());
 
     Some((
         msg_id,
         ProviderTokenRecord {
+            cache_write_tokens: cache_create,
             local_date,
             model,
             input_tokens,
@@ -1869,30 +1828,30 @@ pub(crate) fn claude_session_key(path: &Path) -> PathBuf {
     path.with_extension("")
 }
 
-/// Parse a single Claude JSONL file into compact per-file records for incremental indexing.
-/// Deduplicates streaming updates of the same `message.id` within the file (even across local
-/// midnight) using `claude_record_wins` and aggregates unkeyed (`None`) lines by
-/// `(local_date, model)`, preserving exact cross-file deduplication semantics for any
-/// `query_cutoff_date >= cutoff_date`.
 pub(crate) fn parse_claude_jsonl_file(
     path: &Path,
     cutoff_date: NaiveDate,
 ) -> Vec<(Option<String>, ProviderTokenRecord)> {
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
+    try_parse_claude_jsonl_file(path, cutoff_date).unwrap_or_default()
+}
+
+/// Only replace an indexed file after reading it to EOF. Preserve anonymous
+/// requests individually so pricing tiers can be selected before aggregation.
+pub(crate) fn try_parse_claude_jsonl_file(
+    path: &Path,
+    cutoff_date: NaiveDate,
+) -> std::io::Result<Vec<(Option<String>, ProviderTokenRecord)>> {
+    let file = fs::File::open(path)?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut raw_line = Vec::new();
     let mut out: Vec<(Option<String>, ProviderTokenRecord)> = Vec::new();
     let mut keyed_idx: HashMap<String, usize> = HashMap::new();
-    let mut unkeyed_idx: HashMap<(NaiveDate, String), usize> = HashMap::new();
 
-    loop {
-        raw_line.clear();
-        match reader.read_until(b'\n', &mut raw_line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) => break,
+    while let Some(ok_len) =
+        crate::request_metrics::try_read_capped_line(&mut reader, &mut raw_line)?
+    {
+        if !ok_len {
+            continue;
         }
         let Ok(line) = std::str::from_utf8(&raw_line) else {
             continue;
@@ -1911,25 +1870,11 @@ pub(crate) fn parse_claude_jsonl_file(
                 out.push((Some(id), record));
             }
         } else {
-            let key = (record.local_date, record.model.clone());
-            if let Some(&idx) = unkeyed_idx.get(&key) {
-                let dst = &mut out[idx].1;
-                dst.input_tokens = dst.input_tokens.saturating_add(record.input_tokens);
-                dst.cached_input_tokens = dst
-                    .cached_input_tokens
-                    .saturating_add(record.cached_input_tokens);
-                dst.output_tokens = dst.output_tokens.saturating_add(record.output_tokens);
-                dst.reasoning_tokens = dst.reasoning_tokens.saturating_add(record.reasoning_tokens);
-                dst.total_tokens = dst.total_tokens.saturating_add(record.total_tokens);
-                dst.turns = dst.turns.saturating_add(record.turns);
-            } else {
-                unkeyed_idx.insert(key, out.len());
-                out.push((None, record));
-            }
+            out.push((None, record));
         }
     }
 
-    out
+    Ok(out)
 }
 
 /// Scan `projects_dir` recursively (up to depth 8, covering `subagents/` and nested
@@ -2197,19 +2142,38 @@ Extra usage: 50% used ($25.00 / $50.00) · resets Jan 1
         let now = fixed_local_now(2026, 12, 1, 8, 0);
 
         // Multi-byte UTF-8 where byte index 3 falls inside a character must never panic.
-        let (resets_in_1, status_1) = parse_reset_info_with_now("·—重置", now, None);
+        let (resets_in_1, status_1, _) = parse_reset_info_with_now("·—重置", now, None, crate::quota_cycle::WEEK_MS);
         assert_eq!(resets_in_1, None);
         assert_eq!(status_1, "Resets ·—重置");
 
-        let (resets_in_2, status_2) = parse_reset_info_with_now("中文重置", now, None);
+        let (resets_in_2, status_2, _) = parse_reset_info_with_now("中文重置", now, None, crate::quota_cycle::WEEK_MS);
         assert_eq!(resets_in_2, None);
         assert_eq!(status_2, "Resets 中文重置");
 
         // Unknown local IANA TZ (e.g. Windows) keeps `resets_in` None for IANA-qualified timestamps.
-        let (resets_in_win, status_win) =
-            parse_reset_info_with_now("Dec 4 at 12:59am (America/Los_Angeles)", now, None);
+        let (resets_in_win, status_win, _) =
+            parse_reset_info_with_now("Dec 4 at 12:59am (America/Los_Angeles)", now, None, crate::quota_cycle::WEEK_MS);
         assert_eq!(resets_in_win, None);
         assert_eq!(status_win, "Resets Dec 4 at 12:59am");
+    }
+
+    #[test]
+    fn prompt_probe_requires_confirmed_auth_stdout() {
+        let status = r#"{"loggedIn":true,"authMethod":"claude.ai"}"#;
+        let check = |success, stdout: &str, stderr: &str| {
+            confirmed_auth_status(&CommandOutput {
+                success,
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            })
+        };
+        assert!(check(true, status, "").is_ok());
+        assert!(check(false, status, "").is_err());
+        assert!(check(true, "", status).is_err());
+        assert!(check(true, &format!("unknown option {status}"), "").is_err());
+        for raw in ["auth unsupported", "{}", r#"{"loggedIn":false}"#, r#"{"planTier":"pro"}"#] {
+            assert!(check(true, raw, "").is_err());
+        }
     }
 
     #[test]

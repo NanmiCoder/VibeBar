@@ -553,6 +553,7 @@
               <button type="button" class="share-seg-btn share-range-btn active" data-req-range="24h" id="req-range-24h" role="radio" aria-checked="true"></button>
               <button type="button" class="share-seg-btn share-range-btn" data-req-range="7d" id="req-range-7d" role="radio" aria-checked="false"></button>
               <button type="button" class="share-seg-btn share-range-btn" data-req-range="30d" id="req-range-30d" role="radio" aria-checked="false"></button>
+              <button type="button" class="share-seg-btn share-range-btn" data-req-range="quota_cycle" id="req-range-cycle" role="radio" aria-checked="false"></button>
             </div>
           </div>
 
@@ -566,6 +567,7 @@
           </div>
         </div>
 
+        <div class="req-cycle-scope" id="req-cycle-scope" hidden></div>
         <div class="req-top-grid">
           <div class="req-kpi-grid" id="req-kpi-grid"></div>
           <article class="bento-card req-trend-card" id="req-trend-card" data-spotlight="light"></article>
@@ -646,6 +648,7 @@
                           </optgroup>
                           <optgroup id="optgrp-refresh-manual" label="Manual">
                             <option value="manual" id="opt-refresh-manual"></option>
+                            <option value="local" id="opt-refresh-local"></option>
                           </optgroup>
                         </select>
                         <svg class="select-chevron" viewBox="0 0 12 12" width="12" height="12" fill="none" aria-hidden="true">
@@ -1044,6 +1047,18 @@
                   </div>
                 </div>
 
+                <div class="settings-row price-settings-row">
+                  <div class="settings-row-copy">
+                    <span class="settings-row-title" id="lbl-model-prices"></span>
+                    <span class="update-status-text" id="price-settings-status" role="status"></span>
+                  </div>
+                  <button type="button" class="pill-btn-light pill-btn-sm" id="btn-check-prices" data-refresh-prices></button>
+                </div>
+                <details class="price-sources-details" id="price-sources-details" hidden>
+                  <summary id="lbl-price-sources"></summary>
+                  <ul id="price-source-list"></ul>
+                </details>
+
                 <label class="settings-row settings-row-clickable" for="opt-auto-updates">
                   <span class="settings-row-copy">
                     <span class="settings-row-title" id="lbl-auto-updates"></span>
@@ -1134,6 +1149,22 @@
       </footer>
       </div>
     </div>
+
+    <section class="price-menu" id="price-menu" role="dialog" aria-labelledby="price-menu-title" hidden>
+      <header>
+        <div><strong id="price-menu-title"></strong><small id="price-menu-edition"></small></div>
+        <button type="button" class="pill-btn-light pill-btn-sm" data-refresh-prices id="price-menu-all"></button>
+      </header>
+      <button type="button" class="price-all-models" id="price-all-models">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+          <path d="M3 12V8m5 4V3m5 9V6"/>
+        </svg>
+        <span><b id="price-all-title"></b><small id="price-all-note"></small></span>
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3l4 4-4 4"/></svg>
+      </button>
+      <div class="price-menu-items" id="price-menu-items"></div>
+      <footer id="price-menu-status" role="status"></footer>
+    </section>
 
     <!-- Pure Read-Only CLI Session Retention (>30D) Guide Modal -->
     <div class="retention-modal-backdrop hidden" id="retention-guide-modal" role="dialog" aria-modal="true" aria-labelledby="retention-modal-title">

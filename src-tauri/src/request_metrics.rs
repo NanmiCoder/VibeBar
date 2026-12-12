@@ -16,6 +16,8 @@
 //! - `none`: Token count & timestamp recorded, no reliable timing fields available (CodeBuddy,
 //!   Gemini CLI, legacy/partial logs).
 
+use crate::api_pricing::{self, ApiEstimate, PriceCatalog};
+use crate::token_usage::PriceInput;
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Local, TimeZone, Timelike, Utc};
 use rusqlite::{params, Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -63,20 +65,20 @@ const MAX_SEQUENTIAL_FALLBACK_LATENCY_MS: i64 = 600_000;
 
 /// Explicit speed metric regimes (never mixed in a single column):
 /// - `e2e`: Unified end-to-end throughput `gen_tokens / latency_ms` (incl. TTFT; comparable across all CLIs).
-/// - `decode`: Pure native streaming decode speed `gen_tokens / decode_ms` (strictly excludes TTFT & buffered steps).
+/// - `decode`: Output speed after the first output, measured natively or estimated from log timing.
 pub const SPEED_MODE_E2E: &str = "e2e";
 pub const SPEED_MODE_DECODE: &str = "decode";
 
-/// Exact streaming decode TPS filter thresholds.
-const EXACT_SPEED_MIN_GEN_TOKENS: u64 = 100;
-const EXACT_SPEED_MIN_DECODE_MS: u64 = 500;
+/// Output speed filter thresholds.
+const OUTPUT_SPEED_MIN_GEN_TOKENS: u64 = 100;
+const OUTPUT_SPEED_MIN_DURATION_MS: u64 = 500;
 /// Non-Claude Antigravity models buffer initial thinking summaries into f11 (TTFT) by ~0.6-1.6s,
 /// inflating `gen / decode_ms` by 20-40% on short <4s thinking streams.
 const AGY_THINKING_MIN_DECODE_MS: i64 = 4_000;
-/// Reject exact decode speed when streaming tail collapses to a tiny fraction of total
+/// Reject output speed when the streaming tail collapses to a tiny fraction of total
 /// latency while producing an implausibly high rate (buffered tool-call / batch flush artifact).
-const EXACT_COLLAPSE_MIN_DECODE_RATIO: f64 = 0.15;
-const EXACT_COLLAPSE_MAX_TPS: f64 = 350.0;
+const OUTPUT_COLLAPSE_MIN_RATIO: f64 = 0.15;
+const OUTPUT_COLLAPSE_MAX_TPS: f64 = 350.0;
 /// Unified end-to-end TPS thresholds (applies identically to native and log-estimated latencies).
 const E2E_SPEED_MIN_GEN_TOKENS: u64 = 100;
 const E2E_SPEED_MIN_LATENCY_MS: u64 = 500;
@@ -93,16 +95,16 @@ pub const PRECISION_NONE: &str = "none";
 
 fn expected_parser_version(provider: &str) -> i64 {
     match provider {
-        PROVIDER_ANTIGRAVITY => 4,
-        PROVIDER_CODEX => 2,
-        PROVIDER_CLAUDE => 3,
-        PROVIDER_GROK => 2,
-        PROVIDER_KIMI => 3,
-        PROVIDER_MINIMAX => 3,
-        PROVIDER_CODEBUDDY => 2,
-        PROVIDER_QODER => 2,
-        PROVIDER_TRAE => 1,
-        PROVIDER_COMMANDCODE => 2,
+        PROVIDER_ANTIGRAVITY => 8,
+        PROVIDER_CODEX => 5,
+        PROVIDER_CLAUDE => 5,
+        PROVIDER_GROK => 3,
+        PROVIDER_KIMI => 6,
+        PROVIDER_MINIMAX => 6,
+        PROVIDER_CODEBUDDY => 4,
+        PROVIDER_QODER => 4,
+        PROVIDER_TRAE => 3,
+        PROVIDER_COMMANDCODE => 4,
         _ => 2,
     }
 }
@@ -114,9 +116,14 @@ pub struct RequestMetricsQuery {
     pub provider: Option<String>,
     /// Providers hidden by the user (excluded when `provider == "all"`).
     pub hidden_providers: Vec<String>,
-    /// "today" | "24h" | "7d" | "30d"
+    /// "today" | "24h" | "7d" | "30d" | "quota_cycle"
     pub range: Option<String>,
-    /// Speed metric regime: "e2e" (default, unified end-to-end incl. TTFT) | "decode" (pure native streaming decode).
+    pub quota_selections: Vec<crate::quota_cycle::QuotaCycleSelection>,
+    /// The model leaderboard takes the union of each pool's current window.
+    pub quota_all_groups: bool,
+    #[serde(skip)]
+    pub(crate) quota_scope: Option<Arc<RequestQuotaScope>>,
+    /// Speed metric regime: "e2e" (includes TTFT) | "decode" (output speed after the first token).
     pub speed_mode: Option<String>,
     /// Optional exact model name filter.
     pub model: Option<String>,
@@ -136,7 +143,7 @@ pub struct RequestMetricsQuery {
     pub cursor_request_id: Option<String>,
     /// Rows per batch (0 = skip row query, e.g. for Models tab speed badges; default 50, max 100).
     pub page_size: Option<usize>,
-    /// "time" | "speed" | "ttft" | "latency" | "output" | "total"
+    /// "time" | "speed" (active mode) | "e2e_speed" | "decode_speed" | "ttft" | "latency" | "output" | "total"
     pub sort_by: Option<String>,
     /// "desc" | "asc"
     pub sort_dir: Option<String>,
@@ -150,6 +157,8 @@ pub struct RequestMetricsQuery {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RequestMetricsSummary {
+    #[serde(default)]
+    pub api_estimate: ApiEstimate,
     pub speed_mode: String,
     pub total_requests: u64,
     pub timed_requests: u64,
@@ -161,6 +170,8 @@ pub struct RequestMetricsSummary {
     pub exact_tps: Option<f64>,
     pub estimated_tps: Option<f64>,
     pub decode_tps: Option<f64>,
+    #[serde(default)]
+    pub decode_precision: String,
     pub decode_speed_samples: u64,
     pub e2e_tps: Option<f64>,
     pub e2e_speed_samples: u64,
@@ -201,6 +212,14 @@ pub struct RequestSpeedBucket {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelSpeedSummary {
+    #[serde(default)]
+    pub total_tokens: u64,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub cached_input_tokens: u64,
+    #[serde(default)]
+    pub api_estimate: ApiEstimate,
     pub provider: String,
     pub source: String,
     pub model: String,
@@ -214,6 +233,8 @@ pub struct ModelSpeedSummary {
     pub tps: Option<f64>,
     pub estimated_tps: Option<f64>,
     pub decode_tps: Option<f64>,
+    #[serde(default)]
+    pub decode_precision: String,
     pub decode_samples: u64,
     pub e2e_tps: Option<f64>,
     pub e2e_samples: u64,
@@ -228,6 +249,8 @@ pub struct ModelSpeedSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestLogRow {
+    #[serde(default)]
+    pub api_estimate: ApiEstimate,
     pub request_id: String,
     pub provider: String,
     pub source: String,
@@ -243,7 +266,12 @@ pub struct RequestLogRow {
     pub decode_ms: Option<u64>,
     pub tps: Option<f64>,
     pub decode_tps: Option<f64>,
+    #[serde(default)]
+    pub decode_precision: String,
     pub e2e_tps: Option<f64>,
+    pub short_e2e_tps: Option<f64>,
+    pub timing_gap: String,
+    pub speed_gap: Option<String>,
     pub tps_precision: String,
     pub timing_precision: String,
     pub model_calls: u32,
@@ -252,6 +280,8 @@ pub struct RequestLogRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestMetricsReport {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub vendor_totals: token_usage::VendorTotals,
     pub scanned_at: String,
     pub scan_duration_ms: u64,
     pub cached: bool,
@@ -271,6 +301,97 @@ pub struct RequestMetricsReport {
     pub next_cursor_ts_ms: Option<i64>,
     pub next_cursor_request_id: Option<String>,
     pub rows: Vec<RequestLogRow>,
+    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub quota_cycles: Vec<crate::quota_cycle::QuotaCycleUsage>,
+}
+
+pub(crate) type QuotaSnapshots = Vec<(
+    crate::quota_cycle::QuotaCycleSelection,
+    Option<crate::pty_quota::QuotaSnapshot>,
+)>;
+
+#[derive(Debug)]
+struct QuotaRequestWindow {
+    group: usize,
+    models: crate::quota_cycle::CycleModels,
+    start_ms: i64,
+    end_ms: i64,
+}
+
+#[derive(Debug)]
+pub(crate) struct RequestQuotaScope {
+    rows: Vec<crate::quota_cycle::QuotaCycleUsage>,
+    windows: HashMap<String, Vec<QuotaRequestWindow>>,
+}
+
+impl RequestQuotaScope {
+    fn bounds(&self) -> Option<(i64, i64)> {
+        Some((
+            self.windows.values().flatten().map(|window| window.start_ms).min()?,
+            self.windows.values().flatten().map(|window| window.end_ms).max()?,
+        ))
+    }
+}
+
+impl RequestMetricsQuery {
+    pub(crate) fn set_quota_scope(&mut self, snapshots: QuotaSnapshots) {
+        let now = Local::now();
+        let now_ms = now.timestamp_millis();
+        let retention_floor = quota_retention_floor(now);
+        let provider_scope = normalize_scope_provider(self.provider.as_deref());
+        let all = provider_scope == "all";
+        let mut rows = Vec::new();
+        let mut windows = HashMap::new();
+        for (selection, snapshot) in snapshots {
+            if (!all && selection.provider != provider_scope)
+                || (all && self.hidden_providers.iter().any(|p| p.eq_ignore_ascii_case(&selection.provider)))
+            {
+                continue;
+            }
+            let mut add_group = |selected: &crate::quota_cycle::QuotaCycleSelection| {
+                let mut row = crate::quota_cycle::QuotaCycleUsage::resolve(
+                    selected, snapshot.as_ref(), now_ms,
+                );
+                if let Some(window) = covered_quota_window(&mut row, snapshot.as_ref(), retention_floor) {
+                    if row.status == "ready" || (!all && !self.quota_all_groups) {
+                        windows.entry(row.provider.clone()).or_insert_with(Vec::new).push(window);
+                    }
+                }
+                rows.push(row);
+            };
+            if self.quota_all_groups {
+                let Some(snapshot) = snapshot.as_ref() else { continue };
+                if crate::quota_cycle::is_api_plan(snapshot) { continue; }
+                for (index, group) in snapshot.groups.iter().enumerate() {
+                    if group.weekly.is_none() && group.five_hour.is_none() { continue; }
+                    add_group(&crate::quota_cycle::QuotaCycleSelection {
+                        provider: selection.provider.clone(),
+                        group: Some(index),
+                        group_name: None,
+                        slot: None,
+                    });
+                }
+            } else {
+                add_group(&selection);
+            }
+        }
+        self.quota_scope = Some(Arc::new(RequestQuotaScope { rows, windows }));
+    }
+
+    fn required_horizon(&self) -> i64 {
+        let range = normalize_range_key(self.range.as_deref());
+        if range == "quota_cycle" {
+            self.quota_scope
+                .as_deref()
+                .and_then(RequestQuotaScope::bounds)
+                .map_or(2, |(start, _)| {
+                    Utc::now().timestamp_millis().saturating_sub(start).div_euclid(86_400_000) + 2
+                })
+                .clamp(2, RETENTION_DAYS)
+        } else {
+            required_horizon_for_range(range)
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -289,6 +410,8 @@ pub(crate) struct ParsedRequestEvent {
     pub ttft_ms: Option<i64>,
     pub decode_ms: Option<i64>,
     pub timing_precision: &'static str,
+    pub timing_gap: &'static str,
+    pub cache_write_tokens: Option<u64>,
     pub model_calls: u32,
 }
 
@@ -348,11 +471,10 @@ impl<'a> InFlightGuard<'a> {
         match sync_res {
             Ok(()) => {
                 let now_inst = Instant::now();
-                g.last_sync_at = Some(now_inst);
-                g.synced_horizon_days = g.synced_horizon_days.max(achieved_horizon_days);
-                if force {
-                    g.last_force_at = Some(now_inst);
-                }
+                // The freshness timestamp only applies to the range just verified.
+                g.synced_horizon_days = achieved_horizon_days;
+                g.last_sync_at = (achieved_horizon_days > 0).then_some(now_inst);
+                g.last_force_at = (force && achieved_horizon_days > 0).then_some(now_inst);
                 g.last_scan_duration_ms = duration_ms;
                 g.last_scanned_at = scanned_at.to_string();
                 g.last_error = None;
@@ -389,6 +511,48 @@ struct RequestMetricsInner {
 pub struct RequestMetricsManager(Arc<RequestMetricsInner>);
 
 impl RequestMetricsManager {
+    pub fn query_quota_cycles(
+        &self,
+        selections: QuotaSnapshots,
+        force: bool,
+    ) -> Result<crate::quota_cycle::QuotaCycleReport, String> {
+        use crate::quota_cycle::{QuotaCycleReport, QuotaCycleUsage};
+        let now_ms = Utc::now().timestamp_millis();
+        let mut reports: Vec<_> = selections
+            .iter()
+            .map(|(selection, snapshot)| {
+                QuotaCycleUsage::resolve(selection, snapshot.as_ref(), now_ms)
+            })
+            .collect();
+        let oldest = reports
+            .iter()
+            .filter(|report| matches!(report.status, "ready" | "ended"))
+            .filter_map(|report| report.start_ms)
+            .min();
+        let Some(oldest) = oldest else {
+            return Ok(QuotaCycleReport {
+                rows: reports,
+                combined: None,
+            });
+        };
+        let horizon = now_ms.saturating_sub(oldest).div_euclid(86_400_000) + 2;
+        self.ensure_synced(force, horizon)?;
+        let _read_guard = self.0.db_rwlock.read().unwrap_or_else(|e| e.into_inner());
+        let conn = open_metrics_db_readonly(&self.0.db_path)?;
+        let retention_floor = quota_retention_floor(Local::now());
+        let combined = fill_quota_cycle_reports(
+            &conn,
+            &mut reports,
+            selections.iter().map(|(_, snapshot)| snapshot.as_ref()),
+            retention_floor,
+            now_ms,
+        )?;
+        Ok(QuotaCycleReport {
+            rows: reports,
+            combined,
+        })
+    }
+
     pub fn new_default() -> Self {
         Self(Arc::new(RequestMetricsInner {
             db_path: storage::app_data_dir().join(REQUEST_METRICS_DB_FILENAME),
@@ -432,8 +596,7 @@ impl RequestMetricsManager {
         if !self.0.db_path.is_file() {
             return Ok(None);
         }
-        let range = normalize_range_key(req.range.as_deref());
-        let required_horizon = required_horizon_for_range(range);
+        let required_horizon = req.required_horizon();
         let (scanned_at, scan_duration_ms) = {
             let g = self.0.gate.lock().unwrap_or_else(|e| e.into_inner());
             let s = if g.last_scanned_at.is_empty() {
@@ -468,8 +631,7 @@ impl RequestMetricsManager {
     /// when `force == false` and the DB already exists, serves directly from SQLite in milliseconds
     /// without stalling on a background log re-scan.
     pub fn query(&self, req: &RequestMetricsQuery) -> Result<RequestMetricsReport, String> {
-        let range = normalize_range_key(req.range.as_deref());
-        let required_horizon = required_horizon_for_range(range);
+        let required_horizon = req.required_horizon();
         let skip_sync = req.rows_only && !req.force && self.0.db_path.is_file();
         let (mut scanned_at, mut scan_duration_ms) = if skip_sync {
             let g = self.0.gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -590,7 +752,7 @@ impl RequestMetricsManager {
             };
 
             let next_horizon = db_horizon.max(target_horizon);
-            achieved_horizon = next_horizon;
+            // Disk history is a coverage hint, not proof of a fresh scan in this process.
 
             // Stage 2: 100% LOCK-FREE filesystem stat + 4-worker parallel log parsing scoped to
             // `target_horizon` so cold 24H scans touch ~15x fewer files than full 35D scans.
@@ -598,6 +760,9 @@ impl RequestMetricsManager {
             let roots = self.current_roots();
             let (cutoff_ms, stale_file_keys, batches) =
                 prepare_sync_batches(&existing, &roots, target_horizon);
+            if batches.iter().any(|b| !b.commit_stamp) {
+                achieved_horizon = 0;
+            }
             if batches.is_empty() && stale_file_keys.is_empty() && db_horizon >= next_horizon {
                 return Ok(());
             }
@@ -613,7 +778,7 @@ impl RequestMetricsManager {
                     let mut fresh = open_metrics_db(&self.0.db_path)?;
                     let (c2, s2, b2) =
                         prepare_sync_batches(&HashMap::new(), &roots, target_horizon);
-                    achieved_horizon = target_horizon;
+                    achieved_horizon = if b2.iter().all(|b| b.commit_stamp) { target_horizon } else { 0 };
                     commit_sync_batches(&mut fresh, c2, &s2, b2, target_horizon)
                 }
                 Err(err) => Err(err),
@@ -731,6 +896,10 @@ fn open_metrics_db(path: &Path) -> Result<Connection, String> {
              aux_byte_len INTEGER NOT NULL DEFAULT 0,
              hot_on_last_scan INTEGER NOT NULL DEFAULT 0
          );
+         CREATE TABLE IF NOT EXISTS antigravity_request_sources (
+             file_key TEXT PRIMARY KEY,
+             data TEXT NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS request_events (
              request_id TEXT PRIMARY KEY,
              provider TEXT NOT NULL,
@@ -747,7 +916,9 @@ fn open_metrics_db(path: &Path) -> Result<Connection, String> {
              decode_ms INTEGER,
              timing_precision TEXT NOT NULL,
              model_calls INTEGER NOT NULL DEFAULT 1,
-             file_key TEXT NOT NULL
+             file_key TEXT NOT NULL,
+             timing_gap TEXT NOT NULL DEFAULT 'unknown',
+             cache_write_tokens INTEGER
          );
          CREATE INDEX IF NOT EXISTS idx_req_ts ON request_events(ts_ms DESC);
          CREATE INDEX IF NOT EXISTS idx_req_ts_id ON request_events(ts_ms DESC, request_id DESC);
@@ -757,6 +928,27 @@ fn open_metrics_db(path: &Path) -> Result<Connection, String> {
          CREATE INDEX IF NOT EXISTS idx_req_file_key ON request_events(file_key);",
     )
     .map_err(|e| format!("Failed initializing request metrics schema: {e}"))?;
+    for (column, declaration) in [
+        ("timing_gap", "TEXT NOT NULL DEFAULT 'unknown'"),
+        ("cache_write_tokens", "INTEGER"),
+    ] {
+        if !sqlite_table_columns(&conn, "request_events").map_err(|e| e.to_string())?.contains(column) {
+            if let Err(error) = conn.execute(
+                &format!("ALTER TABLE request_events ADD COLUMN {column} {declaration}"),
+                [],
+            ) {
+                if !sqlite_table_columns(&conn, "request_events").map_err(|e| e.to_string())?.contains(column) {
+                    return Err(format!("Failed migrating request metrics column {column}: {error}"));
+                }
+            }
+        }
+    }
+    conn.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS request_event_sources AS SELECT {EVENT_COLUMNS} FROM request_events WHERE 0;
+         CREATE UNIQUE INDEX IF NOT EXISTS by_source_request ON request_event_sources(file_key,request_id);
+         CREATE INDEX IF NOT EXISTS by_source_id ON request_event_sources(request_id);
+         CREATE INDEX IF NOT EXISTS by_source_time ON request_event_sources(ts_ms);"
+    )).map_err(|e| e.to_string())?;
     Ok(conn)
 }
 
@@ -940,6 +1132,7 @@ struct ParsedFileBatch {
     provider: &'static str,
     stamp: FileSyncStamp,
     events: Vec<ParsedRequestEvent>,
+    antigravity: Option<Vec<token_usage::AntigravityRequest>>,
     commit_stamp: bool,
 }
 
@@ -987,13 +1180,29 @@ fn prepare_sync_batches(
             } else {
                 &cand.transcript_compact
             };
-            let aux = if cand.wal_path.is_file() {
-                Some(cand.wal_path.as_path())
-            } else {
-                None
-            };
+            let aux_paths = [
+                &cand.wal_path,
+                &cand.transcript_full,
+                &cand.transcript_compact,
+            ];
+            let aux_stamps =
+                aux_paths.map(|path| (path != primary).then(|| stat_file(path)).flatten());
+            let aux_mtime = aux_stamps
+                .iter()
+                .flatten()
+                .map(|stamp| stamp.0)
+                .max()
+                .unwrap_or(0);
+            let mut fingerprint = std::collections::hash_map::DefaultHasher::new();
+            std::hash::Hash::hash(&aux_stamps, &mut fingerprint);
             let file_key = format!("agy:{}", cand.key);
-            if let Some(stamp) = build_stamp(primary, aux, agy_ver, scan_now_secs) {
+            if let Some(stamp) = build_stamp_with_aux_aggregate(
+                primary,
+                aux_mtime,
+                std::hash::Hasher::finish(&fingerprint) as i64,
+                agy_ver,
+                scan_now_secs,
+            ) {
                 seen_file_keys.insert(file_key.clone());
                 if !stamp_unchanged(existing.get(&file_key), &stamp) {
                     jobs.push(ParseJob::Antigravity {
@@ -1239,6 +1448,17 @@ fn prepare_sync_batches(
             if seen_file_keys.contains(*k) {
                 return false;
             }
+            // A failed directory walk or sharing violation is not a deletion.
+            if let Some((provider, raw)) = k.split_once(':') {
+                let path = if provider == "minimax" {
+                    raw.split_once(':').map_or(raw, |(_, path)| path)
+                } else {
+                    raw
+                };
+                if provider != "agy" && !matches!(Path::new(path).try_exists(), Ok(false)) {
+                    return false;
+                }
+            }
             if effective_horizon >= RETENTION_DAYS {
                 true
             } else {
@@ -1313,6 +1533,142 @@ fn prepare_sync_batches(
     (cutoff_ms, stale_file_keys, batches)
 }
 
+const MERGED_ANTIGRAVITY_FILE_KEY: &str = "agy:merged";
+
+fn rebuild_antigravity_requests(
+    tx: &rusqlite::Transaction<'_>,
+    stale_file_keys: &[String],
+    batches: &[ParsedFileBatch],
+    cutoff_ms: i64,
+) -> Result<Vec<ParsedRequestEvent>, String> {
+    use token_usage::{AntigravityRequest, AntigravityTimingGap as Gap};
+    let stale = stale_file_keys.iter().filter(|key| key.starts_with("agy:"));
+    let changed = batches.iter().filter_map(|batch| {
+        batch
+            .antigravity
+            .as_ref()
+            .map(|records| (&batch.file_key, records))
+    });
+    if stale.clone().next().is_none() && changed.clone().next().is_none() {
+        return Ok(Vec::new());
+    }
+
+    let rebuild = || -> Result<_, rusqlite::Error> {
+        for key in stale {
+            tx.execute(
+                "DELETE FROM antigravity_request_sources WHERE file_key = ?1",
+                [key],
+            )?;
+        }
+        let mut save = tx.prepare_cached(
+            "INSERT OR REPLACE INTO antigravity_request_sources (file_key, data) VALUES (?1, ?2)",
+        )?;
+        for (key, records) in changed {
+            let data = serde_json::to_string(records)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+            save.execute(params![key, data])?;
+        }
+        let mut stmt =
+            tx.prepare("SELECT data FROM antigravity_request_sources ORDER BY file_key")?;
+        let mut rows = stmt.query([])?;
+        let mut records: Vec<AntigravityRequest> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let data: String = row.get(0)?;
+            let file_records: Vec<AntigravityRequest> =
+                serde_json::from_str(&data).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?;
+            records.extend(file_records);
+        }
+        tx.execute(
+            "DELETE FROM request_events WHERE file_key = ?1",
+            [MERGED_ANTIGRAVITY_FILE_KEY],
+        )?;
+        Ok(records)
+    };
+    let records = rebuild().map_err(|e| format!("Failed rebuilding Antigravity requests: {e}"))?;
+    let mut used_ids = HashMap::<String, usize>::new();
+    Ok(token_usage::merge_antigravity_requests(&records)
+        .into_iter()
+        .filter_map(|request| {
+            let ts_ms = request.timestamp.timestamp_millis();
+            if ts_ms < cutoff_ms {
+                return None;
+            }
+            let session = &request.session_id;
+            let attempt = request.attempt;
+            let request_id = match (request.step, request.generation, attempt) {
+                (Some(step), _, 0) => format!("agy:{session}:{step}"),
+                (Some(step), _, _) => format!("agy:{session}:{step}:retry:{attempt}"),
+                (None, Some(generation), _) => {
+                    format!("agy:{session}:generation:{generation}:{attempt}")
+                }
+                (None, None, _) => format!("agy:{session}:time:{ts_ms}:{attempt}"),
+            };
+            let occurrences = used_ids.entry(request_id.clone()).or_default();
+            *occurrences += 1;
+            let request_id = if *occurrences == 1 {
+                request_id
+            } else {
+                format!("{request_id}:{}", *occurrences)
+            };
+            let (latency_ms, ttft_ms, decode_ms, timing_precision, timing_gap) =
+                match request.timing {
+                    Some(timing) => (
+                        Some(timing.latency_ms),
+                        timing.ttft_ms,
+                        timing.decode_ms,
+                        PRECISION_EXACT,
+                        match timing.gap {
+                            Gap::None => "unknown",
+                            Gap::NonStreamingFlush => "non_streaming_flush",
+                            Gap::BufferedToolCall => "buffered_tool_call",
+                            Gap::BufferedThinking => "buffered_thinking",
+                        },
+                    ),
+                    None => (None, None, None, PRECISION_NONE, "missing_timing"),
+                };
+            Some(ParsedRequestEvent {
+                request_id,
+                provider: PROVIDER_ANTIGRAVITY,
+                source: PROVIDER_ANTIGRAVITY,
+                model: request.model,
+                ts_ms,
+                input_tokens: request.totals.input_tokens,
+                cached_input_tokens: request.totals.cached_input_tokens,
+                output_tokens: request.totals.output_tokens,
+                reasoning_tokens: request.totals.reasoning_tokens,
+                total_tokens: request.totals.total_tokens,
+                cache_write_tokens: request.totals.cache_write_tokens,
+                latency_ms,
+                ttft_ms,
+                decode_ms,
+                timing_precision,
+                timing_gap,
+                model_calls: 1,
+            })
+        })
+        .collect())
+}
+
+// Preserve the other files' copies when a fork is deleted, truncated or
+// rescanned. Re-elect only displaced winners, with the exact normal upsert rule.
+const EVENT_COLUMNS: &str = "request_id, provider, source, model, ts_ms,
+                     input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, total_tokens,
+                     latency_ms, ttft_ms, decode_ms, timing_precision, model_calls, file_key, timing_gap, cache_write_tokens";
+
+fn retire_event_source(tx: &Connection, file_key: &str) -> rusqlite::Result<()> {
+    tx.prepare_cached(
+        "INSERT OR IGNORE INTO displaced_requests SELECT request_id FROM request_events WHERE file_key = ?1",
+    )?.execute([file_key])?;
+    tx.prepare_cached("DELETE FROM request_event_sources WHERE file_key = ?1")?.execute([file_key])?;
+    Ok(())
+}
+
 fn commit_sync_batches(
     conn: &mut Connection,
     cutoff_ms: i64,
@@ -1323,6 +1679,12 @@ fn commit_sync_batches(
     let tx = conn
         .transaction()
         .map_err(|e| format!("Failed starting request metrics transaction: {e}"))?;
+    tx.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS displaced_requests(request_id TEXT PRIMARY KEY);
+         DELETE FROM displaced_requests;"
+    ).map_err(|e| e.to_string())?;
+    let antigravity_events =
+        rebuild_antigravity_requests(&tx, stale_file_keys, &batches, cutoff_ms)?;
     {
         let mut delete_events_for_file = tx
             .prepare_cached("DELETE FROM request_events WHERE file_key = ?1")
@@ -1332,196 +1694,67 @@ fn commit_sync_batches(
             .map_err(|e| format!("Failed preparing delete_stamp_for_file: {e}"))?;
 
         for stale_key in stale_file_keys {
-            delete_events_for_file
-                .execute([stale_key])
-                .map_err(|e| format!("Failed pruning stale events: {e}"))?;
+            // Preserve in-window observations whose vanished source cannot be
+            // reread during migration, then retire its stamp.
+            let (provider, version): (String, i64) = tx
+                .query_row(
+                    "SELECT provider, parser_version FROM file_sync_state WHERE file_key = ?1",
+                    [stale_key],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|e| format!("Failed reading stale file stamp: {e}"))?;
+            if version >= expected_parser_version(&provider) {
+                retire_event_source(&tx, stale_key).map_err(|e| e.to_string())?;
+                delete_events_for_file
+                    .execute([stale_key])
+                    .map_err(|e| format!("Failed pruning stale events: {e}"))?;
+            }
             delete_stamp_for_file
                 .execute([stale_key])
                 .map_err(|e| format!("Failed pruning stale file stamp: {e}"))?;
         }
 
-        // Token-winning predicate: only update ts_ms, tokens, timing, and file_key together as an
-        // atomic winning record so a partial fork snapshot can never splice its shorter latency
-        // onto a complete reply's larger output token count.
-        let mut upsert_event = tx
-            .prepare_cached(
-                "INSERT INTO request_events (
-                     request_id, provider, source, model, ts_ms,
-                     input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, total_tokens,
-                     latency_ms, ttft_ms, decode_ms, timing_precision, model_calls, file_key
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
-                 ON CONFLICT(request_id) DO UPDATE SET
-                     model = CASE
-                         WHEN (
-                             (excluded.output_tokens + excluded.reasoning_tokens) > (request_events.output_tokens + request_events.reasoning_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens > request_events.total_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens = request_events.total_tokens AND (
-                                 (excluded.timing_precision = 'exact' AND request_events.timing_precision != 'exact')
-                                 OR (excluded.timing_precision = 'estimated' AND request_events.timing_precision = 'none')
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.latency_ms IS NOT NULL AND request_events.latency_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.ttft_ms IS NOT NULL AND request_events.ttft_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.file_key = request_events.file_key)
+        // Replace tokens, timing, diagnostic reason, and ownership as a unit.
+        const WINNER: &str = "ON CONFLICT(request_id) DO UPDATE SET
+                     model = excluded.model,
+                     ts_ms = excluded.ts_ms,
+                     input_tokens = excluded.input_tokens,
+                     cached_input_tokens = excluded.cached_input_tokens,
+                     output_tokens = excluded.output_tokens,
+                     reasoning_tokens = excluded.reasoning_tokens,
+                     total_tokens = excluded.total_tokens,
+                     latency_ms = excluded.latency_ms,
+                     ttft_ms = excluded.ttft_ms,
+                     decode_ms = excluded.decode_ms,
+                     timing_precision = excluded.timing_precision,
+                     model_calls = excluded.model_calls,
+                     file_key = excluded.file_key,
+                     timing_gap = excluded.timing_gap,
+                     cache_write_tokens = excluded.cache_write_tokens
+                 WHERE (excluded.output_tokens + excluded.reasoning_tokens)
+                           > (request_events.output_tokens + request_events.reasoning_tokens)
+                    OR ((excluded.output_tokens + excluded.reasoning_tokens)
+                           = (request_events.output_tokens + request_events.reasoning_tokens)
+                        AND (excluded.total_tokens > request_events.total_tokens
+                         OR (excluded.total_tokens = request_events.total_tokens AND (
+                             (excluded.timing_precision = 'exact' AND request_events.timing_precision != 'exact')
+                             OR (excluded.timing_precision = 'estimated' AND request_events.timing_precision = 'none')
+                             OR (excluded.timing_precision = request_events.timing_precision AND (
+                                 (excluded.latency_ms IS NOT NULL AND request_events.latency_ms IS NULL)
+                                 OR (excluded.ttft_ms IS NOT NULL AND request_events.ttft_ms IS NULL)
+                                 OR excluded.file_key = request_events.file_key
+                                 OR (excluded.timing_gap != 'unknown' AND request_events.timing_gap = 'unknown'
+                                     AND excluded.latency_ms IS request_events.latency_ms
+                                     AND excluded.ttft_ms IS request_events.ttft_ms
+                                     AND excluded.decode_ms IS request_events.decode_ms)
                              ))
-                         ) AND excluded.model != 'unknown' AND excluded.model != 'Unknown'
-                         THEN excluded.model ELSE request_events.model END,
-                     ts_ms = CASE
-                         WHEN (
-                             (excluded.output_tokens + excluded.reasoning_tokens) > (request_events.output_tokens + request_events.reasoning_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens > request_events.total_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens = request_events.total_tokens AND (
-                                 (excluded.timing_precision = 'exact' AND request_events.timing_precision != 'exact')
-                                 OR (excluded.timing_precision = 'estimated' AND request_events.timing_precision = 'none')
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.latency_ms IS NOT NULL AND request_events.latency_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.ttft_ms IS NOT NULL AND request_events.ttft_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.file_key = request_events.file_key)
-                             ))
-                         )
-                         THEN excluded.ts_ms ELSE request_events.ts_ms END,
-                     input_tokens = CASE
-                         WHEN (
-                             (excluded.output_tokens + excluded.reasoning_tokens) > (request_events.output_tokens + request_events.reasoning_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens > request_events.total_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens = request_events.total_tokens AND (
-                                 (excluded.timing_precision = 'exact' AND request_events.timing_precision != 'exact')
-                                 OR (excluded.timing_precision = 'estimated' AND request_events.timing_precision = 'none')
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.latency_ms IS NOT NULL AND request_events.latency_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.ttft_ms IS NOT NULL AND request_events.ttft_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.file_key = request_events.file_key)
-                             ))
-                         )
-                         THEN excluded.input_tokens ELSE request_events.input_tokens END,
-                     cached_input_tokens = CASE
-                         WHEN (
-                             (excluded.output_tokens + excluded.reasoning_tokens) > (request_events.output_tokens + request_events.reasoning_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens > request_events.total_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens = request_events.total_tokens AND (
-                                 (excluded.timing_precision = 'exact' AND request_events.timing_precision != 'exact')
-                                 OR (excluded.timing_precision = 'estimated' AND request_events.timing_precision = 'none')
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.latency_ms IS NOT NULL AND request_events.latency_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.ttft_ms IS NOT NULL AND request_events.ttft_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.file_key = request_events.file_key)
-                             ))
-                         )
-                         THEN excluded.cached_input_tokens ELSE request_events.cached_input_tokens END,
-                     output_tokens = CASE
-                         WHEN (
-                             (excluded.output_tokens + excluded.reasoning_tokens) > (request_events.output_tokens + request_events.reasoning_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens > request_events.total_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens = request_events.total_tokens AND (
-                                 (excluded.timing_precision = 'exact' AND request_events.timing_precision != 'exact')
-                                 OR (excluded.timing_precision = 'estimated' AND request_events.timing_precision = 'none')
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.latency_ms IS NOT NULL AND request_events.latency_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.ttft_ms IS NOT NULL AND request_events.ttft_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.file_key = request_events.file_key)
-                             ))
-                         )
-                         THEN excluded.output_tokens ELSE request_events.output_tokens END,
-                     reasoning_tokens = CASE
-                         WHEN (
-                             (excluded.output_tokens + excluded.reasoning_tokens) > (request_events.output_tokens + request_events.reasoning_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens > request_events.total_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens = request_events.total_tokens AND (
-                                 (excluded.timing_precision = 'exact' AND request_events.timing_precision != 'exact')
-                                 OR (excluded.timing_precision = 'estimated' AND request_events.timing_precision = 'none')
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.latency_ms IS NOT NULL AND request_events.latency_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.ttft_ms IS NOT NULL AND request_events.ttft_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.file_key = request_events.file_key)
-                             ))
-                         )
-                         THEN excluded.reasoning_tokens ELSE request_events.reasoning_tokens END,
-                     total_tokens = CASE
-                         WHEN (
-                             (excluded.output_tokens + excluded.reasoning_tokens) > (request_events.output_tokens + request_events.reasoning_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens > request_events.total_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens = request_events.total_tokens AND (
-                                 (excluded.timing_precision = 'exact' AND request_events.timing_precision != 'exact')
-                                 OR (excluded.timing_precision = 'estimated' AND request_events.timing_precision = 'none')
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.latency_ms IS NOT NULL AND request_events.latency_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.ttft_ms IS NOT NULL AND request_events.ttft_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.file_key = request_events.file_key)
-                             ))
-                         )
-                         THEN excluded.total_tokens ELSE request_events.total_tokens END,
-                     latency_ms = CASE
-                         WHEN (
-                             (excluded.output_tokens + excluded.reasoning_tokens) > (request_events.output_tokens + request_events.reasoning_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens > request_events.total_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens = request_events.total_tokens AND (
-                                 (excluded.timing_precision = 'exact' AND request_events.timing_precision != 'exact')
-                                 OR (excluded.timing_precision = 'estimated' AND request_events.timing_precision = 'none')
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.latency_ms IS NOT NULL AND request_events.latency_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.ttft_ms IS NOT NULL AND request_events.ttft_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.file_key = request_events.file_key)
-                             ))
-                         )
-                         THEN excluded.latency_ms ELSE request_events.latency_ms END,
-                     ttft_ms = CASE
-                         WHEN (
-                             (excluded.output_tokens + excluded.reasoning_tokens) > (request_events.output_tokens + request_events.reasoning_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens > request_events.total_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens = request_events.total_tokens AND (
-                                 (excluded.timing_precision = 'exact' AND request_events.timing_precision != 'exact')
-                                 OR (excluded.timing_precision = 'estimated' AND request_events.timing_precision = 'none')
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.latency_ms IS NOT NULL AND request_events.latency_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.ttft_ms IS NOT NULL AND request_events.ttft_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.file_key = request_events.file_key)
-                             ))
-                         )
-                         THEN excluded.ttft_ms ELSE request_events.ttft_ms END,
-                     decode_ms = CASE
-                         WHEN (
-                             (excluded.output_tokens + excluded.reasoning_tokens) > (request_events.output_tokens + request_events.reasoning_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens > request_events.total_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens = request_events.total_tokens AND (
-                                 (excluded.timing_precision = 'exact' AND request_events.timing_precision != 'exact')
-                                 OR (excluded.timing_precision = 'estimated' AND request_events.timing_precision = 'none')
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.latency_ms IS NOT NULL AND request_events.latency_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.ttft_ms IS NOT NULL AND request_events.ttft_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.file_key = request_events.file_key)
-                             ))
-                         )
-                         THEN excluded.decode_ms ELSE request_events.decode_ms END,
-                     timing_precision = CASE
-                         WHEN (
-                             (excluded.output_tokens + excluded.reasoning_tokens) > (request_events.output_tokens + request_events.reasoning_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens > request_events.total_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens = request_events.total_tokens AND (
-                                 (excluded.timing_precision = 'exact' AND request_events.timing_precision != 'exact')
-                                 OR (excluded.timing_precision = 'estimated' AND request_events.timing_precision = 'none')
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.latency_ms IS NOT NULL AND request_events.latency_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.ttft_ms IS NOT NULL AND request_events.ttft_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.file_key = request_events.file_key)
-                             ))
-                         )
-                         THEN excluded.timing_precision ELSE request_events.timing_precision END,
-                     model_calls = CASE
-                         WHEN (
-                             (excluded.output_tokens + excluded.reasoning_tokens) > (request_events.output_tokens + request_events.reasoning_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens > request_events.total_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens = request_events.total_tokens AND (
-                                 (excluded.timing_precision = 'exact' AND request_events.timing_precision != 'exact')
-                                 OR (excluded.timing_precision = 'estimated' AND request_events.timing_precision = 'none')
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.latency_ms IS NOT NULL AND request_events.latency_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.ttft_ms IS NOT NULL AND request_events.ttft_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.file_key = request_events.file_key)
-                             ))
-                         )
-                         THEN excluded.model_calls ELSE request_events.model_calls END,
-                     file_key = CASE
-                         WHEN (
-                             (excluded.output_tokens + excluded.reasoning_tokens) > (request_events.output_tokens + request_events.reasoning_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens > request_events.total_tokens)
-                             OR ((excluded.output_tokens + excluded.reasoning_tokens) = (request_events.output_tokens + request_events.reasoning_tokens) AND excluded.total_tokens = request_events.total_tokens AND (
-                                 (excluded.timing_precision = 'exact' AND request_events.timing_precision != 'exact')
-                                 OR (excluded.timing_precision = 'estimated' AND request_events.timing_precision = 'none')
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.latency_ms IS NOT NULL AND request_events.latency_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.ttft_ms IS NOT NULL AND request_events.ttft_ms IS NULL)
-                                 OR (excluded.timing_precision = request_events.timing_precision AND excluded.file_key = request_events.file_key)
-                             ))
-                         )
-                         THEN excluded.file_key ELSE request_events.file_key END",
-            )
-            .map_err(|e| format!("Failed preparing upsert_event: {e}"))?;
+                         ))))";
+        const VALUES: &str = "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)";
+        let upsert_sql = format!("INSERT INTO request_events ({EVENT_COLUMNS}) {VALUES} {WINNER}");
+        let mut upsert_event = tx.prepare_cached(&upsert_sql).map_err(|e| e.to_string())?;
+        let mut save_candidate = tx.prepare_cached(&format!(
+            "INSERT OR REPLACE INTO request_event_sources ({EVENT_COLUMNS}) {VALUES}"
+        )).map_err(|e| e.to_string())?;
 
         let mut upsert_stamp = tx
             .prepare_cached(
@@ -1546,39 +1779,58 @@ fn commit_sync_batches(
         // (e.g. Command Code `/fork` + `/rewind` or Claude/Grok forked sessions).
         for batch in &batches {
             if batch.commit_stamp {
+                retire_event_source(&tx, &batch.file_key).map_err(|e| e.to_string())?;
                 delete_events_for_file
                     .execute([&batch.file_key])
                     .map_err(|e| format!("Failed clearing rescanned file events: {e}"))?;
             }
         }
 
+        let restore_sql = format!(
+            "INSERT INTO request_events ({EVENT_COLUMNS})
+             SELECT {EVENT_COLUMNS} FROM request_event_sources
+             WHERE request_id IN (SELECT request_id FROM displaced_requests)
+             ORDER BY file_key {WINNER}"
+        );
+        tx.execute(&restore_sql, []).map_err(|e| format!("Failed restoring fork events: {e}"))?;
+        let mut insert_event = |file_key: &str, ev: ParsedRequestEvent| -> Result<(), String> {
+            if ev.ts_ms < cutoff_ms {
+                return Ok(());
+            }
+            let normalized_model = token_usage::pretty_model_name(&ev.model);
+            let values = params![
+                ev.request_id,
+                ev.provider,
+                ev.source,
+                normalized_model,
+                ev.ts_ms,
+                ev.input_tokens as i64,
+                ev.cached_input_tokens as i64,
+                ev.output_tokens as i64,
+                ev.reasoning_tokens as i64,
+                ev.total_tokens as i64,
+                ev.latency_ms,
+                ev.ttft_ms,
+                ev.decode_ms,
+                ev.timing_precision,
+                ev.model_calls as i64,
+                file_key,
+                ev.timing_gap,
+                ev.cache_write_tokens,
+            ];
+            if matches!(ev.provider, PROVIDER_CLAUDE | PROVIDER_GROK | PROVIDER_CODEX
+                    | PROVIDER_CODEBUDDY | PROVIDER_QODER | PROVIDER_COMMANDCODE | PROVIDER_TRAE) {
+                save_candidate.execute(values).map_err(|e| e.to_string())?;
+            }
+            upsert_event.execute(values)
+                .map_err(|e| format!("Failed upserting request event: {e}"))?;
+            Ok(())
+        };
         // Pass 2: upsert freshly parsed events and commit sync stamps atomically.
         for batch in batches {
+            if !batch.commit_stamp { continue; }
             for ev in batch.events {
-                if ev.ts_ms < cutoff_ms {
-                    continue;
-                }
-                let normalized_model = token_usage::pretty_model_name(&ev.model);
-                upsert_event
-                    .execute(params![
-                        ev.request_id,
-                        ev.provider,
-                        ev.source,
-                        normalized_model,
-                        ev.ts_ms,
-                        ev.input_tokens as i64,
-                        ev.cached_input_tokens as i64,
-                        ev.output_tokens as i64,
-                        ev.reasoning_tokens as i64,
-                        ev.total_tokens as i64,
-                        ev.latency_ms,
-                        ev.ttft_ms,
-                        ev.decode_ms,
-                        ev.timing_precision,
-                        ev.model_calls as i64,
-                        batch.file_key,
-                    ])
-                    .map_err(|e| format!("Failed upserting request event: {e}"))?;
+                insert_event(&batch.file_key, ev)?;
             }
             if batch.commit_stamp {
                 upsert_stamp
@@ -1596,11 +1848,17 @@ fn commit_sync_batches(
                     .map_err(|e| format!("Failed upserting file sync stamp: {e}"))?;
             }
         }
+        for event in antigravity_events {
+            insert_event(MERGED_ANTIGRAVITY_FILE_KEY, event)?;
+        }
     }
 
     // Prune events older than RETENTION_DAYS so SQLite stays compact and fast, and persist
     // the achieved scan horizon so subsequent restarts know which ranges are ready for SWR.
-    let _ = tx.execute("DELETE FROM request_events WHERE ts_ms < ?1", [cutoff_ms]);
+    for table in ["request_events", "request_event_sources"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE ts_ms < ?1"), [cutoff_ms])
+            .map_err(|e| e.to_string())?;
+    }
     let _ = tx.execute(
         "INSERT INTO metrics_meta (key, value) VALUES ('synced_horizon_days', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -1622,13 +1880,14 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
             stamp,
             cand,
         } => {
-            let (events, ok) = parse_antigravity_requests(&cand, cutoff_ms);
+            let antigravity = scan_antigravity_requests(&cand, cutoff_ms).ok();
             ParsedFileBatch {
                 file_key,
                 provider: PROVIDER_ANTIGRAVITY,
                 stamp,
-                events,
-                commit_stamp: ok,
+                events: Vec::new(),
+                commit_stamp: antigravity.is_some(),
+                antigravity,
             }
         }
         ParseJob::Gemini {
@@ -1636,13 +1895,14 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
             stamp,
             path,
         } => {
-            let events = parse_gemini_requests(&path, cutoff_ms);
+            let events = try_parse_gemini_requests(&path, cutoff_ms);
             ParsedFileBatch {
                 file_key,
                 provider: PROVIDER_ANTIGRAVITY,
                 stamp,
-                events,
-                commit_stamp: true,
+                commit_stamp: events.is_ok(),
+                events: events.unwrap_or_default(),
+                antigravity: None,
             }
         }
         ParseJob::Codex {
@@ -1650,13 +1910,14 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
             stamp,
             path,
         } => {
-            let events = parse_codex_requests(&path, cutoff_ms);
+            let events = try_parse_codex_requests(&path, cutoff_ms);
             ParsedFileBatch {
                 file_key,
                 provider: PROVIDER_CODEX,
                 stamp,
-                events,
-                commit_stamp: true,
+                commit_stamp: events.is_ok(),
+                events: events.unwrap_or_default(),
+                antigravity: None,
             }
         }
         ParseJob::Claude {
@@ -1664,13 +1925,14 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
             stamp,
             path,
         } => {
-            let events = parse_claude_requests(&path, cutoff_ms);
+            let events = try_parse_claude_requests(&path, cutoff_ms);
             ParsedFileBatch {
                 file_key,
                 provider: PROVIDER_CLAUDE,
                 stamp,
-                events,
-                commit_stamp: true,
+                commit_stamp: events.is_ok(),
+                events: events.unwrap_or_default(),
+                antigravity: None,
             }
         }
         ParseJob::Grok {
@@ -1678,13 +1940,14 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
             stamp,
             cand,
         } => {
-            let events = parse_grok_requests(&cand, cutoff_ms);
+            let events = try_parse_grok_requests(&cand, cutoff_ms);
             ParsedFileBatch {
                 file_key,
                 provider: PROVIDER_GROK,
                 stamp,
-                events,
-                commit_stamp: true,
+                commit_stamp: events.is_ok(),
+                events: events.unwrap_or_default(),
+                antigravity: None,
             }
         }
         ParseJob::Kimi {
@@ -1692,13 +1955,14 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
             stamp,
             wire_path,
         } => {
-            let events = parse_kimi_requests(&wire_path, cutoff_ms);
+            let events = try_parse_kimi_requests(&wire_path, cutoff_ms);
             ParsedFileBatch {
                 file_key,
                 provider: PROVIDER_KIMI,
                 stamp,
-                events,
-                commit_stamp: true,
+                commit_stamp: events.is_ok(),
+                events: events.unwrap_or_default(),
+                antigravity: None,
             }
         }
         ParseJob::Minimax {
@@ -1714,6 +1978,7 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
                 provider: PROVIDER_MINIMAX,
                 stamp,
                 events,
+                antigravity: None,
                 commit_stamp: ok,
             }
         }
@@ -1722,13 +1987,14 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
             stamp,
             path,
         } => {
-            let events = parse_codebuddy_requests(&path, cutoff_ms);
+            let events = try_parse_codebuddy_requests(&path, cutoff_ms);
             ParsedFileBatch {
                 file_key,
                 provider: PROVIDER_CODEBUDDY,
                 stamp,
-                events,
-                commit_stamp: true,
+                commit_stamp: events.is_ok(),
+                events: events.unwrap_or_default(),
+                antigravity: None,
             }
         }
         ParseJob::Qoder {
@@ -1737,13 +2003,14 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
             path,
             ledger,
         } => {
-            let events = parse_qoder_requests(&path, cutoff_ms, &ledger);
+            let events = try_parse_qoder_requests(&path, cutoff_ms, &ledger);
             ParsedFileBatch {
                 file_key,
                 provider: PROVIDER_QODER,
                 stamp,
-                events,
-                commit_stamp: true,
+                commit_stamp: events.is_ok(),
+                events: events.unwrap_or_default(),
+                antigravity: None,
             }
         }
         ParseJob::Trae {
@@ -1751,13 +2018,14 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
             stamp,
             path,
         } => {
-            let events = parse_trae_requests(&path, cutoff_ms);
+            let events = try_parse_trae_requests(&path, cutoff_ms);
             ParsedFileBatch {
                 file_key,
                 provider: PROVIDER_TRAE,
                 stamp,
-                events,
-                commit_stamp: true,
+                commit_stamp: events.is_ok(),
+                events: events.unwrap_or_default(),
+                antigravity: None,
             }
         }
         ParseJob::CommandCode {
@@ -1765,13 +2033,14 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
             stamp,
             path,
         } => {
-            let events = parse_commandcode_requests(&path, cutoff_ms);
+            let events = try_parse_commandcode_requests(&path, cutoff_ms);
             ParsedFileBatch {
                 file_key,
                 provider: PROVIDER_COMMANDCODE,
                 stamp,
-                events,
-                commit_stamp: true,
+                commit_stamp: events.is_ok(),
+                events: events.unwrap_or_default(),
+                antigravity: None,
             }
         }
     }
@@ -1809,26 +2078,28 @@ fn clamp_duration_f64(val: &Value) -> Option<i64> {
         .then_some(ms.round() as i64)
 }
 
-fn read_capped_line<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> Option<bool> {
+pub(crate) fn try_read_capped_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Option<bool>> {
     buf.clear();
-    let n = reader
+    if reader
         .take((MAX_JSONL_LINE_BYTES + 1) as u64)
-        .read_until(b'\n', buf)
-        .ok()?;
-    if n == 0 {
-        return None;
+        .read_until(b'\n', buf)?
+        == 0
+    {
+        return Ok(None);
     }
     if buf.len() > MAX_JSONL_LINE_BYTES {
         while !buf.ends_with(b"\n") {
             buf.clear();
-            match reader.take(64 * 1024).read_until(b'\n', buf) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
+            if reader.take(64 * 1024).read_until(b'\n', buf)? == 0 {
+                break;
             }
         }
-        return Some(false);
+        return Ok(Some(false));
     }
-    Some(true)
+    Ok(Some(true))
 }
 
 fn stable_hash_hex(input: &str) -> String {
@@ -1988,6 +2259,7 @@ struct AgyGenRecord {
     ttft_ms: Option<i64>,
     decode_ms: Option<i64>,
     latency_ms: Option<i64>,
+    non_streaming_flush: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -2115,74 +2387,21 @@ fn decode_antigravity_gen_record(blob: &[u8]) -> Option<AgyGenRecord> {
             ttft_ms,
             decode_ms,
             latency_ms,
+            non_streaming_flush: raw_decode == Some(0) && latency_ms.is_some(),
         })
     } else {
         None
     }
 }
 
-fn encode_sqlite_immutable_uri(abs_path: &Path) -> Option<String> {
-    let raw = abs_path.to_str()?;
-    let normalized = raw.replace('\\', "/");
-    let mut uri = String::from("file://");
-    if !normalized.starts_with('/') {
-        uri.push('/');
-    }
-    for byte in normalized.bytes() {
-        match byte {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'~'
-            | b'/'
-            | b':' => uri.push(byte as char),
-            _ => uri.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    uri.push_str("?mode=ro&immutable=1");
-    Some(uri)
-}
-
-fn has_active_wal_or_shm(db_path: &Path, wal_path: &Path) -> bool {
-    if fs::metadata(wal_path).map(|m| m.len() > 0).unwrap_or(false) {
-        return true;
-    }
-    let mut shm = db_path.as_os_str().to_os_string();
-    shm.push("-shm");
-    fs::metadata(PathBuf::from(shm)).is_ok()
-}
-
-fn open_ro_sqlite_safe(db_path: &Path, wal_path: &Path) -> Option<(Connection, bool)> {
-    if !db_path.is_file() {
-        return None;
-    }
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    if !has_active_wal_or_shm(db_path, wal_path) {
-        if let Some(uri) = encode_sqlite_immutable_uri(db_path) {
-            if let Ok(conn) = Connection::open_with_flags(&uri, flags | OpenFlags::SQLITE_OPEN_URI)
-            {
-                let _ = conn.busy_timeout(Duration::ZERO);
-                if conn.prepare("SELECT 1 FROM sqlite_master LIMIT 1").is_ok() {
-                    return Some((conn, true));
-                }
-            }
-        }
-    }
-    let conn = Connection::open_with_flags(db_path, flags).ok()?;
-    let _ = conn.busy_timeout(Duration::from_millis(250));
-    Some((conn, false))
-}
-
 fn parse_antigravity_db_conn(
     conn: &Connection,
     session_uuid: &str,
     cutoff_ms: i64,
-) -> Result<Vec<ParsedRequestEvent>, rusqlite::Error> {
+) -> Result<Vec<(i64, ParsedRequestEvent)>, rusqlite::Error> {
     let mut gen_map: HashMap<i64, AgyGenRecord> = HashMap::new();
-    if let Ok(mut stmt) = conn.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx") {
+    if !sqlite_table_columns(conn, "gen_metadata")?.is_empty() {
+        let mut stmt = conn.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
         for r in rows {
             let (idx, blob) = r?;
@@ -2192,7 +2411,7 @@ fn parse_antigravity_db_conn(
         }
     }
 
-    let has_step_payload = sqlite_table_columns(conn, "steps").contains("step_payload");
+    let has_step_payload = sqlite_table_columns(conn, "steps")?.contains("step_payload");
     let step_sql = if has_step_payload {
         "SELECT idx, metadata, step_payload FROM steps WHERE step_type=15 AND status=3 ORDER BY idx"
     } else {
@@ -2289,6 +2508,13 @@ fn parse_antigravity_db_conn(
         // compresses f12 (decode_ms). Keep exact total latency_ms (so E2E speed stays exact),
         // and clear distorted decode_ms (plus TTFT on pure buffered tool calls) so pure streaming
         // decode speed is never inflated by short thinking-buffer artifacts.
+        let mut timing_gap = if gen.is_some_and(|g| g.non_streaming_flush) {
+            "non_streaming_flush"
+        } else if latency_ms.is_none() {
+            "missing_timing"
+        } else {
+            "unknown"
+        };
         if timing_precision == PRECISION_EXACT && !model.to_ascii_lowercase().contains("claude") {
             let flags = payload_opt
                 .as_deref()
@@ -2306,241 +2532,148 @@ fn parse_antigravity_db_conn(
             if is_pure_buffered_tool {
                 ttft_ms = None;
                 decode_ms = None;
+                timing_gap = "buffered_tool_call";
             } else if is_short_thinking_stream || is_hidden_reasoning_prose {
                 decode_ms = None;
+                timing_gap = "buffered_thinking";
             }
         }
 
-        out.push(ParsedRequestEvent {
-            request_id: format!("agy:{session_uuid}:{step_idx}"),
-            provider: PROVIDER_ANTIGRAVITY,
-            source: PROVIDER_ANTIGRAVITY,
-            model,
-            ts_ms,
-            input_tokens,
-            cached_input_tokens,
-            output_tokens,
-            reasoning_tokens,
-            total_tokens,
-            latency_ms,
-            ttft_ms,
-            decode_ms,
-            timing_precision,
-            model_calls: 1,
-        });
+        out.push((
+            step_idx,
+            ParsedRequestEvent {
+                request_id: format!("agy:{session_uuid}:{step_idx}"),
+                provider: PROVIDER_ANTIGRAVITY,
+                source: PROVIDER_ANTIGRAVITY,
+                model,
+                ts_ms,
+                input_tokens,
+                cached_input_tokens,
+                output_tokens,
+                reasoning_tokens,
+                total_tokens,
+                latency_ms,
+                ttft_ms,
+                decode_ms,
+                timing_precision,
+                timing_gap,
+                cache_write_tokens: Some(cache_write),
+                model_calls: 1,
+            },
+        ));
     }
     Ok(out)
 }
 
-fn parse_antigravity_requests(
+fn scan_antigravity_requests(
     cand: &token_usage::AntigravityCandidate,
     cutoff_ms: i64,
-) -> (Vec<ParsedRequestEvent>, bool) {
+) -> Result<Vec<token_usage::AntigravityRequest>, String> {
+    let cutoff_date = Local
+        .timestamp_millis_opt(cutoff_ms)
+        .single()
+        .ok_or_else(|| "Invalid Antigravity scan cutoff".to_owned())?
+        .date_naive();
+    let mut requests = token_usage::try_scan_single_antigravity_session(
+        &cand.uuid,
+        &cand.db_path,
+        &cand.transcript_full,
+        &cand.transcript_compact,
+        cutoff_date,
+    )?;
     if !cand.db_path.is_file() {
-        return (Vec::new(), true);
+        return Ok(requests);
     }
-    let Some((conn, is_immutable)) = open_ro_sqlite_safe(&cand.db_path, &cand.wal_path) else {
-        return (Vec::new(), false);
-    };
-    match parse_antigravity_db_conn(&conn, &cand.uuid, cutoff_ms) {
-        Ok(events) => (events, true),
-        Err(_) if is_immutable => {
-            drop(conn);
-            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-            if let Ok(normal) = Connection::open_with_flags(&cand.db_path, flags) {
-                let _ = normal.busy_timeout(Duration::from_millis(250));
-                if let Ok(events) = parse_antigravity_db_conn(&normal, &cand.uuid, cutoff_ms) {
-                    return (events, true);
-                }
-            }
-            (Vec::new(), false)
+    let conn = crate::log_db::open(&cand.db_path)?;
+    let timings = parse_antigravity_db_conn(&conn, &cand.uuid, cutoff_ms)
+        .map_err(|e| e.to_string())?;
+    let timing_by_step: HashMap<_, _> = timings
+        .into_iter()
+        .filter_map(|(step, event)| {
+            use token_usage::AntigravityTimingGap as Gap;
+            Some((
+                step,
+                token_usage::AntigravityTiming {
+                    latency_ms: event.latency_ms?,
+                    ttft_ms: event.ttft_ms,
+                    decode_ms: event.decode_ms,
+                    gap: match event.timing_gap {
+                        "non_streaming_flush" => Gap::NonStreamingFlush,
+                        "buffered_tool_call" => Gap::BufferedToolCall,
+                        "buffered_thinking" => Gap::BufferedThinking,
+                        _ => Gap::None,
+                    },
+                },
+            ))
+        })
+        .collect();
+    for request in &mut requests {
+        if request.attempt == 0 {
+            request.timing = request
+                .step
+                .and_then(|step| timing_by_step.get(&step).copied());
         }
-        Err(_) => (Vec::new(), false),
     }
+    Ok(requests)
 }
 
 // ============================================================================
 // 1b. Gemini CLI (no native timing; record tokens + timestamps for completeness)
 // ============================================================================
 
+#[cfg(test)]
 fn parse_gemini_requests(path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestEvent> {
-    let Ok(data) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Some(doc) = token_usage::parse_gemini_session_document(&data) else {
-        return Vec::new();
-    };
-    let session_id = doc
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            path.file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("gemini")
-                .to_string()
-        });
-    let Some(messages) = doc.get("messages").and_then(Value::as_array) else {
-        return Vec::new();
-    };
+    try_parse_gemini_requests(path, cutoff_ms).unwrap()
+}
 
-    let mut out = Vec::new();
-    let mut last_model = String::from("gemini");
-    for (idx, msg) in messages.iter().enumerate() {
-        if let Some(msg_type) = msg.get("type").and_then(Value::as_str) {
-            if msg_type != "gemini" {
-                continue;
-            }
-        }
-        if let Some(m) = msg.get("model").and_then(Value::as_str) {
-            if !m.trim().is_empty() {
-                last_model = token_usage::pretty_model_name(m);
-            }
-        }
-        let Some(tokens) = msg.get("tokens").and_then(Value::as_object) else {
-            continue;
-        };
-        let Some(ts_ms) = msg
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .and_then(parse_rfc3339_ms)
-        else {
-            continue;
-        };
-        if ts_ms < cutoff_ms {
+fn try_parse_gemini_requests(
+    path: &Path,
+    cutoff_ms: i64,
+) -> std::io::Result<Vec<ParsedRequestEvent>> {
+    // Rewinds hide chat messages, but do not reverse the cost of completed calls.
+    let (session, turns) =
+        token_usage::try_parse_gemini_candidate_file(path, chrono::NaiveDate::MIN)?;
+    let session_id = if session.is_empty() {
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("gemini")
+    } else {
+        &session
+    };
+    let mut out = Vec::with_capacity(turns.len());
+    for (idx, turn) in turns.into_iter().enumerate() {
+        if turn.ts_ms < cutoff_ms {
             continue;
         }
-        let raw_in = sane_tok(tokens.get("input").and_then(Value::as_u64));
-        let cached = sane_tok(tokens.get("cached").and_then(Value::as_u64)).min(raw_in);
-        let mut input_tokens = raw_in.saturating_sub(cached);
-        let output_tokens = sane_tok(tokens.get("output").and_then(Value::as_u64));
-        let thoughts = sane_tok(tokens.get("thoughts").and_then(Value::as_u64));
-        let mut total_tokens = input_tokens
-            .saturating_add(cached)
-            .saturating_add(output_tokens)
-            .saturating_add(thoughts);
-        if total_tokens == 0 {
-            let fallback = sane_tok(tokens.get("tool").and_then(Value::as_u64))
-                .max(sane_tok(tokens.get("total").and_then(Value::as_u64)));
-            if fallback == 0 {
-                continue;
-            }
-            input_tokens = fallback;
-            total_tokens = fallback;
-        }
-        let id = msg
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("idx{idx}"));
+        let id = turn.msg_id.unwrap_or_else(|| format!("idx{idx}"));
         out.push(ParsedRequestEvent {
             request_id: format!("gemini:{session_id}:{id}"),
             provider: PROVIDER_ANTIGRAVITY,
             source: "gemini",
-            model: last_model.clone(),
-            ts_ms,
-            input_tokens,
-            cached_input_tokens: cached,
-            output_tokens,
-            reasoning_tokens: thoughts,
-            total_tokens,
+            model: turn.model,
+            ts_ms: turn.ts_ms,
+            input_tokens: turn.totals.input_tokens,
+            cached_input_tokens: turn.totals.cached_input_tokens,
+            output_tokens: turn.totals.output_tokens,
+            reasoning_tokens: turn.totals.reasoning_tokens,
+            total_tokens: turn.totals.total_tokens,
             latency_ms: None,
             ttft_ms: None,
             decode_ms: None,
             timing_precision: PRECISION_NONE,
+            timing_gap: "unknown",
+            cache_write_tokens: None,
             model_calls: 1,
         });
     }
-    out
+    Ok(out)
 }
 
 // ============================================================================
 // 2. Codex (`sessions/**/*.jsonl(.zst)` RequestTimer + started_at_ms TTFT)
 // ============================================================================
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct CodexRawUsage {
-    input_tokens: u64,
-    cached_input_tokens: u64,
-    output_tokens: u64,
-    reasoning_tokens: u64,
-    total_tokens: u64,
-}
-
-impl CodexRawUsage {
-    fn from_value(v: &Value) -> Option<Self> {
-        let obj = v.as_object()?;
-        let input = sane_tok(obj.get("input_tokens").and_then(Value::as_u64));
-        let cached = sane_tok(
-            obj.get("cached_input_tokens")
-                .or_else(|| obj.get("cache_read_input_tokens"))
-                .and_then(Value::as_u64),
-        );
-        let output = sane_tok(obj.get("output_tokens").and_then(Value::as_u64));
-        let reasoning = sane_tok(obj.get("reasoning_output_tokens").and_then(Value::as_u64));
-        let total = sane_tok(obj.get("total_tokens").and_then(Value::as_u64));
-        Some(Self {
-            input_tokens: input,
-            cached_input_tokens: cached,
-            output_tokens: output,
-            reasoning_tokens: reasoning,
-            total_tokens: total,
-        })
-    }
-
-    fn is_zero(&self) -> bool {
-        self.input_tokens == 0
-            && self.cached_input_tokens == 0
-            && self.output_tokens == 0
-            && self.reasoning_tokens == 0
-            && self.total_tokens == 0
-    }
-
-    fn matches_core(&self, other: &Self) -> bool {
-        self.input_tokens == other.input_tokens
-            && self.cached_input_tokens == other.cached_input_tokens
-            && self.output_tokens == other.output_tokens
-            && self.reasoning_tokens == other.reasoning_tokens
-    }
-
-    fn delta_from(&self, prev: Option<&Self>) -> Self {
-        let Some(p) = prev else { return *self };
-        Self {
-            input_tokens: self.input_tokens.saturating_sub(p.input_tokens),
-            cached_input_tokens: self
-                .cached_input_tokens
-                .saturating_sub(p.cached_input_tokens),
-            output_tokens: self.output_tokens.saturating_sub(p.output_tokens),
-            reasoning_tokens: self.reasoning_tokens.saturating_sub(p.reasoning_tokens),
-            total_tokens: self.total_tokens.saturating_sub(p.total_tokens),
-        }
-    }
-
-    fn merge_high_water(&mut self, other: &Self) {
-        self.input_tokens = self.input_tokens.max(other.input_tokens);
-        self.cached_input_tokens = self.cached_input_tokens.max(other.cached_input_tokens);
-        self.output_tokens = self.output_tokens.max(other.output_tokens);
-        self.reasoning_tokens = self.reasoning_tokens.max(other.reasoning_tokens);
-        self.total_tokens = self.total_tokens.max(other.total_tokens);
-    }
-
-    fn normalize(&self) -> Option<(u64, u64, u64, u64, u64)> {
-        let cached = self.cached_input_tokens.min(self.input_tokens);
-        let uncached_input = self.input_tokens.saturating_sub(cached);
-        // OpenAI/Codex `output_tokens` already includes `reasoning_output_tokens`.
-        let reasoning = self.reasoning_tokens.min(self.output_tokens);
-        let visible_output = self.output_tokens.saturating_sub(reasoning);
-        let total = uncached_input
-            .saturating_add(cached)
-            .saturating_add(visible_output)
-            .saturating_add(reasoning);
-        (total > 0).then_some((uncached_input, cached, visible_output, reasoning, total))
-    }
-}
+use codex_quota::RawUsageTuple as CodexRawUsage;
 
 const CODEX_SAME_FLUSH_SLACK_MS: i64 = 100;
 
@@ -2551,8 +2684,8 @@ struct CodexRequestTimer {
     request_start_ms: Option<i64>,
     last_model_output_ms: Option<i64>,
     tool_output_after_model_output_ms: Option<i64>,
-    usage_record: Option<(i64, CodexRawUsage, Option<String>)>,
-    first_output_ms: Option<i64>,
+    last_request_end_ms: Option<i64>,
+    first_output_candidates: Vec<i64>,
 }
 
 impl CodexRequestTimer {
@@ -2568,21 +2701,6 @@ impl CodexRequestTimer {
             "turn_context" => {
                 if let Some(ts) = ts_ms {
                     self.last_boundary_ms = self.last_boundary_ms.max(Some(ts));
-                }
-            }
-            "token_usage_record" => {
-                if let (Some(ts), Some(usage)) = (
-                    ts_ms,
-                    payload
-                        .and_then(|p| p.get("usage"))
-                        .and_then(CodexRawUsage::from_value),
-                ) {
-                    let resp_id = payload
-                        .and_then(|p| p.get("response_id"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
-                    self.usage_record = Some((ts, usage, resp_id));
                 }
             }
             "response_item" => {
@@ -2615,24 +2733,9 @@ impl CodexRequestTimer {
                     *self = Self {
                         last_boundary_ms: self.last_boundary_ms.max(ts_ms),
                         last_token_count_ms: self.last_token_count_ms,
+                        last_request_end_ms: self.last_request_end_ms,
                         ..Self::default()
                     };
-                }
-                "item_completed" => {
-                    let item_type = payload
-                        .and_then(|p| p.get("item"))
-                        .and_then(|i| i.get("type"))
-                        .and_then(Value::as_str);
-                    if matches!(item_type, Some("Reasoning" | "AgentMessage")) {
-                        if let Some(started) =
-                            payload.and_then(|p| p.get("started_at_ms")).and_then(Value::as_i64)
-                        {
-                            self.first_output_ms = Some(
-                                self.first_output_ms
-                                    .map_or(started, |prev| prev.min(started)),
-                            );
-                        }
-                    }
                 }
                 _ => {}
             },
@@ -2655,55 +2758,65 @@ impl CodexRequestTimer {
         self.tool_output_after_model_output_ms = None;
     }
 
-    fn finish_request(
-        &mut self,
-        token_count_ms: Option<i64>,
-        last: Option<&CodexRawUsage>,
-    ) -> (Option<i64>, Option<i64>, Option<String>) {
-        let start_ms = self.request_start_ms.or(self.last_boundary_ms);
-        let first_out_ms = self.first_output_ms;
-        let rec = self.usage_record.take();
-        let (record_end_ms, resp_id) = match rec {
-            Some((ts, u, id))
-                if last.is_none_or(|l| {
-                    u.input_tokens == l.input_tokens
-                        && u.cached_input_tokens == l.cached_input_tokens
-                        && u.output_tokens == l.output_tokens
-                }) =>
-            {
-                (Some(ts), id)
-            }
-            _ => (None, None),
-        };
-
-        let waited_for_tools = match (self.tool_output_after_model_output_ms, token_count_ms) {
-            (Some(tool_ms), Some(tc_ms)) => tc_ms - tool_ms <= CODEX_SAME_FLUSH_SLACK_MS,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-        let end_ms = record_end_ms.or(if waited_for_tools {
-            self.last_model_output_ms
-        } else {
-            token_count_ms
+    fn snapshot_boundary(&mut self, at: Option<i64>) {
+        let already_generating = self.last_boundary_ms.zip(at).is_some_and(|(boundary, at)| {
+            self.first_output_candidates
+                .iter()
+                .any(|&candidate| boundary < candidate && candidate <= at)
         });
+        if self.request_start_ms.is_none() && !already_generating {
+            self.last_boundary_ms = self.last_boundary_ms.max(at);
+            self.last_token_count_ms = self.last_token_count_ms.max(at);
+        }
+    }
 
+    fn close_request(&mut self, end: i64) -> (Option<i64>, Option<i64>) {
+        let start = self.request_start_ms.or(self.last_boundary_ms);
+        let latency = start.and_then(|start| clamp_latency(start, end, MAX_PLAUSIBLE_LATENCY_MS));
+        let ttft = start.zip(latency).and_then(|(start, latency)| {
+            self.first_output_candidates
+                .iter()
+                .filter_map(|at| codex_ttft(start, end, latency, *at))
+                .min()
+        });
         *self = Self {
-            last_boundary_ms: self.last_boundary_ms.max(token_count_ms),
-            last_token_count_ms: token_count_ms,
+            last_boundary_ms: self.last_boundary_ms.max(Some(end)),
+            last_request_end_ms: self.last_request_end_ms.max(Some(end)),
+            last_token_count_ms: self.last_token_count_ms,
             ..Self::default()
         };
+        (latency, ttft)
+    }
 
-        let Some(start) = start_ms else {
-            return (None, None, resp_id);
+    fn finish_snapshot(&mut self, snapshot_ms: i64) -> (Option<i64>, Option<i64>) {
+        let waited_for_tools = self
+            .tool_output_after_model_output_ms
+            .is_some_and(|tool_ms| {
+                snapshot_ms.saturating_sub(tool_ms) <= CODEX_SAME_FLUSH_SLACK_MS
+            });
+        let end = if waited_for_tools {
+            self.last_model_output_ms.unwrap_or(snapshot_ms)
+        } else {
+            snapshot_ms
         };
-        let Some(end) = end_ms else {
-            return (None, None, resp_id);
-        };
-        let Some(latency_ms) = clamp_latency(start, end, MAX_PLAUSIBLE_LATENCY_MS) else {
-            return (None, None, resp_id);
-        };
-        let ttft_ms = first_out_ms.and_then(|f| clamp_ttft(start, f, latency_ms));
-        (Some(latency_ms), ttft_ms, resp_id)
+        let result = self.close_request(end);
+        self.snapshot_boundary(Some(snapshot_ms));
+        result
+    }
+}
+
+fn codex_ttft(start: i64, end: i64, latency: i64, started_at: i64) -> Option<i64> {
+    if started_at >= end {
+        return None;
+    }
+    clamp_ttft(start, started_at, latency)
+}
+
+fn codex_output_started_at(payload: Option<&Value>) -> Option<i64> {
+    let payload = payload?;
+    match payload.pointer("/item/type").and_then(Value::as_str)? {
+        "Reasoning" | "AgentMessage" => payload.get("started_at_ms")?.as_i64(),
+        _ => None,
     }
 }
 
@@ -2711,6 +2824,7 @@ struct PendingCodexUsage {
     ts_ms: i64,
     model: String,
     raw: CodexRawUsage,
+    suppress: bool,
     response_id: Option<String>,
     latency_ms: Option<i64>,
     ttft_ms: Option<i64>,
@@ -2723,11 +2837,11 @@ fn push_pending_codex_usage(
     event_seq: &mut u64,
     out: &mut Vec<ParsedRequestEvent>,
 ) {
-    if pending.ts_ms < cutoff_ms {
+    if pending.suppress || pending.ts_ms < cutoff_ms {
         return;
     }
     let Some((input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, total_tokens)) =
-        pending.raw.normalize()
+        codex_quota::normalize_raw_usage(&pending.raw)
     else {
         return;
     };
@@ -2756,15 +2870,28 @@ fn push_pending_codex_usage(
         ttft_ms: pending.ttft_ms,
         decode_ms: None,
         timing_precision,
+        timing_gap: "unknown",
+        cache_write_tokens: pending.raw.cache_write_tokens(),
         model_calls: 1,
     });
 }
 
+#[cfg(test)]
 fn parse_codex_reader<R: BufRead>(
-    mut reader: R,
+    reader: R,
     logical_name: &str,
     cutoff_ms: i64,
 ) -> Vec<ParsedRequestEvent> {
+    try_parse_codex_reader(reader, logical_name, cutoff_ms, "codex", true).unwrap()
+}
+
+pub(crate) fn try_parse_codex_reader<R: BufRead>(
+    mut reader: R,
+    logical_name: &str,
+    cutoff_ms: i64,
+    default_model: &str,
+    include_timing: bool,
+) -> std::io::Result<Vec<ParsedRequestEvent>> {
     #[derive(Deserialize)]
     struct CodexHeaderLine<'a> {
         #[serde(default)]
@@ -2785,7 +2912,7 @@ fn parse_codex_reader<R: BufRead>(
     let mut out = Vec::new();
     let mut buf = Vec::new();
     let mut timer = CodexRequestTimer::default();
-    let mut current_model = "codex".to_string();
+    let mut current_model = default_model.to_string();
     let mut meta_thread_id: Option<String> = None;
     let mut total_high_water: Option<CodexRawUsage> = None;
     let mut last_signature_by_source: HashMap<
@@ -2794,8 +2921,7 @@ fn parse_codex_reader<R: BufRead>(
     > = HashMap::new();
     let mut previous_token_signature: Option<(Option<CodexRawUsage>, Option<CodexRawUsage>)> = None;
     let mut local_seen_response_ids: HashSet<String> = HashSet::new();
-    let mut skip_next_matching_last: Option<CodexRawUsage> = None;
-    let mut pending_usage: Option<PendingCodexUsage> = None;
+    let mut pending_usage = std::collections::VecDeque::<PendingCodexUsage>::new();
     let mut event_seq: u64 = 0;
 
     fn non_empty(v: Option<&Value>) -> Option<&str> {
@@ -2804,7 +2930,7 @@ fn parse_codex_reader<R: BufRead>(
             .filter(|s| !s.is_empty())
     }
 
-    while let Some(ok_len) = read_capped_line(&mut reader, &mut buf) {
+    while let Some(ok_len) = try_read_capped_line(&mut reader, &mut buf)? {
         if !ok_len {
             continue;
         }
@@ -2816,23 +2942,23 @@ fn parse_codex_reader<R: BufRead>(
             continue;
         }
         // Fast pre-filter: avoid full serde_json::Value allocations on large response_item payloads.
-        let is_response_item = trimmed.contains("\"response_item\"");
+        let is_response_item = include_timing && trimmed.contains("\"response_item\"");
         let needs_full_json = trimmed.contains("\"token_count\"")
             || trimmed.contains("\"token_usage_record\"")
             || trimmed.contains("\"turn_context\"")
             || trimmed.contains("\"session_meta\"")
             || trimmed.contains("\"thread_settings_applied\"")
-            || trimmed.contains("\"item_completed\"")
-            || trimmed.contains("\"task_started\"")
-            || trimmed.contains("\"turn_aborted\"");
+            || (include_timing
+                && (trimmed.contains("\"item_completed\"")
+                    || trimmed.contains("\"task_started\"")
+                    || trimmed.contains("\"turn_aborted\"")));
 
         if is_response_item && !needs_full_json {
             if let Ok(hdr) = serde_json::from_str::<CodexHeaderLine<'_>>(trimmed) {
                 if hdr.kind == Some("response_item") {
-                    if let (Some(ts), Some(p)) = (
-                        hdr.timestamp.and_then(parse_rfc3339_ms),
-                        hdr.payload,
-                    ) {
+                    if let (Some(ts), Some(p)) =
+                        (hdr.timestamp.and_then(parse_rfc3339_ms), hdr.payload)
+                    {
                         match p.ptype.unwrap_or("") {
                             "message" => {
                                 if p.role == Some("assistant") {
@@ -2878,8 +3004,17 @@ fn parse_codex_reader<R: BufRead>(
 
         // Track session thread_id and active model from session_meta / turn_context / thread_settings_applied
         if kind == "session_meta" {
-            if let Some(tid) = non_empty(payload.and_then(|p| p.get("id"))) {
-                meta_thread_id = Some(tid.to_string());
+            // Forked rollouts can carry a parent header after their own.
+            if meta_thread_id.is_none() {
+                meta_thread_id = payload
+                    .and_then(|p| {
+                        non_empty(
+                            p.get("id")
+                                .or_else(|| p.get("thread_id"))
+                                .or_else(|| p.get("threadId")),
+                        )
+                    })
+                    .map(str::to_owned);
             }
             if let Some(m) = non_empty(payload.and_then(|p| p.get("model"))) {
                 current_model = m.to_string();
@@ -2907,55 +3042,84 @@ fn parse_codex_reader<R: BufRead>(
             continue;
         }
 
-        if kind == "token_usage_record" {
-            if let Some(prev) = pending_usage.take() {
-                push_pending_codex_usage(prev, logical_name, cutoff_ms, &mut event_seq, &mut out);
+        if kind == "event_msg" && ptype == "item_completed" {
+            if let Some(started_at) = codex_output_started_at(payload) {
+                let pending = pending_usage.iter_mut().rev().find_map(|pending| {
+                    let latency = pending.latency_ms?;
+                    let start = pending.ts_ms.checked_sub(latency)?;
+                    let ttft = codex_ttft(start, pending.ts_ms, latency, started_at)?;
+                    Some((pending, ttft))
+                });
+                if let Some((pending, ttft)) = pending {
+                    pending.ttft_ms = Some(pending.ttft_ms.map_or(ttft, |old| old.min(ttft)));
+                } else if timer.last_request_end_ms.is_none_or(|end| started_at > end) {
+                    timer.first_output_candidates.push(started_at);
+                }
             }
+            continue;
+        }
+
+        if kind == "token_usage_record" {
             let Some(p) = payload else {
                 continue;
             };
-            let Some(raw) = p.get("usage").and_then(CodexRawUsage::from_value) else {
+            let Some(raw) = p.get("usage").and_then(codex_quota::parse_raw_usage) else {
                 continue;
             };
             if raw.is_zero() {
                 continue;
             }
-            // Skip inherited parent-thread usage records embedded in forked rollouts.
-            if let (Some(rec_tid), Some(own_tid)) =
-                (non_empty(p.get("thread_id")), meta_thread_id.as_deref())
-            {
-                if rec_tid != own_tid {
-                    skip_next_matching_last = Some(raw);
-                    continue;
-                }
-            }
+            // Inherited ledger rows can lack a timestamp. Keep their identity
+            // until a matching snapshot, without reserving their response IDs.
+            let foreign = non_empty(p.get("thread_id").or_else(|| p.get("threadId")))
+                .zip(meta_thread_id.as_deref())
+                .is_some_and(|(seen, own)| seen != own);
             let response_id = non_empty(p.get("response_id")).map(str::to_owned);
-            if let Some(ref resp_id) = response_id {
-                if !local_seen_response_ids.insert(resp_id.clone()) {
-                    skip_next_matching_last = Some(raw);
-                    continue;
+            if !foreign && ts_ms.is_none() {
+                continue;
+            }
+            let duplicate = !foreign
+                && response_id
+                    .as_ref()
+                    .is_some_and(|id| !local_seen_response_ids.insert(id.clone()));
+            // A replayed ledger entry is still one request. Leaving a second
+            // marker pending can swallow a later anonymous request of equal size.
+            if duplicate
+                && pending_usage
+                    .iter()
+                    .any(|row| !row.suppress && row.response_id == response_id)
+            {
+                continue;
+            }
+            let suppress = foreign || duplicate;
+            let (latency_ms, ttft_ms) = ts_ms
+                .filter(|_| include_timing && !suppress)
+                .map(|ts| timer.close_request(ts))
+                .unwrap_or_default();
+            // Bound the fallback matching queue for ledger-only exports.
+            // Explicit response IDs still suppress late duplicate snapshots.
+            if pending_usage.len() == 256 {
+                if let Some(old) = pending_usage.pop_front() {
+                    push_pending_codex_usage(
+                        old,
+                        logical_name,
+                        cutoff_ms,
+                        &mut event_seq,
+                        &mut out,
+                    );
                 }
             }
-            if let Some(m) = non_empty(p.get("model")) {
-                current_model = m.to_string();
-            }
-            timer.observe(&val, ts_ms);
-            if let Some(ts) = ts_ms {
-                let start_ms = timer.request_start_ms.or(timer.last_boundary_ms);
-                let lat = start_ms.and_then(|s| clamp_latency(s, ts, MAX_PLAUSIBLE_LATENCY_MS));
-                let ttft = start_ms
-                    .zip(timer.first_output_ms)
-                    .zip(lat)
-                    .and_then(|((s, f), l)| clamp_ttft(s, f, l));
-                pending_usage = Some(PendingCodexUsage {
-                    ts_ms: ts,
-                    model: current_model.clone(),
-                    raw,
-                    response_id,
-                    latency_ms: lat,
-                    ttft_ms: ttft,
-                });
-            }
+            pending_usage.push_back(PendingCodexUsage {
+                ts_ms: ts_ms.unwrap_or(i64::MIN),
+                model: non_empty(p.get("model"))
+                    .unwrap_or(&current_model)
+                    .to_owned(),
+                raw,
+                suppress,
+                response_id,
+                latency_ms,
+                ttft_ms,
+            });
             continue;
         }
 
@@ -2970,10 +3134,10 @@ fn parse_codex_reader<R: BufRead>(
             }
             let last = info
                 .and_then(|i| i.get("last_token_usage"))
-                .and_then(CodexRawUsage::from_value);
+                .and_then(codex_quota::parse_raw_usage);
             let total = info
                 .and_then(|i| i.get("total_token_usage"))
-                .and_then(CodexRawUsage::from_value);
+                .and_then(codex_quota::parse_raw_usage);
 
             let snapshot_source = payload
                 .and_then(|p| p.get("rate_limits"))
@@ -2983,62 +3147,16 @@ fn parse_codex_reader<R: BufRead>(
                 .map(str::to_owned);
             let signature = (total, last);
 
-            if let Some(skip_raw) = skip_next_matching_last.take() {
-                if last.as_ref().is_some_and(|l| l.matches_core(&skip_raw)) {
-                    if total.is_some() {
-                        last_signature_by_source.insert(snapshot_source, signature);
-                    }
-                    previous_token_signature = Some(signature);
-                    if let Some(t) = total {
-                        match total_high_water.as_mut() {
-                            Some(hw) => hw.merge_high_water(&t),
-                            None => total_high_water = Some(t),
-                        }
-                    }
-                    if let Some(ts) = ts_ms {
-                        timer.last_boundary_ms = timer.last_boundary_ms.max(Some(ts));
-                    }
-                    continue;
-                }
-            }
-
-            let mut paired_response_id: Option<String> = None;
-            if let Some(pending) = pending_usage.take() {
-                let covered = last
-                    .as_ref()
-                    .is_some_and(|l| l.matches_core(&pending.raw));
-                if covered {
-                    paired_response_id = pending.response_id;
-                } else {
-                    push_pending_codex_usage(
-                        pending,
-                        logical_name,
-                        cutoff_ms,
-                        &mut event_seq,
-                        &mut out,
-                    );
-                }
-            }
-
+            let snapshot_usage =
+                last.or_else(|| total.map(|usage| usage.delta_from(total_high_water.as_ref())));
             let has_total = total.is_some();
-            let dup = has_total
+            let duplicate = has_total
                 && (last_signature_by_source.get(&snapshot_source) == Some(&signature)
                     || previous_token_signature == Some(signature));
             if has_total {
                 last_signature_by_source.insert(snapshot_source, signature);
             }
             previous_token_signature = Some(signature);
-
-            let delta = if dup {
-                None
-            } else if let Some(l) = last.filter(|l| !l.is_zero()) {
-                Some(l)
-            } else if let Some(t) = total {
-                let d = t.delta_from(total_high_water.as_ref());
-                (!d.is_zero()).then_some(d)
-            } else {
-                None
-            };
             if let Some(t) = total {
                 match total_high_water.as_mut() {
                     Some(hw) => hw.merge_high_water(&t),
@@ -3046,76 +3164,123 @@ fn parse_codex_reader<R: BufRead>(
                 }
             }
 
-            let Some(turn_raw) = delta else {
-                // Still advance boundary so next request starts cleanly
-                if let Some(ts) = ts_ms {
-                    timer.last_boundary_ms = timer.last_boundary_ms.max(Some(ts));
+            let snapshot_response_id = non_empty(
+                payload
+                    .and_then(|p| p.get("response_id"))
+                    .or_else(|| info.and_then(|i| i.get("response_id"))),
+            );
+            let paired = snapshot_usage.and_then(|usage| {
+                // Match by explicit response first. Only use component matching
+                // if one side lacks an ID, and never consume a different ID.
+                let exact = snapshot_response_id.and_then(|id| {
+                    pending_usage
+                        .iter()
+                        .position(|p| p.response_id.as_deref() == Some(id))
+                });
+                let index = exact.or_else(|| {
+                    if duplicate {
+                        return None;
+                    }
+                    pending_usage.iter().position(|pending| {
+                        (snapshot_response_id.is_none() || pending.response_id.is_none())
+                            && usage.matches_core(&pending.raw)
+                            && ts_ms.is_none_or(|snapshot_ms| {
+                                pending.ts_ms
+                                    <= snapshot_ms.saturating_add(CODEX_SAME_FLUSH_SLACK_MS)
+                            })
+                    })
+                })?;
+                pending_usage.remove(index).map(|pending| (pending, usage))
+            });
+            if let Some((mut pending, usage)) = paired {
+                if usage.matches_core(&pending.raw) {
+                    pending.raw.merge_snapshot_details(&usage);
                 }
-                continue;
-            };
-            let (latency_ms, ttft_ms, timer_resp_id) = timer.finish_request(ts_ms, last.as_ref());
-            let resp_id = paired_response_id.or(timer_resp_id);
-            let Some(ts) = ts_ms else { continue };
-            if ts < cutoff_ms {
+                if pending.model == default_model {
+                    pending.model.clone_from(&current_model);
+                }
+                if !pending.suppress && pending.response_id.is_none() {
+                    if let Some(id) = snapshot_response_id {
+                        pending.suppress = !local_seen_response_ids.insert(id.to_owned());
+                        pending.response_id = Some(id.to_owned());
+                    }
+                }
+                push_pending_codex_usage(
+                    pending,
+                    logical_name,
+                    cutoff_ms,
+                    &mut event_seq,
+                    &mut out,
+                );
+                timer.snapshot_boundary(ts_ms);
                 continue;
             }
-            let Some((input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, total_tokens)) =
-                turn_raw.normalize()
-            else {
+
+            let Some(turn_raw) = snapshot_usage.filter(|usage| {
+                !usage.is_zero()
+                    && !duplicate
+                    && !snapshot_response_id.is_some_and(|id| local_seen_response_ids.contains(id))
+            }) else {
+                timer.snapshot_boundary(ts_ms);
                 continue;
             };
-            event_seq += 1;
-            let request_id = match resp_id {
-                Some(id) => format!("codex:resp:{id}"),
-                None => format!("codex:{logical_name}:{event_seq}:{ts}"),
-            };
-            let timing_precision = if latency_ms.is_some() {
-                PRECISION_ESTIMATED
-            } else {
-                PRECISION_NONE
-            };
-            out.push(ParsedRequestEvent {
-                request_id,
-                provider: PROVIDER_CODEX,
-                source: PROVIDER_CODEX,
-                model: current_model.clone(),
-                ts_ms: ts,
-                input_tokens,
-                cached_input_tokens,
-                output_tokens,
-                reasoning_tokens,
-                total_tokens,
-                latency_ms,
-                ttft_ms,
-                decode_ms: None,
-                timing_precision,
-                model_calls: 1,
-            });
+            let Some(ts) = ts_ms else { continue };
+            let (latency_ms, ttft_ms) = timer.finish_snapshot(ts);
+            let response_id = snapshot_response_id.map(str::to_owned);
+            if let Some(id) = &response_id {
+                local_seen_response_ids.insert(id.clone());
+            }
+            push_pending_codex_usage(
+                PendingCodexUsage {
+                    ts_ms: ts,
+                    model: current_model.clone(),
+                    raw: turn_raw,
+                    suppress: false,
+                    response_id,
+                    latency_ms,
+                    ttft_ms,
+                },
+                logical_name,
+                cutoff_ms,
+                &mut event_seq,
+                &mut out,
+            );
             continue;
         }
 
         timer.observe(&val, ts_ms);
     }
 
-    if let Some(pending) = pending_usage.take() {
+    for pending in pending_usage {
         push_pending_codex_usage(pending, logical_name, cutoff_ms, &mut event_seq, &mut out);
     }
-
-    out
+    out.sort_by_key(|event| event.ts_ms);
+    Ok(out)
 }
 
-fn parse_codex_requests(path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestEvent> {
-    let Ok(file) = File::open(path) else {
-        return Vec::new();
-    };
+fn try_parse_codex_requests(
+    path: &Path,
+    cutoff_ms: i64,
+) -> std::io::Result<Vec<ParsedRequestEvent>> {
+    let file = File::open(path)?;
     let logical = codex_quota::logical_rollout_name(path);
     if codex_quota::is_zstd_rollout_file(path) {
-        match zstd::stream::read::Decoder::new(file) {
-            Ok(dec) => parse_codex_reader(BufReader::with_capacity(64 * 1024, dec), &logical, cutoff_ms),
-            Err(_) => Vec::new(),
-        }
+        let decoder = zstd::stream::read::Decoder::new(file)?;
+        try_parse_codex_reader(
+            BufReader::with_capacity(64 * 1024, decoder),
+            &logical,
+            cutoff_ms,
+            "codex",
+            true,
+        )
     } else {
-        parse_codex_reader(BufReader::with_capacity(64 * 1024, file), &logical, cutoff_ms)
+        try_parse_codex_reader(
+            BufReader::with_capacity(64 * 1024, file),
+            &logical,
+            cutoff_ms,
+            "codex",
+            true,
+        )
     }
 }
 
@@ -3137,6 +3302,7 @@ struct ClaudeMsgAgg {
     request_id: String,
     canonical_msg_key: Option<String>,
     model: String,
+    cache_write_tokens: u64,
     input_tokens: u64,
     cached_input_tokens: u64,
     output_tokens: u64,
@@ -3155,18 +3321,7 @@ fn claude_canonical_msg_key(
     message_id: Option<&str>,
     request_ref: Option<&str>,
 ) -> Option<String> {
-    message_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|id| format!("claude:{id}"))
-        .or_else(|| {
-            // Domestic/OpenAI-compat gateways sometimes omit message.id; fall back to requestRef
-            // so multi-block chunks from one reply still aggregate into one request.
-            request_ref
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|rref| format!("claude:req:{rref}"))
-        })
+    claude_quota::claude_message_key(message_id, request_ref).map(|id| format!("claude:{id}"))
 }
 
 fn resolve_claude_chain_start(
@@ -3298,11 +3453,20 @@ struct ClaudeAssistantMetaOnlyLine {
     message: Option<ClaudeAssistantIdOnly>,
 }
 
+#[cfg(test)]
 fn parse_claude_reader<R: BufRead>(
-    mut reader: R,
+    reader: R,
     file_tag: &str,
     cutoff_ms: i64,
 ) -> Vec<ParsedRequestEvent> {
+    try_parse_claude_reader(reader, file_tag, cutoff_ms).unwrap()
+}
+
+fn try_parse_claude_reader<R: BufRead>(
+    mut reader: R,
+    file_tag: &str,
+    cutoff_ms: i64,
+) -> std::io::Result<Vec<ParsedRequestEvent>> {
     let mut buf = Vec::new();
     let mut chain: HashMap<String, ClaudeChainNode> = HashMap::new();
     let mut api_requests: HashMap<String, i64> = HashMap::new();
@@ -3311,7 +3475,7 @@ fn parse_claude_reader<R: BufRead>(
     let mut msg_order: Vec<String> = Vec::new();
     let mut unkeyed_seq: u64 = 0;
 
-    while let Some(ok_len) = read_capped_line(&mut reader, &mut buf) {
+    while let Some(ok_len) = try_read_capped_line(&mut reader, &mut buf)? {
         if !ok_len {
             continue;
         }
@@ -3532,6 +3696,7 @@ fn parse_claude_reader<R: BufRead>(
                 request_id: msg_key,
                 canonical_msg_key,
                 model: model.clone(),
+                cache_write_tokens: cache_create,
                 input_tokens,
                 cached_input_tokens,
                 output_tokens,
@@ -3555,6 +3720,7 @@ fn parse_claude_reader<R: BufRead>(
         let old_out = entry.output_tokens.saturating_add(entry.reasoning_tokens);
         if new_out > old_out || (new_out == old_out && total_tokens > entry.total_tokens) {
             entry.model = model;
+            entry.cache_write_tokens = cache_create;
             entry.input_tokens = input_tokens;
             entry.cached_input_tokens = cached_input_tokens;
             entry.output_tokens = output_tokens;
@@ -3632,31 +3798,34 @@ fn parse_claude_reader<R: BufRead>(
             ttft_ms,
             decode_ms: None,
             timing_precision,
+            timing_gap: "unknown",
+            cache_write_tokens: Some(agg.cache_write_tokens),
             model_calls: 1,
         });
     }
-    out
+    Ok(out)
 }
 
-fn parse_claude_requests(path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestEvent> {
-    let Ok(file) = File::open(path) else {
-        return Vec::new();
-    };
+fn try_parse_claude_requests(
+    path: &Path,
+    cutoff_ms: i64,
+) -> std::io::Result<Vec<ParsedRequestEvent>> {
+    let file = File::open(path)?;
     let tag = stable_hash_hex(&path.to_string_lossy());
-    parse_claude_reader(BufReader::with_capacity(64 * 1024, file), &tag, cutoff_ms)
+    try_parse_claude_reader(BufReader::with_capacity(64 * 1024, file), &tag, cutoff_ms)
 }
 
 // ============================================================================
 // 4. Grok (`updates.jsonl` native `apiDurationMs` + `modelCalls`)
 // ============================================================================
 
-fn parse_grok_requests(
+fn try_parse_grok_requests(
     cand: &grok_quota::GrokCandidateSession,
     cutoff_ms: i64,
-) -> Vec<ParsedRequestEvent> {
-    let meta = grok_quota::read_session_meta(&cand.session_dir);
+) -> std::io::Result<Vec<ParsedRequestEvent>> {
+    let meta = grok_quota::try_read_session_meta(&cand.session_dir)?;
     if meta.is_subagent_child {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let default_model = meta
         .default_model
@@ -3666,9 +3835,7 @@ fn parse_grok_requests(
         .unwrap_or("grok")
         .to_string();
 
-    let Ok(file) = File::open(&cand.updates_path) else {
-        return Vec::new();
-    };
+    let file = File::open(&cand.updates_path)?;
     let session_id = cand
         .session_dir
         .file_name()
@@ -3691,7 +3858,7 @@ fn parse_grok_reader<R: BufRead>(
     default_model: &str,
     inherited_prefix_len: usize,
     cutoff_ms: i64,
-) -> Vec<ParsedRequestEvent> {
+) -> std::io::Result<Vec<ParsedRequestEvent>> {
     let mut out = Vec::new();
     let mut buf = Vec::new();
     let mut current_model = default_model.to_string();
@@ -3700,7 +3867,7 @@ fn parse_grok_reader<R: BufRead>(
     let mut first_agent_ts_ms: Option<i64> = None;
     let mut turn_idx: u64 = 0;
 
-    while let Some(ok_len) = read_capped_line(&mut reader, &mut buf) {
+    while let Some(ok_len) = try_read_capped_line(&mut reader, &mut buf)? {
         let this_idx = line_idx;
         line_idx += 1;
         if !ok_len || this_idx < inherited_prefix_len {
@@ -3823,6 +3990,7 @@ fn parse_grok_reader<R: BufRead>(
             };
 
             out.push(ParsedRequestEvent {
+                cache_write_tokens: None,
                 request_id,
                 provider: PROVIDER_GROK,
                 source: PROVIDER_GROK,
@@ -3837,6 +4005,7 @@ fn parse_grok_reader<R: BufRead>(
                 ttft_ms,
                 decode_ms: None,
                 timing_precision,
+                timing_gap: "unknown",
                 model_calls,
             });
         }
@@ -3845,7 +4014,7 @@ fn parse_grok_reader<R: BufRead>(
         first_agent_ts_ms = None;
     }
 
-    out
+    Ok(out)
 }
 
 // ============================================================================
@@ -3885,6 +4054,7 @@ struct KimiStepTiming {
     latency_ms: Option<i64>,
     ttft_ms: Option<i64>,
     decode_ms: Option<i64>,
+    timing_gap: &'static str,
     timing_precision: &'static str,
     request_ms: Option<i64>,
     model: Option<String>,
@@ -3923,7 +4093,7 @@ fn parse_kimi_reader<R: BufRead>(
     agent: &str,
     session_key: &str,
     cutoff_ms: i64,
-) -> Vec<ParsedRequestEvent> {
+) -> std::io::Result<Vec<ParsedRequestEvent>> {
     let mut out = Vec::new();
     let mut buf = Vec::new();
     let mut step: Option<KimiStepState> = None;
@@ -3943,7 +4113,7 @@ fn parse_kimi_reader<R: BufRead>(
         }
     };
 
-    while let Some(ok_len) = read_capped_line(&mut reader, &mut buf) {
+    while let Some(ok_len) = try_read_capped_line(&mut reader, &mut buf)? {
         if !ok_len {
             continue;
         }
@@ -4037,6 +4207,8 @@ fn parse_kimi_reader<R: BufRead>(
                         ttft_ms: None,
                         decode_ms: None,
                         timing_precision: PRECISION_NONE,
+                        timing_gap: "unknown",
+                        cache_write_tokens: None,
                         model_calls: 1,
                     },
                 ));
@@ -4076,6 +4248,8 @@ fn parse_kimi_reader<R: BufRead>(
                                     ttft_ms: None,
                                     decode_ms: None,
                                     timing_precision: PRECISION_NONE,
+                                    timing_gap: "unknown",
+                                    cache_write_tokens: Some(ukey.3),
                                     model_calls: 1,
                                 };
                                 if let Some(st) = step.as_mut() {
@@ -4195,6 +4369,12 @@ fn parse_kimi_reader<R: BufRead>(
                                 }
                             };
 
+                        let timing_gap =
+                            if native_stream == Some(0) && timing_precision == PRECISION_EXACT {
+                                "non_streaming_flush"
+                            } else {
+                                "unknown"
+                            };
                         let msg_id_opt = ev
                             .get("messageId")
                             .and_then(Value::as_str)
@@ -4210,6 +4390,7 @@ fn parse_kimi_reader<R: BufRead>(
                                     ttft_ms,
                                     decode_ms,
                                     timing_precision,
+                                    timing_gap,
                                     request_ms: st.request_ms,
                                     model: st.model.clone(),
                                 },
@@ -4282,6 +4463,7 @@ fn parse_kimi_reader<R: BufRead>(
                         };
 
                         out.push(ParsedRequestEvent {
+                            cache_write_tokens: Some(ukey.3),
                             request_id,
                             provider: PROVIDER_KIMI,
                             source: PROVIDER_KIMI,
@@ -4296,6 +4478,7 @@ fn parse_kimi_reader<R: BufRead>(
                             ttft_ms,
                             decode_ms,
                             timing_precision,
+                            timing_gap,
                             model_calls: 1,
                         });
                     }
@@ -4320,6 +4503,7 @@ fn parse_kimi_reader<R: BufRead>(
                 ev.ttft_ms = t.ttft_ms;
                 ev.decode_ms = t.decode_ms;
                 ev.timing_precision = t.timing_precision;
+                ev.timing_gap = t.timing_gap;
                 if let Some(ref m) = t.model {
                     if ev.model == "kimi" {
                         ev.model = m.clone();
@@ -4335,13 +4519,14 @@ fn parse_kimi_reader<R: BufRead>(
         }
     }
 
-    out
+    Ok(out)
 }
 
-fn parse_kimi_requests(wire_path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestEvent> {
-    let Ok(file) = File::open(wire_path) else {
-        return Vec::new();
-    };
+fn try_parse_kimi_requests(
+    wire_path: &Path,
+    cutoff_ms: i64,
+) -> std::io::Result<Vec<ParsedRequestEvent>> {
+    let file = File::open(wire_path)?;
     let agent = wire_path
         .parent()
         .and_then(|p| p.file_name())
@@ -4360,17 +4545,10 @@ fn parse_kimi_requests(wire_path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestEve
 // 6. MiniMax (`runtime-state.sqlite` native `request_duration_ms` & `decode_duration_ms`)
 // ============================================================================
 
-fn sqlite_table_columns(conn: &Connection, table: &str) -> HashSet<String> {
-    let mut cols = HashSet::new();
-    let sql = format!("PRAGMA table_info({table})");
-    if let Ok(mut stmt) = conn.prepare(&sql) {
-        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) {
-            for name in rows.flatten() {
-                cols.insert(name);
-            }
-        }
-    }
-    cols
+fn sqlite_table_columns(conn: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let columns = stmt.query_map([], |row| row.get(1))?;
+    columns.collect()
 }
 
 fn query_minimax_requests_conn(
@@ -4378,7 +4556,7 @@ fn query_minimax_requests_conn(
     table_name: &str,
     cutoff_ms: i64,
 ) -> Result<Vec<ParsedRequestEvent>, rusqlite::Error> {
-    let usage_cols = sqlite_table_columns(conn, table_name);
+    let usage_cols = sqlite_table_columns(conn, table_name)?;
     if usage_cols.is_empty() {
         return Ok(Vec::new());
     }
@@ -4442,7 +4620,7 @@ fn query_minimax_requests_conn(
     let mut hist_models: HashMap<(String, i64), String> = HashMap::new();
 
     if table_name == "local_runtime_token_usage" {
-        let msg_cols = sqlite_table_columns(conn, "local_runtime_message_rows");
+        let msg_cols = sqlite_table_columns(conn, "local_runtime_message_rows")?;
         if !msg_cols.is_empty() && msg_cols.contains("data_json") && msg_cols.contains("created_at_ms")
         {
             let msg_turn_expr = if msg_cols.contains("turn_id") {
@@ -4613,6 +4791,7 @@ fn query_minimax_requests_conn(
         );
 
         out.push(ParsedRequestEvent {
+            cache_write_tokens: Some(cw_u),
             request_id,
             provider: PROVIDER_MINIMAX,
             source: PROVIDER_MINIMAX,
@@ -4627,6 +4806,11 @@ fn query_minimax_requests_conn(
             ttft_ms,
             decode_ms,
             timing_precision,
+            timing_gap: if dec_ms == Some(0.0) && timing_precision == PRECISION_EXACT {
+                "non_streaming_flush"
+            } else {
+                "unknown"
+            },
             model_calls: 1,
         });
     }
@@ -4635,26 +4819,15 @@ fn query_minimax_requests_conn(
 
 fn parse_minimax_db_requests(
     db_path: &Path,
-    wal_path: &Path,
+    _wal_path: &Path,
     table_name: &str,
     cutoff_ms: i64,
 ) -> (Vec<ParsedRequestEvent>, bool) {
-    let Some((conn, is_immutable)) = open_ro_sqlite_safe(db_path, wal_path) else {
+    let Ok(conn) = crate::log_db::open(db_path) else {
         return (Vec::new(), false);
     };
     match query_minimax_requests_conn(&conn, table_name, cutoff_ms) {
         Ok(events) => (events, true),
-        Err(_) if is_immutable => {
-            drop(conn);
-            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-            if let Ok(normal) = Connection::open_with_flags(db_path, flags) {
-                let _ = normal.busy_timeout(Duration::from_millis(250));
-                if let Ok(events) = query_minimax_requests_conn(&normal, table_name, cutoff_ms) {
-                    return (events, true);
-                }
-            }
-            (Vec::new(), false)
-        }
         Err(_) => (Vec::new(), false),
     }
 }
@@ -4667,14 +4840,14 @@ fn parse_codebuddy_reader<R: BufRead>(
     mut reader: R,
     file_tag: &str,
     cutoff_ms: i64,
-) -> Vec<ParsedRequestEvent> {
+) -> std::io::Result<Vec<ParsedRequestEvent>> {
     let mut buf = Vec::new();
     let mut keyed: HashMap<String, (i64, codebuddy_quota::CodebuddyUsageRecord)> = HashMap::new();
     let mut key_order: Vec<String> = Vec::new();
     let mut unkeyed: Vec<(String, i64, codebuddy_quota::CodebuddyUsageRecord)> = Vec::new();
     let mut seq: u64 = 0;
 
-    while let Some(ok_len) = read_capped_line(&mut reader, &mut buf) {
+    while let Some(ok_len) = try_read_capped_line(&mut reader, &mut buf)? {
         if !ok_len {
             continue;
         }
@@ -4723,6 +4896,8 @@ fn parse_codebuddy_reader<R: BufRead>(
                 ttft_ms: None,
                 decode_ms: None,
                 timing_precision: PRECISION_NONE,
+                timing_gap: "unknown",
+                cache_write_tokens: Some(rec.cache_write_tokens),
                 model_calls: 1,
             });
         }
@@ -4743,16 +4918,19 @@ fn parse_codebuddy_reader<R: BufRead>(
             ttft_ms: None,
             decode_ms: None,
             timing_precision: PRECISION_NONE,
+            timing_gap: "unknown",
+            cache_write_tokens: Some(rec.cache_write_tokens),
             model_calls: 1,
         });
     }
-    out
+    Ok(out)
 }
 
-fn parse_codebuddy_requests(path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestEvent> {
-    let Ok(file) = File::open(path) else {
-        return Vec::new();
-    };
+fn try_parse_codebuddy_requests(
+    path: &Path,
+    cutoff_ms: i64,
+) -> std::io::Result<Vec<ParsedRequestEvent>> {
+    let file = File::open(path)?;
     let tag = stable_hash_hex(&path.to_string_lossy());
     parse_codebuddy_reader(BufReader::with_capacity(64 * 1024, file), &tag, cutoff_ms)
 }
@@ -4761,15 +4939,16 @@ fn parse_codebuddy_requests(path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestEve
 // 8. Qoder & Qoder CN (reuses qoder_quota parser & migration ledger)
 // ============================================================================
 
-fn parse_qoder_requests(
+fn try_parse_qoder_requests(
     path: &Path,
     cutoff_ms: i64,
     ledger: &qoder_quota::QoderMigrationLedger,
-) -> Vec<ParsedRequestEvent> {
+) -> std::io::Result<Vec<ParsedRequestEvent>> {
     let tag = stable_hash_hex(&path.to_string_lossy());
-    let parsed = qoder_quota::parse_qoder_jsonl_file_with_ts(path, None, Some(cutoff_ms), ledger);
+    let parsed =
+        qoder_quota::try_parse_qoder_jsonl_file_with_ts(path, None, Some(cutoff_ms), ledger)?;
     let mut seq = 0u64;
-    parsed
+    Ok(parsed
         .into_iter()
         .map(|(msg_id, ts_ms, rec)| {
             seq += 1;
@@ -4792,18 +4971,20 @@ fn parse_qoder_requests(
                 ttft_ms: None,
                 decode_ms: None,
                 timing_precision: PRECISION_NONE,
+                timing_gap: "unknown",
+                cache_write_tokens: Some(rec.cache_write_tokens),
                 model_calls: 1,
             }
         })
-        .collect()
+        .collect())
 }
 
 // ============================================================================
 // 9. TRAE CLI (reuses codex-rs rollout timing & token parser)
 // ============================================================================
 
-fn parse_trae_requests(path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestEvent> {
-    let mut events = parse_codex_requests(path, cutoff_ms);
+fn try_parse_trae_requests(path: &Path, cutoff_ms: i64) -> std::io::Result<Vec<ParsedRequestEvent>> {
+    let mut events = try_parse_codex_requests(path, cutoff_ms)?;
     for ev in &mut events {
         ev.provider = PROVIDER_TRAE;
         ev.source = PROVIDER_TRAE;
@@ -4816,18 +4997,22 @@ fn parse_trae_requests(path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestEvent> {
             ev.model = trae_quota::TRAE_DEFAULT_MODEL.to_string();
         }
     }
-    events
+    Ok(events)
 }
 
 // ============================================================================
 // 10. Command Code (reuses commandcode_quota v3 active-branch parser)
 // ============================================================================
 
-fn parse_commandcode_requests(path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestEvent> {
+fn try_parse_commandcode_requests(
+    path: &Path,
+    cutoff_ms: i64,
+) -> std::io::Result<Vec<ParsedRequestEvent>> {
     let tag = stable_hash_hex(&path.to_string_lossy());
-    let parsed = commandcode_quota::parse_commandcode_jsonl_file_with_ts(path, None, Some(cutoff_ms));
+    let parsed =
+        commandcode_quota::try_parse_commandcode_jsonl_file_with_ts(path, None, Some(cutoff_ms))?;
     let mut seq = 0u64;
-    parsed
+    Ok(parsed
         .into_iter()
         .map(|(dedup_id, ts_ms, rec)| {
             seq += 1;
@@ -4850,10 +5035,12 @@ fn parse_commandcode_requests(path: &Path, cutoff_ms: i64) -> Vec<ParsedRequestE
                 ttft_ms: None,
                 decode_ms: None,
                 timing_precision: PRECISION_NONE,
+                timing_gap: "unknown",
+                cache_write_tokens: Some(rec.cache_write_tokens),
                 model_calls: 1,
             }
         })
-        .collect()
+        .collect())
 }
 
 // ============================================================================
@@ -4895,29 +5082,66 @@ fn slow_speed_threshold_for_mode(speed_mode: &str) -> f64 {
     }
 }
 
-/// Pure native streaming decode speed `(tps, decode_ms)`.
-/// Never falls back to TTFT-inclusive `latency_ms`.
-fn compute_decode_sample(
-    gen_tokens: u64,
-    timing_precision: &str,
-    decode_ms: Option<u64>,
+#[derive(Clone, Copy)]
+struct RequestTiming<'a> {
     latency_ms: Option<u64>,
-) -> Option<(f64, u64)> {
-    if timing_precision != PRECISION_EXACT {
+    ttft_ms: Option<u64>,
+    decode_ms: Option<u64>,
+    precision: &'a str,
+    gap: &'a str,
+    model_calls: u32,
+}
+
+impl<'a> RequestTiming<'a> {
+    fn from_row(row: &'a rusqlite::Row<'_>, offset: usize) -> Self {
+        let millis = |column| {
+            row.get::<_, Option<i64>>(offset + column).ok().flatten()
+                .and_then(|value| u64::try_from(value).ok())
+        };
+        let label = |column| row.get_ref(offset + column).ok().and_then(|v| v.as_str().ok());
+        Self {
+            latency_ms: millis(0).filter(|&ms| ms > 0),
+            ttft_ms: millis(1),
+            decode_ms: millis(2),
+            precision: label(3).unwrap_or(PRECISION_NONE),
+            gap: label(4).unwrap_or("unknown"),
+            model_calls: row.get::<_, u32>(offset + 5).unwrap_or(1).max(1),
+        }
+    }
+
+    fn speed_sample(self, speed_mode: &str, gen_tokens: u64) -> Option<(f64, u64, bool)> {
+        if speed_mode == SPEED_MODE_DECODE {
+            compute_decode_sample(gen_tokens, self)
+        } else {
+            compute_e2e_sample(gen_tokens, self.precision, self.latency_ms)
+        }
+    }
+}
+
+fn compute_decode_sample(gen_tokens: u64, timing: RequestTiming<'_>) -> Option<(f64, u64, bool)> {
+    if !matches!(timing.precision, PRECISION_EXACT | PRECISION_ESTIMATED)
+        || matches!(timing.gap, "buffered_tool_call" | "buffered_thinking" | "non_streaming_flush" | "missing_timing")
+    {
         return None;
     }
-    let dec = decode_ms?;
-    if gen_tokens < EXACT_SPEED_MIN_GEN_TOKENS || dec < EXACT_SPEED_MIN_DECODE_MS {
+    let (dec, is_native) = if let Some(decode) = timing.decode_ms {
+        (decode, timing.precision == PRECISION_EXACT)
+    } else {
+        // A turn spanning multiple model calls can include tools and later first-token waits.
+        let first_output = timing.ttft_ms.filter(|&ms| ms > 0 && timing.model_calls == 1)?;
+        (timing.latency_ms?.checked_sub(first_output)?, false)
+    };
+    if gen_tokens < OUTPUT_SPEED_MIN_GEN_TOKENS || dec < OUTPUT_SPEED_MIN_DURATION_MS {
         return None;
     }
     let tps = (gen_tokens as f64 * 1000.0) / dec as f64;
-    let collapsed_tail = latency_ms.is_some_and(|lat| {
+    let collapsed_tail = timing.latency_ms.is_some_and(|lat| {
         lat > 0
-            && (dec as f64 / lat as f64) < EXACT_COLLAPSE_MIN_DECODE_RATIO
-            && tps > EXACT_COLLAPSE_MAX_TPS
+            && (dec as f64 / lat as f64) < OUTPUT_COLLAPSE_MIN_RATIO
+            && tps > OUTPUT_COLLAPSE_MAX_TPS
     });
     if tps.is_finite() && tps > 0.0 && tps <= SPEED_MAX_TPS && !collapsed_tail {
-        Some((tps, dec))
+        Some((tps, dec, is_native))
     } else {
         None
     }
@@ -4930,11 +5154,22 @@ fn compute_e2e_sample(
     timing_precision: &str,
     latency_ms: Option<u64>,
 ) -> Option<(f64, u64, bool)> {
+    if gen_tokens < E2E_SPEED_MIN_GEN_TOKENS {
+        return None;
+    }
+    compute_e2e_throughput(gen_tokens, timing_precision, latency_ms)
+}
+
+fn compute_e2e_throughput(
+    gen_tokens: u64,
+    timing_precision: &str,
+    latency_ms: Option<u64>,
+) -> Option<(f64, u64, bool)> {
     if timing_precision != PRECISION_EXACT && timing_precision != PRECISION_ESTIMATED {
         return None;
     }
     let lat = latency_ms?;
-    if gen_tokens < E2E_SPEED_MIN_GEN_TOKENS || lat < E2E_SPEED_MIN_LATENCY_MS {
+    if gen_tokens == 0 || lat < E2E_SPEED_MIN_LATENCY_MS {
         return None;
     }
     let tps = (gen_tokens as f64 * 1000.0) / lat as f64;
@@ -4944,46 +5179,21 @@ fn compute_e2e_sample(
     Some((tps, lat, timing_precision == PRECISION_EXACT))
 }
 
-fn compute_speed_sample_for_mode(
-    speed_mode: &str,
-    gen_tokens: u64,
-    timing_precision: &str,
-    decode_ms: Option<u64>,
-    latency_ms: Option<u64>,
-) -> Option<(f64, u64, bool)> {
-    if speed_mode == SPEED_MODE_DECODE {
-        compute_decode_sample(gen_tokens, timing_precision, decode_ms, latency_ms)
-            .map(|(tps, dec)| (tps, dec, true))
-    } else {
-        compute_e2e_sample(gen_tokens, timing_precision, latency_ms)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 fn row_matches_preset(
     preset: Option<&str>,
     speed_mode: &str,
     input_tokens: u64,
     cached_input_tokens: u64,
     gen_tokens: u64,
-    latency_ms: Option<u64>,
-    ttft_ms: Option<u64>,
-    decode_ms: Option<u64>,
-    timing_precision: &str,
+    timing: RequestTiming<'_>,
 ) -> bool {
     match preset {
         None => true,
-        Some("slow_ttft") => ttft_ms.is_some_and(|v| v >= 3_000),
+        Some("slow_ttft") => timing.ttft_ms.is_some_and(|v| v >= 3_000),
         Some("slow_speed") => {
             let threshold = slow_speed_threshold_for_mode(speed_mode);
-            compute_speed_sample_for_mode(
-                speed_mode,
-                gen_tokens,
-                timing_precision,
-                decode_ms,
-                latency_ms,
-            )
-            .is_some_and(|(tps, _, _)| tps < threshold)
+            timing.speed_sample(speed_mode, gen_tokens)
+                .is_some_and(|(tps, _, _)| tps < threshold)
         }
         Some("large_output") => gen_tokens >= 4_000,
         Some("low_cache") => {
@@ -4996,18 +5206,23 @@ fn row_matches_preset(
 
 #[allow(dead_code)]
 impl DbRow {
+    fn timing(&self) -> RequestTiming<'_> {
+        RequestTiming {
+            latency_ms: self.latency_ms,
+            ttft_ms: self.ttft_ms,
+            decode_ms: self.decode_ms,
+            precision: &self.timing_precision,
+            gap: "unknown",
+            model_calls: self.model_calls,
+        }
+    }
+
     fn gen_tokens(&self) -> u64 {
         self.output_tokens.saturating_add(self.reasoning_tokens)
     }
 
     fn speed_sample_for_mode(&self, speed_mode: &str) -> Option<(f64, u64, bool)> {
-        compute_speed_sample_for_mode(
-            speed_mode,
-            self.gen_tokens(),
-            &self.timing_precision,
-            self.decode_ms,
-            self.latency_ms,
-        )
+        self.timing().speed_sample(speed_mode, self.gen_tokens())
     }
 
     fn cache_hit_rate(&self) -> Option<f64> {
@@ -5044,6 +5259,8 @@ fn combine_precision(exact_n: u64, est_n: u64) -> String {
 
 #[derive(Default)]
 struct SpeedAccumulator {
+    api_estimate: ApiEstimate,
+    model_tokens: u64,
     total_requests: u64,
     timed_requests: u64,
     total_output_tokens: u64,
@@ -5054,6 +5271,9 @@ struct SpeedAccumulator {
     decode_gen_tokens: u64,
     decode_ms_sum: u64,
     decode_samples: u64,
+    decode_exact_samples: u64,
+    decode_exact_tokens: u64,
+    decode_exact_ms: u64,
     e2e_gen_tokens: u64,
     e2e_latency_ms_sum: u64,
     e2e_exact_samples: u64,
@@ -5084,11 +5304,9 @@ impl SpeedAccumulator {
         cached_input_tokens: u64,
         output_tokens: u64,
         reasoning_tokens: u64,
-        latency_ms: Option<u64>,
-        ttft_ms: Option<u64>,
-        decode_ms: Option<u64>,
-        timing_precision: &str,
+        timing: RequestTiming<'_>,
     ) {
+        let RequestTiming { latency_ms, ttft_ms, precision: timing_precision, .. } = timing;
         self.total_requests += 1;
         let gen = output_tokens.saturating_add(reasoning_tokens);
         self.total_output_tokens = self.total_output_tokens.saturating_add(gen);
@@ -5112,11 +5330,16 @@ impl SpeedAccumulator {
             }
         }
 
-        let dec_sample = compute_decode_sample(gen, timing_precision, decode_ms, latency_ms);
-        if let Some((_, dec_dur)) = dec_sample {
+        let dec_sample = compute_decode_sample(gen, timing);
+        if let Some((_, dec_dur, is_native)) = dec_sample {
             self.decode_gen_tokens = self.decode_gen_tokens.saturating_add(gen);
             self.decode_ms_sum = self.decode_ms_sum.saturating_add(dec_dur);
             self.decode_samples += 1;
+            if is_native {
+                self.decode_exact_samples += 1;
+                self.decode_exact_tokens = self.decode_exact_tokens.saturating_add(gen);
+                self.decode_exact_ms = self.decode_exact_ms.saturating_add(dec_dur);
+            }
         }
 
         let e2e_sample = compute_e2e_sample(gen, timing_precision, latency_ms);
@@ -5132,7 +5355,7 @@ impl SpeedAccumulator {
 
         if self.track_recent {
             let active_dur = if speed_mode == SPEED_MODE_DECODE {
-                dec_sample.map(|(_, d)| d)
+                dec_sample.map(|(_, d, _)| d)
             } else {
                 e2e_sample.map(|(_, d, _)| d)
             };
@@ -5159,10 +5382,7 @@ impl SpeedAccumulator {
             row.cached_input_tokens,
             row.output_tokens,
             row.reasoning_tokens,
-            row.latency_ms,
-            row.ttft_ms,
-            row.decode_ms,
-            &row.timing_precision,
+            row.timing(),
         );
     }
 
@@ -5216,17 +5436,14 @@ impl SpeedAccumulator {
 
     fn finish(mut self, speed_mode: &str, now_ms: i64) -> RequestMetricsSummary {
         let decode_tps = Self::weighted_tps(self.decode_gen_tokens, self.decode_ms_sum);
+        let decode_estimated_samples = self.decode_samples - self.decode_exact_samples;
+        let decode_precision = combine_precision(self.decode_exact_samples, decode_estimated_samples);
         let e2e_tps = Self::weighted_tps(self.e2e_gen_tokens, self.e2e_latency_ms_sum);
         let e2e_speed_samples = self.e2e_exact_samples + self.e2e_est_samples;
 
         let (tps, speed_samples, exact_speed_samples, estimated_speed_samples, tps_precision) =
             if speed_mode == SPEED_MODE_DECODE {
-                let prec = if self.decode_samples > 0 {
-                    PRECISION_EXACT.to_string()
-                } else {
-                    PRECISION_NONE.to_string()
-                };
-                (decode_tps, self.decode_samples, self.decode_samples, 0, prec)
+                (decode_tps, self.decode_samples, self.decode_exact_samples, decode_estimated_samples, decode_precision.clone())
             } else {
                 let prec = combine_precision(self.e2e_exact_samples, self.e2e_est_samples);
                 (
@@ -5264,6 +5481,7 @@ impl SpeedAccumulator {
 
         RequestMetricsSummary {
             speed_mode: speed_mode.to_string(),
+            api_estimate: self.api_estimate,
             total_requests: self.total_requests,
             timed_requests: self.timed_requests,
             speed_samples,
@@ -5271,9 +5489,10 @@ impl SpeedAccumulator {
             estimated_speed_samples,
             tps,
             tps_precision,
-            exact_tps: decode_tps,
+            exact_tps: Self::weighted_tps(self.decode_exact_tokens, self.decode_exact_ms),
             estimated_tps: e2e_tps,
             decode_tps,
+            decode_precision,
             decode_speed_samples: self.decode_samples,
             e2e_tps,
             e2e_speed_samples,
@@ -5303,6 +5522,7 @@ fn normalize_range_key(raw: Option<&str>) -> &'static str {
         "today" => "today",
         "7d" | "last_7d" => "7d",
         "30d" | "last_30d" => "30d",
+        "quota_cycle" => "quota_cycle",
         _ => "24h",
     }
 }
@@ -5521,6 +5741,44 @@ fn build_bucket_windows(range: &str, now_local: DateTime<Local>) -> Vec<BucketWi
     }
 }
 
+fn build_quota_bucket_windows(start_ms: i64, end_ms: i64) -> Vec<BucketWindow> {
+    let (Some(first), Some(last)) = (
+        Local.timestamp_millis_opt(start_ms).single(),
+        Local.timestamp_millis_opt(end_ms - 1).single(),
+    ) else {
+        return Vec::new();
+    };
+    if end_ms - start_ms <= 86_400_000 {
+        let offset = i64::from(first.minute()) * 60_000 + i64::from(first.second()) * 1000
+            + i64::from(first.timestamp_subsec_millis());
+        return ((start_ms - offset)..end_ms).step_by(3_600_000)
+            .filter_map(|start| Some(BucketWindow {
+                key: format!("quota:{start}"),
+                label: Local.timestamp_millis_opt(start).single()?.format("%H:%M").to_string(),
+                start_ms: start.max(start_ms),
+                end_ms: (start + 3_600_000).min(end_ms),
+            }))
+            .collect();
+    }
+    let first_date = first.date_naive();
+    (0..=(last.date_naive() - first_date).num_days())
+        .filter_map(|days| {
+            let date = first_date + ChronoDuration::days(days);
+            let midnight = |day: chrono::NaiveDate| {
+                Some(Local.from_local_datetime(&day.and_hms_opt(0, 0, 0)?).earliest()?.timestamp_millis())
+            };
+            let start = midnight(date)?;
+            let end = midnight(date.succ_opt()?)?;
+            Some(BucketWindow {
+                key: format!("quota:{start}"),
+                label: date.format("%-m/%-d").to_string(),
+                start_ms: start.max(start_ms),
+                end_ms: end.min(end_ms),
+            })
+        })
+        .collect()
+}
+
 fn find_bucket_idx(windows: &[BucketWindow], ts_ms: i64) -> Option<usize> {
     if windows.is_empty() || ts_ms < windows[0].start_ms {
         return None;
@@ -5581,35 +5839,50 @@ fn parse_bucket_window_ms(range: &str, key: &str, range_start: i64) -> Option<(i
     }
 }
 
-fn sql_speed_expr_for_mode(speed_mode: &str) -> String {
-    let gen = "(output_tokens + reasoning_tokens)";
+fn sql_speed_expr_for_mode(speed_mode: &str, timing_gap: &str) -> String {
     if speed_mode == SPEED_MODE_DECODE {
-        let exact_tps = format!("({gen} * 1000.0 / decode_ms)");
-        let not_collapsed = format!(
-            "(latency_ms IS NULL OR latency_ms <= 0 OR (CAST(decode_ms AS REAL) / latency_ms) >= {EXACT_COLLAPSE_MIN_DECODE_RATIO} OR {exact_tps} <= {EXACT_COLLAPSE_MAX_TPS})"
-        );
         format!(
-            "(CASE \
-                WHEN timing_precision = '{PRECISION_EXACT}' AND decode_ms IS NOT NULL \
-                     AND decode_ms >= {EXACT_SPEED_MIN_DECODE_MS} \
-                     AND {gen} >= {EXACT_SPEED_MIN_GEN_TOKENS} \
-                     AND {exact_tps} <= {SPEED_MAX_TPS} \
-                     AND {not_collapsed} \
-                  THEN {exact_tps} \
-                ELSE NULL END)"
+            "vibebar_output_speed(output_tokens + reasoning_tokens, latency_ms, ttft_ms,
+                decode_ms, timing_precision, {timing_gap}, model_calls)"
         )
     } else {
-        let e2e_tps = format!("({gen} * 1000.0 / latency_ms)");
-        format!(
-            "(CASE \
-                WHEN timing_precision IN ('{PRECISION_EXACT}', '{PRECISION_ESTIMATED}') \
-                     AND latency_ms IS NOT NULL AND latency_ms >= {E2E_SPEED_MIN_LATENCY_MS} \
-                     AND {gen} >= {E2E_SPEED_MIN_GEN_TOKENS} \
-                     AND {e2e_tps} <= {SPEED_MAX_TPS} \
-                  THEN {e2e_tps} \
-                ELSE NULL END)"
-        )
+        sql_e2e_speed_expr(&format!(">= {E2E_SPEED_MIN_GEN_TOKENS}"))
     }
+}
+
+fn register_output_speed(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function(
+        "vibebar_output_speed",
+        7,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let millis = |index| -> rusqlite::Result<Option<u64>> {
+                Ok(ctx.get::<Option<i64>>(index)?.and_then(|v| u64::try_from(v).ok()))
+            };
+            let timing = RequestTiming {
+                latency_ms: millis(1)?.filter(|&ms| ms > 0),
+                ttft_ms: millis(2)?,
+                decode_ms: millis(3)?,
+                precision: ctx.get_raw(4).as_str()?,
+                gap: ctx.get_raw(5).as_str()?,
+                model_calls: ctx.get::<u32>(6).unwrap_or(1).max(1),
+            };
+            Ok(compute_decode_sample(ctx.get::<i64>(0)?.max(0) as u64, timing)
+                .map(|sample| sample.0))
+        },
+    )
+}
+
+fn sql_e2e_speed_expr(sample_range: &str) -> String {
+    let gen = "(output_tokens + reasoning_tokens)";
+    let tps = format!("({gen} * 1000.0 / latency_ms)");
+    format!(
+        "(CASE WHEN timing_precision IN ('{PRECISION_EXACT}', '{PRECISION_ESTIMATED}')
+            AND latency_ms >= {E2E_SPEED_MIN_LATENCY_MS} AND {gen} > 0
+            AND {gen} {sample_range} AND {tps} <= {SPEED_MAX_TPS}
+            THEN {tps} ELSE NULL END)"
+    )
 }
 
 struct RowPageResult {
@@ -5630,6 +5903,8 @@ struct SliceFilter<'a> {
     source_filter: Option<&'a str>,
     preset: Option<&'a str>,
     speed_mode: &'a str,
+    timing_gap: &'static str,
+    quota_scope: bool,
 }
 
 fn build_slice_where(filter: &SliceFilter<'_>) -> (String, Vec<rusqlite::types::Value>, String) {
@@ -5637,6 +5912,10 @@ fn build_slice_where(filter: &SliceFilter<'_>) -> (String, Vec<rusqlite::types::
 
     let mut clauses: Vec<String> = Vec::new();
     let mut base_params: Vec<SqlVal> = Vec::new();
+
+    if filter.quota_scope {
+        clauses.push("vibebar_in_quota_cycle(provider, source, model, ts_ms)".into());
+    }
 
     if filter.provider_scope != "all" {
         clauses.push("provider = ?".to_string());
@@ -5668,15 +5947,15 @@ fn build_slice_where(filter: &SliceFilter<'_>) -> (String, Vec<rusqlite::types::
     }
 
     if let Some(m) = filter.model_filter {
-        clauses.push("model = ?".to_string());
-        base_params.push(SqlVal::Text(m.to_string()));
+        clauses.push("vibebar_model_family(model) = ?".to_string());
+        base_params.push(SqlVal::Text(api_pricing::model_family(m).into_owned()));
     }
     if let Some(s) = filter.source_filter {
         clauses.push("LOWER(source) = ?".to_string());
         base_params.push(SqlVal::Text(s.to_string()));
     }
 
-    let speed_expr = sql_speed_expr_for_mode(filter.speed_mode);
+    let speed_expr = sql_speed_expr_for_mode(filter.speed_mode, filter.timing_gap);
 
     if let Some(p) = filter.preset {
         match p {
@@ -5706,15 +5985,186 @@ fn build_slice_where(filter: &SliceFilter<'_>) -> (String, Vec<rusqlite::types::
     (clauses.join(" AND "), base_params, speed_expr)
 }
 
+fn quota_retention_floor(now: DateTime<Local>) -> i64 {
+    let floor_date = now.date_naive() - ChronoDuration::days(RETENTION_DAYS);
+    Local.from_local_datetime(&floor_date.and_hms_opt(0, 0, 0).unwrap())
+        .earliest()
+        .map_or(0, |date| date.timestamp_millis())
+}
+
+fn covered_quota_window(
+    report: &mut crate::quota_cycle::QuotaCycleUsage,
+    snapshot: Option<&crate::pty_quota::QuotaSnapshot>,
+    retention_floor: i64,
+) -> Option<QuotaRequestWindow> {
+    if !matches!(report.status, "ready" | "ended") {
+        return None;
+    }
+    let snapshot = snapshot?;
+    let group = report.selected.as_ref()?.group;
+    let models = crate::quota_cycle::CycleModels::for_group(snapshot, group)?;
+    let start = report.start_ms?;
+    let end_ms = report.through_ms?;
+    let account_floor = snapshot.account_observed_since_ms.unwrap_or(0);
+    report.history_partial = start < retention_floor;
+    report.account_partial = start < account_floor;
+    let start_ms = start.max(retention_floor).max(account_floor);
+    if start_ms >= end_ms {
+        report.status = if account_floor >= end_ms { "account_changed" } else { "outside_history" };
+        return None;
+    }
+    report.covered_start_ms = Some(start_ms);
+    Some(QuotaRequestWindow { group, models, start_ms, end_ms })
+}
+
+fn fill_quota_cycle_reports<'a>(
+    conn: &Connection,
+    reports: &mut [crate::quota_cycle::QuotaCycleUsage],
+    snapshots: impl Iterator<Item = Option<&'a crate::pty_quota::QuotaSnapshot>>,
+    retention_floor: i64,
+    now_ms: i64,
+) -> Result<Option<token_usage::RangeUsageSummary>, String> {
+    let catalog = crate::api_pricing::current();
+    let combine = reports.len() > 1;
+    let mut combined_events = Vec::new();
+    let mut first_covered = now_ms;
+    for (report, snapshot) in reports.iter_mut().zip(snapshots) {
+        let Some(window) = covered_quota_window(report, snapshot, retention_floor) else {
+            continue;
+        };
+        let events = fill_quota_cycle_usage(conn, report, &window.models, window.start_ms, window.end_ms, &catalog)?;
+        if combine && report.status == "ready" {
+            first_covered = first_covered.min(window.start_ms);
+            combined_events.extend(events);
+        }
+    }
+    Ok((first_covered < now_ms)
+        .then(|| summarize_quota_events(&combined_events, first_covered, now_ms)))
+}
+
+fn fill_quota_cycle_usage(
+    conn: &Connection,
+    report: &mut crate::quota_cycle::QuotaCycleUsage,
+    models: &crate::quota_cycle::CycleModels,
+    start: i64,
+    end: i64,
+    catalog: &crate::api_pricing::PriceCatalog,
+) -> Result<Vec<token_usage::UsageEvent>, String> {
+    const HOUR_MS: i64 = 3_600_000;
+    let hourly = report
+        .selected
+        .as_ref()
+        .and_then(|option| option.duration_ms)
+        .is_some_and(|duration| duration <= 24 * HOUR_MS);
+    if hourly {
+        report.hourly = (start..end)
+            .step_by(HOUR_MS as usize)
+            .map(|start_ms| crate::quota_cycle::QuotaCycleHour {
+                start_ms,
+                totals: token_usage::TokenTotals::default(),
+            })
+            .collect();
+    }
+    let source = ALL_PROVIDERS
+        .iter()
+        .copied()
+        .find(|provider| *provider == report.provider)
+        .ok_or_else(|| "Unknown quota usage source".to_string())?;
+    let mut read = || -> Result<Vec<token_usage::UsageEvent>, rusqlite::Error> {
+        let cache_write = cache_write_expr(conn);
+        let mut stmt = conn.prepare(&format!(
+            "SELECT ts_ms, model, input_tokens, cached_input_tokens, output_tokens,
+                    reasoning_tokens, total_tokens, {cache_write}
+             FROM request_events WHERE provider = ?1 AND source = ?1 AND ts_ms >= ?2 AND ts_ms < ?3"
+        ))?;
+        let mut rows = stmt.query(params![source, start, end])?;
+        let mut events = Vec::new();
+        while let Some(row) = rows.next()? {
+            let timestamp = row.get::<_, i64>(0)?;
+            let model = row.get::<_, String>(1)?;
+            if !models.includes(&model) {
+                if crate::api_pricing::is_missing_model(&model.to_ascii_lowercase(), source) {
+                    report.unassigned_requests += 1;
+                }
+                continue;
+            }
+            let date = crate::api_pricing::date_at(timestamp);
+            let mut totals = token_usage::TokenTotals {
+                input_tokens: row.get(2)?,
+                cached_input_tokens: row.get(3)?,
+                output_tokens: row.get(4)?,
+                reasoning_tokens: row.get(5)?,
+                total_tokens: row.get(6)?,
+                cache_write_tokens: row.get(7)?,
+                turns: 1,
+                ..Default::default()
+            };
+            if let Some(usage) = totals.price_input() {
+                totals.api_estimate = catalog.estimate(source, &model, date, &usage);
+            }
+            if hourly {
+                report.hourly[((timestamp - start) / HOUR_MS) as usize]
+                    .totals
+                    .add(&totals);
+            }
+            events.push(token_usage::UsageEvent {
+                local_date: date,
+                source,
+                model,
+                totals,
+            });
+        }
+        Ok(events)
+    };
+    let events = read().map_err(|error| format!("Failed querying quota cycle usage: {error}"))?;
+    report.covered_start_ms = Some(start);
+    report.summary = Some(summarize_quota_events(&events, start, end));
+    Ok(events)
+}
+
+fn summarize_quota_events(
+    events: &[token_usage::UsageEvent],
+    start: i64,
+    end: i64,
+) -> token_usage::RangeUsageSummary {
+    let first_date = crate::api_pricing::date_at(start);
+    let last_date = crate::api_pricing::date_at(end - 1);
+    token_usage::aggregate_range(
+        events,
+        last_date,
+        (last_date - first_date).num_days() + 1,
+    )
+}
+
+fn cache_write_expr(conn: &Connection) -> &'static str {
+    if sqlite_table_columns(conn, "request_events").is_ok_and(|cols| cols.contains("cache_write_tokens")) {
+        "cache_write_tokens"
+    } else {
+        "NULL"
+    }
+}
+
+fn timing_gap_expr(conn: &Connection) -> &'static str {
+    if sqlite_table_columns(conn, "request_events").is_ok_and(|cols| cols.contains("timing_gap")) {
+        "timing_gap"
+    } else {
+        "'unknown'"
+    }
+}
+
 fn query_summary_slice_from_conn(
     conn: &Connection,
+    catalog: &PriceCatalog,
     filter: &SliceFilter<'_>,
     now_ms: i64,
 ) -> Result<RequestMetricsSummary, String> {
     let (where_sql, params_vec, _) = build_slice_where(filter);
+    let cache_write = cache_write_expr(conn);
+    let timing_gap = filter.timing_gap;
     let sql = format!(
         "SELECT ts_ms, input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
-                latency_ms, ttft_ms, decode_ms, timing_precision
+                latency_ms, ttft_ms, decode_ms, timing_precision, {timing_gap}, model_calls,
+                model, {cache_write}, source
          FROM request_events
          WHERE {where_sql}"
     );
@@ -5735,30 +6185,17 @@ fn query_summary_slice_from_conn(
         let cached_input_tokens = r.get::<_, i64>(2).unwrap_or(0).max(0) as u64;
         let output_tokens = r.get::<_, i64>(3).unwrap_or(0).max(0) as u64;
         let reasoning_tokens = r.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
-        let latency_ms = r
-            .get::<_, Option<i64>>(5)
-            .ok()
-            .flatten()
-            .filter(|&v| v > 0)
-            .map(|v| v as u64);
-        let ttft_ms = r
-            .get::<_, Option<i64>>(6)
-            .ok()
-            .flatten()
-            .filter(|&v| v >= 0)
-            .map(|v| v as u64);
-        let decode_ms = r
-            .get::<_, Option<i64>>(7)
-            .ok()
-            .flatten()
-            .filter(|&v| v > 0)
-            .map(|v| v as u64);
-        let prec = r
-            .get_ref(8)
-            .ok()
-            .and_then(|v| v.as_str().ok())
-            .unwrap_or(PRECISION_NONE);
-
+        let timing = RequestTiming::from_row(r, 5);
+        let model = r.get_ref(11).map_err(|e| e.to_string())?.as_str().unwrap_or("");
+        let source = r.get_ref(13).map_err(|e| e.to_string())?.as_str().unwrap_or("");
+        acc.api_estimate.add(&catalog.estimate(
+            source, model, api_pricing::date_at(ts_ms),
+            &PriceInput {
+                prompt: input_tokens.saturating_add(cached_input_tokens),
+                input: input_tokens, cache_read: cached_input_tokens, cache_write: r.get(12).unwrap_or(None),
+                generated: output_tokens.saturating_add(reasoning_tokens), requests: 1,
+            },
+        ));
         acc.push_fields(
             ts_ms,
             filter.speed_mode,
@@ -5766,10 +6203,7 @@ fn query_summary_slice_from_conn(
             cached_input_tokens,
             output_tokens,
             reasoning_tokens,
-            latency_ms,
-            ttft_ms,
-            decode_ms,
-            prec,
+            timing,
         );
     }
     Ok(acc.finish(filter.speed_mode, now_ms))
@@ -5778,6 +6212,7 @@ fn query_summary_slice_from_conn(
 #[allow(clippy::too_many_arguments)]
 fn query_rows_page_from_conn(
     conn: &Connection,
+    catalog: &PriceCatalog,
     filter: &SliceFilter<'_>,
     sort_by: &str,
     asc: bool,
@@ -5842,10 +6277,26 @@ fn query_rows_page_from_conn(
     }
 
     let order_sql = match sort_by {
-        "speed" => format!(
-            "CASE WHEN {speed_expr} IS NULL THEN 1 ELSE 0 END ASC, \
-             {speed_expr} {dir}, ts_ms DESC, request_id DESC"
-        ),
+        "speed" | "decode_speed" | "e2e_speed" => {
+            let sort_mode = match sort_by {
+                "decode_speed" => SPEED_MODE_DECODE,
+                "e2e_speed" => SPEED_MODE_E2E,
+                _ => filter.speed_mode,
+            };
+            let sort_speed = if sort_mode == filter.speed_mode {
+                speed_expr
+            } else {
+                sql_speed_expr_for_mode(sort_mode, filter.timing_gap)
+            };
+            if sort_mode == SPEED_MODE_E2E {
+                let short = sql_e2e_speed_expr(&format!("< {E2E_SPEED_MIN_GEN_TOKENS}"));
+                format!("CASE WHEN {sort_speed} IS NOT NULL THEN 0 WHEN {short} IS NOT NULL THEN 1 ELSE 2 END,
+                         COALESCE({sort_speed}, {short}) {dir}, ts_ms DESC, request_id DESC")
+            } else {
+                format!("CASE WHEN {sort_speed} IS NULL THEN 1 ELSE 0 END ASC,
+                         {sort_speed} {dir}, ts_ms DESC, request_id DESC")
+            }
+        }
         "ttft" => format!(
             "CASE WHEN ttft_ms IS NULL OR ttft_ms < 0 THEN 1 ELSE 0 END ASC, \
              ttft_ms {dir}, ts_ms DESC, request_id DESC"
@@ -5862,12 +6313,14 @@ fn query_rows_page_from_conn(
     };
 
     let fetch_limit = (page_size + 1) as i64;
+    let timing_gap_expr = filter.timing_gap;
+    let cache_write = cache_write_expr(conn);
     let select_sql = if use_keyset {
         row_params.push(SqlVal::Integer(fetch_limit));
         format!(
             "SELECT request_id, provider, source, model, ts_ms,
                     input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, total_tokens,
-                    latency_ms, ttft_ms, decode_ms, timing_precision, model_calls
+                    latency_ms, ttft_ms, decode_ms, timing_precision, {timing_gap_expr}, model_calls, {cache_write}
              FROM request_events
              WHERE {row_where}
              ORDER BY {order_sql}
@@ -5879,7 +6332,7 @@ fn query_rows_page_from_conn(
         format!(
             "SELECT request_id, provider, source, model, ts_ms,
                     input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, total_tokens,
-                    latency_ms, ttft_ms, decode_ms, timing_precision, model_calls
+                    latency_ms, ttft_ms, decode_ms, timing_precision, {timing_gap_expr}, model_calls, {cache_write}
              FROM request_events
              WHERE {row_where}
              ORDER BY {order_sql}
@@ -5898,38 +6351,61 @@ fn query_rows_page_from_conn(
             let output_tokens = r.get::<_, i64>(7)?.max(0) as u64;
             let reasoning_tokens = r.get::<_, i64>(8)?.max(0) as u64;
             let total_tokens = r.get::<_, i64>(9)?.max(0) as u64;
-            let latency_ms = r.get::<_, Option<i64>>(10)?.filter(|&v| v > 0).map(|v| v as u64);
-            let ttft_ms = r.get::<_, Option<i64>>(11)?.filter(|&v| v >= 0).map(|v| v as u64);
-            let decode_ms = r.get::<_, Option<i64>>(12)?.filter(|&v| v > 0).map(|v| v as u64);
-            let timing_precision: String = r.get(13)?;
+            let timing = RequestTiming::from_row(r, 10);
+            let RequestTiming { latency_ms, ttft_ms, decode_ms, precision: timing_precision, gap: timing_gap, model_calls } = timing;
             let gen = output_tokens.saturating_add(reasoning_tokens);
-            let decode_tps =
-                compute_decode_sample(gen, &timing_precision, decode_ms, latency_ms).map(|x| x.0);
-            let e2e_sample = compute_e2e_sample(gen, &timing_precision, latency_ms);
-            let e2e_tps = e2e_sample.map(|x| x.0);
-            let (tps, tps_precision) = if speed_mode == SPEED_MODE_DECODE {
-                match decode_tps {
-                    Some(v) => (Some(v), PRECISION_EXACT.to_string()),
-                    None => (None, PRECISION_NONE.to_string()),
-                }
-            } else {
-                match e2e_sample {
-                    Some((v, _, true)) => (Some(v), PRECISION_EXACT.to_string()),
-                    Some((v, _, false)) => (Some(v), PRECISION_ESTIMATED.to_string()),
-                    None => (None, PRECISION_NONE.to_string()),
-                }
+            let decode_sample = compute_decode_sample(gen, timing);
+            let e2e_sample = compute_e2e_sample(gen, timing_precision, latency_ms);
+            let precision = |sample: Option<(f64, u64, bool)>| match sample {
+                Some((_, _, true)) => PRECISION_EXACT,
+                Some((_, _, false)) => PRECISION_ESTIMATED,
+                None => PRECISION_NONE,
             };
+            let speed_sample = if speed_mode == SPEED_MODE_DECODE {
+                decode_sample
+            } else {
+                e2e_sample
+            };
+            let tps = speed_sample.map(|sample| sample.0);
+            let short_e2e_tps = if gen < E2E_SPEED_MIN_GEN_TOKENS {
+                compute_e2e_throughput(gen, timing_precision, latency_ms).map(|sample| sample.0)
+            } else {
+                None
+            };
+            let speed_gap =
+                if tps.is_some() || (speed_mode == SPEED_MODE_E2E && short_e2e_tps.is_some()) {
+                    None
+                } else if gen == 0 {
+                    Some("no_output")
+                } else if latency_ms.is_none() {
+                    Some("missing_timing")
+                } else if speed_mode == SPEED_MODE_DECODE && decode_ms.is_none() {
+                    Some("no_decode")
+                } else {
+                    Some("below_quality")
+                };
             let denom = input_tokens.saturating_add(cached_input_tokens);
             let cache_hit_rate = if denom > 0 {
                 Some((cached_input_tokens as f64 / denom as f64) * 100.0)
             } else {
                 None
             };
+            let model: String = r.get(3)?;
+            let source: String = r.get(2)?;
+            let api_estimate = catalog.estimate(
+                &source, &model, api_pricing::date_at(r.get(4)?),
+                &PriceInput {
+                    prompt: input_tokens.saturating_add(cached_input_tokens),
+                    input: input_tokens, cache_read: cached_input_tokens, cache_write: r.get(16)?,
+                    generated: gen, requests: 1,
+                },
+            );
             Ok(RequestLogRow {
+                api_estimate,
                 request_id: r.get(0)?,
                 provider: r.get(1)?,
-                source: r.get(2)?,
-                model: r.get(3)?,
+                source,
+                model,
                 ts_ms: r.get(4)?,
                 input_tokens,
                 cached_input_tokens,
@@ -5938,13 +6414,17 @@ fn query_rows_page_from_conn(
                 total_tokens,
                 latency_ms,
                 ttft_ms,
-                decode_ms,
+                decode_ms: decode_sample.map(|sample| sample.1).or(decode_ms.filter(|&ms| ms > 0)),
                 tps,
-                decode_tps,
-                e2e_tps,
-                tps_precision,
-                timing_precision,
-                model_calls: r.get::<_, i64>(14)?.max(1) as u32,
+                decode_tps: decode_sample.map(|sample| sample.0),
+                decode_precision: precision(decode_sample).into(),
+                e2e_tps: e2e_sample.map(|sample| sample.0),
+                short_e2e_tps,
+                timing_gap: timing_gap.into(),
+                speed_gap: speed_gap.map(str::to_string),
+                tps_precision: precision(speed_sample).into(),
+                timing_precision: timing_precision.into(),
+                model_calls,
                 cache_hit_rate,
             })
         })
@@ -5984,15 +6464,68 @@ fn query_report_from_conn(
     scan_duration_ms: u64,
     cached: bool,
 ) -> Result<RequestMetricsReport, String> {
+    use rusqlite::functions::FunctionFlags;
+    let catalog = api_pricing::current();
+    conn.create_scalar_function(
+        "vibebar_model_family", 1, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(api_pricing::model_family(ctx.get_raw(0).as_str()?).into_owned()),
+    ).map_err(|e| format!("Failed preparing model grouping: {e}"))?;
+    register_output_speed(conn).map_err(|e| format!("Failed preparing output speed: {e}"))?;
     let provider_scope = normalize_scope_provider(req.provider.as_deref());
     let range = normalize_range_key(req.range.as_deref());
+    let in_quota_cycle = range == "quota_cycle";
+    let quota_scope = req.quota_scope.as_ref().filter(|_| in_quota_cycle);
+    if in_quota_cycle {
+        let scope = quota_scope.cloned();
+        conn.create_scalar_function(
+            "vibebar_in_quota_cycle",
+            4,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            move |ctx| {
+                let provider = ctx.get_raw(0).as_str()?;
+                let source = ctx.get_raw(1).as_str()?;
+                let model = ctx.get_raw(2).as_str()?;
+                let ts_ms = ctx.get::<i64>(3)?;
+                Ok(provider == source && scope.as_deref()
+                    .and_then(|scope| scope.windows.get(provider))
+                    // Evaluate membership once per request. Shared and model-specific
+                    // windows can overlap, so summing separate group reports overcounts.
+                    .is_some_and(|windows| windows.iter().any(|window|
+                        ts_ms >= window.start_ms && ts_ms < window.end_ms
+                            && window.models.includes(model))))
+            },
+        ).map_err(|e| format!("Failed preparing quota cycle filter: {e}"))?;
+    }
+    let mut quota_cycles = quota_scope.map_or_else(Vec::new, |scope| scope.rows.clone());
+    // Unknown models cannot be charged to a specific pool. Count them before the
+    // model filter so that request and overview coverage use the same bounds.
+    if let Some(scope) = quota_scope {
+        let mut stmt = conn.prepare_cached(
+            "SELECT model, COUNT(*) FROM request_events WHERE provider = ?1 AND source = ?1
+             AND ts_ms >= ?2 AND ts_ms < ?3 GROUP BY model",
+        ).map_err(|e| e.to_string())?;
+        for row in &mut quota_cycles {
+            let Some(group) = row.selected.as_ref().map(|option| option.group) else { continue };
+            let Some(window) = scope.windows.get(&row.provider)
+                .and_then(|windows| windows.iter().find(|w| w.group == group))
+            else { continue };
+            let mut cursor = stmt.query(params![row.provider, window.start_ms, window.end_ms])
+                .map_err(|e| e.to_string())?;
+            while let Some(item) = cursor.next().map_err(|e| e.to_string())? {
+                let model: String = item.get(0).map_err(|e| e.to_string())?;
+                if !window.models.includes(&model) && api_pricing::is_missing_model(&model.to_ascii_lowercase(), &row.provider) {
+                    row.unassigned_requests += item.get::<_, u64>(1).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+    }
     let speed_mode = normalize_speed_mode(req.speed_mode.as_deref());
     let model_filter = req
         .model
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "all")
-        .map(str::to_string);
+        .map(|s| api_pricing::model_family(s).into_owned());
     let source_filter = req
         .source
         .as_deref()
@@ -6003,18 +6536,33 @@ fn query_report_from_conn(
 
     let now_local = Local::now();
     let now_ms = now_local.timestamp_millis();
-    let start_ms = range_start_ms(range, now_local);
+    let bounds = quota_scope.and_then(|scope| scope.bounds());
+    let start_ms = if in_quota_cycle {
+        bounds.map_or(now_ms, |(start, _)| start)
+    } else {
+        range_start_ms(range, now_local)
+    };
+    let cycle_buckets = bounds.map_or_else(Vec::new, |(start, end)| build_quota_bucket_windows(start, end));
     let parsed_bucket = req
         .bucket_key
         .as_deref()
-        .and_then(|k| parse_bucket_window_ms(range, k, start_ms).map(|w| (k.trim().to_string(), w)));
+        .and_then(|key| {
+            let key = key.trim();
+            let window = if in_quota_cycle {
+                cycle_buckets.iter().find(|bucket| bucket.key == key)
+                    .map(|bucket| (bucket.start_ms, bucket.end_ms))
+            } else {
+                parse_bucket_window_ms(range, key, start_ms)
+            };
+            window.map(|w| (key.to_owned(), w))
+        });
     let active_bucket_key = parsed_bucket.as_ref().map(|(k, _)| k.clone());
     let (row_start_ms, row_end_ms) = match parsed_bucket {
         Some((_, (bs, be))) => (bs, Some(be)),
-        None => (start_ms, None),
+        None => (start_ms, bounds.map(|(_, end)| end)),
     };
 
-    let page_size = req.page_size.unwrap_or(50).min(100);
+    let page_size = req.page_size.unwrap_or(50).min(if req.rows_only { 100 } else { 500 });
     let sort_by = req
         .sort_by
         .as_deref()
@@ -6035,6 +6583,8 @@ fn query_report_from_conn(
         source_filter: source_filter.as_deref(),
         preset: preset.as_deref(),
         speed_mode,
+        timing_gap: timing_gap_expr(conn),
+        quota_scope: in_quota_cycle,
     };
 
     // Fast path: rows-only query (load more, sort, bucket drill-down, anomaly preset).
@@ -6043,6 +6593,7 @@ fn query_report_from_conn(
     if req.rows_only {
         let page_res = query_rows_page_from_conn(
             conn,
+            &catalog,
             &slice_filter,
             &sort_by,
             asc,
@@ -6053,11 +6604,12 @@ fn query_report_from_conn(
             req.cursor_request_id.as_deref(),
         )?;
         let summary = if req.include_summary {
-            query_summary_slice_from_conn(conn, &slice_filter, now_ms)?
+            query_summary_slice_from_conn(conn, &catalog, &slice_filter, now_ms)?
         } else {
             RequestMetricsSummary::default()
         };
         return Ok(RequestMetricsReport {
+            vendor_totals: Default::default(),
             scanned_at,
             scan_duration_ms,
             cached,
@@ -6077,6 +6629,7 @@ fn query_report_from_conn(
             next_cursor_ts_ms: page_res.next_cursor_ts_ms,
             next_cursor_request_id: page_res.next_cursor_request_id,
             rows: page_res.rows,
+            quota_cycles,
         });
     }
 
@@ -6087,7 +6640,7 @@ fn query_report_from_conn(
         .iter()
         .map(|s| s.trim().to_ascii_lowercase())
         .collect();
-    let bucket_windows = build_bucket_windows(range, now_local);
+    let bucket_windows = if in_quota_cycle { cycle_buckets } else { build_bucket_windows(range, now_local) };
     let mut bucket_accs: Vec<SpeedAccumulator> = (0..bucket_windows.len())
         .map(|_| SpeedAccumulator::default())
         .collect();
@@ -6100,26 +6653,34 @@ fn query_report_from_conn(
     // Small single-entry fast cache avoids HashMap lookup String alloc on consecutive same-model rows.
     let mut last_key: Option<(String, String, String, usize)> = None;
 
+    let cache_write = cache_write_expr(conn);
+    let timing_gap = slice_filter.timing_gap;
+    let quota_filter = if in_quota_cycle {
+        "AND vibebar_in_quota_cycle(provider, source, model, ts_ms)"
+    } else {
+        ""
+    };
     let mut stmt = if provider_scope == "all" {
-        conn.prepare(
+        conn.prepare(&format!(
             "SELECT provider, source, model, ts_ms,
                     input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
-                    latency_ms, ttft_ms, decode_ms, timing_precision
+                    latency_ms, ttft_ms, decode_ms, timing_precision, {timing_gap}, model_calls, {cache_write}, total_tokens
              FROM request_events
-             WHERE ts_ms >= ?1",
-        )
+             WHERE ts_ms >= ?1 {quota_filter}"
+        ))
         .map_err(|e| format!("Failed preparing metrics aggregation query: {e}"))?
     } else {
-        conn.prepare(
+        conn.prepare(&format!(
             "SELECT provider, source, model, ts_ms,
                     input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
-                    latency_ms, ttft_ms, decode_ms, timing_precision
+                    latency_ms, ttft_ms, decode_ms, timing_precision, {timing_gap}, model_calls, {cache_write}, total_tokens
              FROM request_events
-             WHERE provider = ?1 AND ts_ms >= ?2",
-        )
+             WHERE provider = ?1 AND ts_ms >= ?2 {quota_filter}"
+        ))
         .map_err(|e| format!("Failed preparing provider aggregation query: {e}"))?
     };
 
+    let mut vendor_totals = token_usage::VendorTotals::new();
     let mut rows_cursor = if provider_scope == "all" {
         stmt.query([start_ms])
             .map_err(|e| format!("Failed querying metrics rows: {e}"))?
@@ -6141,31 +6702,15 @@ fn query_report_from_conn(
             continue;
         }
         let src = r.get_ref(1).ok().and_then(|v| v.as_str().ok()).unwrap_or("");
-        let mdl = r.get_ref(2).ok().and_then(|v| v.as_str().ok()).unwrap_or("");
+        let raw_model = r.get_ref(2).ok().and_then(|v| v.as_str().ok()).unwrap_or("");
+        let family = api_pricing::model_family(raw_model);
+        let mdl = family.as_ref();
         let ts_ms = r.get::<_, i64>(3).unwrap_or(0);
         let input_tokens = r.get::<_, i64>(4).unwrap_or(0).max(0) as u64;
         let cached_input_tokens = r.get::<_, i64>(5).unwrap_or(0).max(0) as u64;
         let output_tokens = r.get::<_, i64>(6).unwrap_or(0).max(0) as u64;
         let reasoning_tokens = r.get::<_, i64>(7).unwrap_or(0).max(0) as u64;
-        let latency_ms = r
-            .get::<_, Option<i64>>(8)
-            .ok()
-            .flatten()
-            .filter(|&v| v > 0)
-            .map(|v| v as u64);
-        let ttft_ms = r
-            .get::<_, Option<i64>>(9)
-            .ok()
-            .flatten()
-            .filter(|&v| v >= 0)
-            .map(|v| v as u64);
-        let decode_ms = r
-            .get::<_, Option<i64>>(10)
-            .ok()
-            .flatten()
-            .filter(|&v| v > 0)
-            .map(|v| v as u64);
-        let prec = r.get_ref(11).ok().and_then(|v| v.as_str().ok()).unwrap_or(PRECISION_NONE);
+        let timing = RequestTiming::from_row(r, 8);
 
         // 1. Per-model breakdown (always reflects full CLI scope for dropdown stability)
         let m_idx = if let Some((ref lp, ref ls, ref lm, idx)) = last_key {
@@ -6194,6 +6739,20 @@ fn query_report_from_conn(
             last_key = Some((k.0, k.1, k.2, new_idx));
             new_idx
         };
+        let api_estimate = catalog.estimate(
+            src, mdl, api_pricing::date_at(ts_ms),
+            &PriceInput {
+                prompt: input_tokens.saturating_add(cached_input_tokens),
+                input: input_tokens, cache_read: cached_input_tokens, cache_write: r.get(14).unwrap_or(None),
+                generated: output_tokens.saturating_add(reasoning_tokens), requests: 1,
+            },
+        );
+        let tokens = r.get::<_, i64>(15).unwrap_or(0).max(0) as u64;
+        if in_quota_cycle && req.quota_all_groups {
+            token_usage::record_vendor(&mut vendor_totals, &api_estimate, tokens, 1);
+        }
+        model_accs[m_idx].model_tokens = model_accs[m_idx].model_tokens.saturating_add(tokens);
+        model_accs[m_idx].api_estimate.add(&api_estimate);
         model_accs[m_idx].push_fields(
             ts_ms,
             speed_mode,
@@ -6201,10 +6760,7 @@ fn query_report_from_conn(
             cached_input_tokens,
             output_tokens,
             reasoning_tokens,
-            latency_ms,
-            ttft_ms,
-            decode_ms,
-            prec,
+            timing,
         );
 
         // 2. Trend buckets (filtered by optional model + source) and summary (also tracks active bucket/preset slice)
@@ -6219,10 +6775,7 @@ fn query_report_from_conn(
                     cached_input_tokens,
                     output_tokens,
                     reasoning_tokens,
-                    latency_ms,
-                    ttft_ms,
-                    decode_ms,
-                    prec,
+                    timing,
                 );
             }
             let in_slice_window =
@@ -6235,12 +6788,10 @@ fn query_report_from_conn(
                     input_tokens,
                     cached_input_tokens,
                     gen_tokens,
-                    latency_ms,
-                    ttft_ms,
-                    decode_ms,
-                    prec,
+                    timing,
                 )
             {
+                summary_acc.api_estimate.add(&api_estimate);
                 summary_acc.push_fields(
                     ts_ms,
                     speed_mode,
@@ -6248,10 +6799,7 @@ fn query_report_from_conn(
                     cached_input_tokens,
                     output_tokens,
                     reasoning_tokens,
-                    latency_ms,
-                    ttft_ms,
-                    decode_ms,
-                    prec,
+                    timing,
                 );
             }
         }
@@ -6263,12 +6811,19 @@ fn query_report_from_conn(
         .into_iter()
         .zip(model_accs)
         .map(|((provider, source, model), acc)| {
+            let total_tokens = acc.model_tokens;
+            let input_tokens = acc.cacheable_input.saturating_sub(acc.cache_read);
+            let cached_input_tokens = acc.cache_read;
             let s = acc.finish(speed_mode, now_ms);
             ModelSpeedSummary {
+                total_tokens,
+                input_tokens,
+                cached_input_tokens,
                 provider,
                 source,
                 model,
                 requests: s.total_requests,
+                api_estimate: s.api_estimate,
                 output_tokens: s.total_output_tokens,
                 visible_output_tokens: s.visible_output_tokens,
                 reasoning_tokens: s.reasoning_tokens,
@@ -6278,6 +6833,7 @@ fn query_report_from_conn(
                 tps: s.tps,
                 estimated_tps: s.estimated_tps,
                 decode_tps: s.decode_tps,
+                decode_precision: s.decode_precision,
                 decode_samples: s.decode_speed_samples,
                 e2e_tps: s.e2e_tps,
                 e2e_samples: s.e2e_speed_samples,
@@ -6334,6 +6890,7 @@ fn query_report_from_conn(
     } else {
         query_rows_page_from_conn(
             conn,
+            &catalog,
             &slice_filter,
             &sort_by,
             asc,
@@ -6346,6 +6903,7 @@ fn query_report_from_conn(
     };
 
     Ok(RequestMetricsReport {
+        vendor_totals,
         scanned_at,
         scan_duration_ms,
         cached,
@@ -6365,6 +6923,7 @@ fn query_report_from_conn(
         next_cursor_ts_ms: page_res.next_cursor_ts_ms,
         next_cursor_request_id: page_res.next_cursor_request_id,
         rows: page_res.rows,
+        quota_cycles,
     })
 }
 
@@ -6401,6 +6960,10 @@ fn cmp_opt_f64(a: Option<f64>, b: Option<f64>, asc: bool) -> std::cmp::Ordering 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_timing(latency_ms: Option<u64>, ttft_ms: Option<u64>, decode_ms: Option<u64>, precision: &str) -> RequestTiming<'_> {
+        RequestTiming { latency_ms, ttft_ms, decode_ms, precision, gap: "unknown", model_calls: 1 }
+    }
     use std::io::Cursor;
 
     fn encode_varint(mut v: u64, out: &mut Vec<u8>) {
@@ -6480,7 +7043,7 @@ mod tests {
 
         let events = parse_antigravity_db_conn(&conn, "sess-1", 0).unwrap();
         assert_eq!(events.len(), 1);
-        let ev = &events[0];
+        let ev = &events[0].1;
         assert_eq!(ev.model, "gemini-4-neon-high");
         assert_eq!(ev.timing_precision, PRECISION_EXACT);
         assert_eq!(ev.ttft_ms, Some(2500));
@@ -6527,6 +7090,70 @@ mod tests {
     }
 
     #[test]
+    fn jsonl_scan_aborts_on_read_error_even_after_valid_prefix() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("synthetic read error"))
+            }
+        }
+
+        let broken = || Cursor::new(b"{}\n").chain(BufReader::new(Broken));
+        assert!(try_parse_codex_reader(broken(), "a", 0, "codex", true).is_err());
+        assert!(try_parse_claude_reader(broken(), "a", 0).is_err());
+        assert!(parse_grok_reader(broken(), "a", "grok", 0, 0).is_err());
+        assert!(parse_kimi_reader(broken(), "main", "a", 0).is_err());
+        assert!(parse_codebuddy_reader(broken(), "a", 0).is_err());
+    }
+
+    #[test]
+    fn codex_foreign_undated_ledger_suppresses_only_matching_snapshots() {
+        let log = concat!(
+            r#"{"type":"session_meta","payload":{"id":"child"}}"#, "\n",
+            r#"{"type":"session_meta","payload":{"id":"parent"}}"#, "\n",
+            r#"{"type":"token_usage_record","payload":{"thread_id":"parent","response_id":"id","usage":{"input_tokens":101}}}"#, "\n",
+            r#"{"type":"token_usage_record","payload":{"thread_id":"parent","response_id":"b","usage":{"input_tokens":202}}}"#, "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-07T12:00:01Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":202}}}}"#, "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-07T12:00:02Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":101}}}}"#, "\n",
+            r#"{"type":"token_usage_record","timestamp":"2026-12-07T12:00:03Z","payload":{"thread_id":"child","response_id":"id","usage":{"input_tokens":300}}}"#, "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-07T12:00:04Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":300}}}}"#,
+        );
+        for timing in [false, true] {
+            let parsed = try_parse_codex_reader(Cursor::new(log), "test", 0, "codex", timing).unwrap();
+            assert_eq!(parsed.len(), 1);
+            assert_eq!(parsed[0].request_id, "codex:resp:id");
+            assert_eq!(parsed[0].total_tokens, 300);
+        }
+    }
+
+    #[test]
+    fn codex_duplicate_ledger_does_not_hide_later_snapshot_with_same_usage() {
+        let log = concat!(
+            r#"{"type":"token_usage_record","timestamp":"2026-12-07T12:00:01.010Z","payload":{"response_id":"a","usage":{"input_tokens":120}}}"#, "\n",
+            r#"{"type":"token_usage_record","timestamp":"2026-12-07T12:00:01.020Z","payload":{"response_id":"a","usage":{"input_tokens":120}}}"#, "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-07T12:00:01Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":120},"total_token_usage":{"input_tokens":120}}}}"#, "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-07T12:00:03Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":120},"total_token_usage":{"input_tokens":240}}}}"#,
+        );
+        let events = parse_codex_reader(Cursor::new(log), "test", 0);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].request_id, "codex:resp:a");
+        assert_ne!(events[1].request_id, events[0].request_id);
+    }
+
+    #[test]
+    fn codex_cache_write_is_not_added_twice_when_already_in_input() {
+        let log = concat!(
+            r#"{"type":"token_usage_record","timestamp":"2026-12-07T12:00:01Z","payload":{"response_id":"id","usage":{"input_tokens":120,"cached_input_tokens":40,"output_tokens":10,"total_tokens":130}}}"#, "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-07T12:00:02Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":120,"cached_input_tokens":40,"cache_write_input_tokens":20,"output_tokens":10,"total_tokens":130}}}}"#,
+        );
+        let events = parse_codex_reader(Cursor::new(log), "test", 0);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].total_tokens, 130);
+        assert_eq!(events[0].input_tokens, 80);
+        assert_eq!(events[0].cache_write_tokens, Some(20));
+    }
+
+    #[test]
     fn codex_extracts_latency_and_started_at_ttft() {
         let log = concat!(
             r#"{"type":"turn_context","timestamp":"2026-12-07T12:00:00.000Z","payload":{"model":"gpt-5.3-codex"}}"#, "\n",
@@ -6549,6 +7176,62 @@ mod tests {
     }
 
     #[test]
+    fn codex_ledger_closes_before_tools_and_late_snapshots_leave_next_request_open() {
+        let log = concat!(
+            r#"{"type":"turn_context","timestamp":"2026-12-11T23:59:57.562+09:00","payload":{"model":"next-model"}}"#,
+            "\n",
+            r#"{"type":"response_item","timestamp":"2026-12-11T23:59:59.796+09:00","payload":{"type":"function_call"}}"#,
+            "\n",
+            r#"{"type":"token_usage_record","timestamp":"2026-12-11T23:59:59.811+09:00","payload":{"response_id":"tool","model":"tool-model","usage":{"input_tokens":1000,"output_tokens":31,"total_tokens":1031}}}"#,
+            "\n",
+            r#"{"type":"response_item","timestamp":"2026-12-12T00:00:06.741+09:00","payload":{"type":"function_call_output"}}"#,
+            "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-12T00:00:07.000+09:00","payload":{"type":"item_completed","started_at_ms":1797001199500,"item":{"type":"CommandExecution"}}}"#,
+            "\n",
+            r#"{"type":"response_item","timestamp":"2026-12-12T00:00:08.747+09:00","payload":{"type":"reasoning"}}"#,
+            "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-12T00:00:08.748+09:00","payload":{"type":"item_completed","started_at_ms":1797001206000,"item":{"type":"Reasoning"}}}"#,
+            "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-12T00:00:08.749+09:00","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"output_tokens":31,"total_tokens":1031}}}}"#,
+            "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-12T00:00:08.750+09:00","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"output_tokens":31,"total_tokens":1031}}}}"#,
+            "\n",
+            r#"{"type":"token_usage_record","timestamp":"2026-12-12T00:00:10.741+09:00","payload":{"response_id":"text","usage":{"input_tokens":2100,"output_tokens":531,"reasoning_output_tokens":100,"total_tokens":2631}}}"#,
+            "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-12T00:00:10.742+09:00","payload":{"type":"item_completed","started_at_ms":1797001210741,"item":{"type":"AgentMessage"}}}"#,
+            "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-12T00:00:10.743+09:00","payload":{"type":"item_completed","started_at_ms":1797001208482,"item":{"type":"AgentMessage"}}}"#,
+            "\n",
+            r#"{"type":"event_msg","timestamp":"2026-12-12T00:00:10.744+09:00","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":3100,"output_tokens":562,"reasoning_output_tokens":100,"total_tokens":3662}}}}"#,
+            "\n",
+        );
+        let read =
+            |cutoff| parse_codex_reader(Cursor::new(log.as_bytes()), "late-snapshots", cutoff);
+        let events = read(0);
+        assert_eq!(events.len(), 2);
+        let [tool, text] = events.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(
+            tool.ts_ms,
+            parse_rfc3339_ms("2026-12-11T23:59:59.811+09:00").unwrap()
+        );
+        assert_eq!(tool.model, "tool-model");
+        assert_eq!(tool.latency_ms, Some(2249));
+        assert_eq!(tool.ttft_ms, None);
+        assert_eq!(tool.output_tokens, 31);
+        assert_eq!(text.request_id, "codex:resp:text");
+        assert_eq!(text.model, "next-model");
+        assert_eq!(text.latency_ms, Some(4000));
+        assert_eq!(text.ttft_ms, Some(1741));
+        assert_eq!(text.output_tokens, 431);
+        assert_eq!(text.reasoning_tokens, 100);
+        let next_day = read(parse_rfc3339_ms("2026-12-12T00:00:00+09:00").unwrap());
+        assert_eq!(next_day.len(), 1);
+        assert_eq!(next_day[0].request_id, text.request_id);
+    }
+
+    #[test]
     fn kimi_extracts_exact_native_ttft_and_stream_duration() {
         let log = concat!(
             r#"{"type":"context.append_loop_event","time":1796644800000,"event":{"type":"step.begin","uuid":"s1","turnId":"t1","step":1}}"#, "\n",
@@ -6557,7 +7240,7 @@ mod tests {
             r#"{"type":"context.append_loop_event","time":1796644805200,"event":{"type":"step.end","uuid":"s1","messageId":"km1","llmFirstTokenLatencyMs":1200,"llmStreamDurationMs":2500,"usage":{"inputOther":400,"inputCacheRead":1200,"inputCacheCreation":0,"output":500}}}"#, "\n",
         );
 
-        let events = parse_kimi_reader(Cursor::new(log.as_bytes()), "main", "sess", 0);
+        let events = parse_kimi_reader(Cursor::new(log.as_bytes()), "main", "sess", 0).unwrap();
         assert_eq!(events.len(), 1);
         let ev = &events[0];
         assert_eq!(ev.model, "k2.5");
@@ -6575,7 +7258,7 @@ mod tests {
             r#"{"timestamp":1796644808,"params":{"update":{"sessionUpdate":"turn_completed","prompt_id":"p1","usage":{"modelUsage":{"grok-4.5-build":{"inputTokens":2000,"cachedReadTokens":1500,"outputTokens":400,"reasoningTokens":100,"apiDurationMs":6400,"modelCalls":1}}}}}}"#, "\n",
         );
 
-        let events = parse_grok_reader(Cursor::new(log.as_bytes()), "gs1", "grok", 0, 0);
+        let events = parse_grok_reader(Cursor::new(log.as_bytes()), "gs1", "grok", 0, 0).unwrap();
         assert_eq!(events.len(), 1);
         let ev = &events[0];
         assert_eq!(ev.model, "grok-4.5-build");
@@ -6799,13 +7482,14 @@ mod tests {
         assert_eq!(rep.summary.exact_speed_samples, 1);
         assert_eq!(rep.summary.estimated_speed_samples, 1);
         assert!((rep.summary.tps.unwrap() - (1200.0 / 10.5)).abs() < 0.2);
-        assert!((rep.summary.decode_tps.unwrap() - 200.0).abs() < 0.5);
+        assert_eq!(rep.summary.decode_precision, PRECISION_MIXED);
+        assert!((rep.summary.decode_tps.unwrap() - 240.0).abs() < 0.5);
         assert!((rep.summary.e2e_tps.unwrap() - (1200.0 / 10.5)).abs() < 0.2);
         assert_eq!(rep.summary.ttft_p50_ms, Some(1500));
         assert_eq!(rep.summary.estimated_ttft_p50_ms, Some(4000));
         assert_eq!(rep.models.len(), 2);
 
-        // Explicit speed_mode = "decode": strictly pure native streaming decode (only Kimi's 200 tok/s, Claude row gets tps=None!)
+        // The estimated Claude sample and native Kimi sample use the same post-first-output denominator.
         let rep_decode = mgr
             .query(&RequestMetricsQuery {
                 provider: Some("all".into()),
@@ -6815,11 +7499,15 @@ mod tests {
             })
             .unwrap();
         assert_eq!(rep_decode.speed_mode, SPEED_MODE_DECODE);
-        assert_eq!(rep_decode.summary.tps_precision, PRECISION_EXACT);
-        assert_eq!(rep_decode.summary.speed_samples, 1);
-        assert!((rep_decode.summary.tps.unwrap() - 200.0).abs() < 0.5);
+        assert_eq!(rep_decode.summary.tps_precision, PRECISION_MIXED);
+        assert_eq!(rep_decode.summary.speed_samples, 2);
+        assert_eq!(rep_decode.summary.exact_speed_samples, 1);
+        assert_eq!(rep_decode.summary.estimated_speed_samples, 1);
+        assert!((rep_decode.summary.tps.unwrap() - 240.0).abs() < 0.5);
         let claude_row = rep_decode.rows.iter().find(|r| r.provider == PROVIDER_CLAUDE).unwrap();
-        assert_eq!(claude_row.tps, None, "estimated-only Claude row must NOT show a speed in decode mode");
+        assert_eq!(claude_row.decode_precision, PRECISION_ESTIMATED);
+        assert_eq!(claude_row.decode_ms, Some(2_000));
+        assert_eq!(claude_row.tps, Some(300.0));
         assert!((claude_row.e2e_tps.unwrap() - 100.0).abs() < 0.5);
         let kimi_row = rep_decode.rows.iter().find(|r| r.provider == PROVIDER_KIMI).unwrap();
         assert!((kimi_row.tps.unwrap() - 200.0).abs() < 0.5);
@@ -7358,7 +8046,7 @@ mod tests {
             ),
             ts = now_ms
         );
-        let events = parse_codebuddy_reader(Cursor::new(log.as_bytes()), "cb", 0);
+        let events = parse_codebuddy_reader(Cursor::new(log.as_bytes()), "cb", 0).unwrap();
         assert_eq!(events.len(), 3);
         // cb-m1: winning completion_tokens=250, inclusive prompt=1000 with hit=200 & write=300 => net=500, input=net+write=800, cached=200
         assert_eq!(events[0].request_id, "codebuddy:msg:cb-m1");
@@ -7504,7 +8192,7 @@ mod tests {
             r#"{"type":"context.append_loop_event","time":1796644904000,"event":{"type":"step.end","uuid":"s3","llmFirstTokenLatencyMs":900,"llmStreamDurationMs":2100,"usage":{"inputOther":300,"inputCacheRead":0,"inputCacheCreation":0,"output":420}}}"#, "\n",
         );
 
-        let events = parse_kimi_reader(Cursor::new(log.as_bytes()), "main", "sess_abc", 0);
+        let events = parse_kimi_reader(Cursor::new(log.as_bytes()), "main", "sess_abc", 0).unwrap();
         assert_eq!(events.len(), 3);
         // Turn 1 retained
         assert_eq!(events[0].model, "k2");
@@ -7525,6 +8213,7 @@ mod tests {
     fn p1_7_codex_handles_fork_thread_model_switch_compaction_and_usage_record_only() {
         let log = concat!(
             r#"{"type":"session_meta","timestamp":"2026-12-07T12:00:00.000Z","payload":{"id":"child_tid","model":"gpt-5.2"}}"#, "\n",
+            r#"{"type":"session_meta","timestamp":"2026-12-07T12:00:00.500Z","payload":{"id":"parent_tid"}}"#, "\n",
             // Inherited parent-thread usage_record + paired token_count -> must be skipped
             r#"{"type":"token_usage_record","timestamp":"2026-12-07T12:00:01.000Z","payload":{"thread_id":"parent_tid","response_id":"r_parent","usage":{"input_tokens":500,"cached_input_tokens":0,"output_tokens":300,"reasoning_output_tokens":0,"total_tokens":800}}}"#, "\n",
             r#"{"type":"event_msg","timestamp":"2026-12-07T12:00:01.100Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"cached_input_tokens":0,"output_tokens":300,"reasoning_output_tokens":0,"total_tokens":800},"total_token_usage":{"input_tokens":500,"cached_input_tokens":0,"output_tokens":300,"reasoning_output_tokens":0,"total_tokens":800}}}}"#, "\n",
@@ -7602,7 +8291,9 @@ mod tests {
         let events = parse_gemini_requests(&tmp, 0);
         let _ = fs::remove_file(&tmp);
 
-        assert_eq!(events.len(), 1);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].request_id, "gemini:gs_9:m2");
+        assert_eq!(events.iter().map(|ev| ev.total_tokens).sum::<u64>(), 1450);
         assert_eq!(events[0].request_id, "gemini:gs_9:m1");
         assert_eq!(events[0].model, "gemini-2.5-pro");
         assert_eq!(events[0].output_tokens, 300);
@@ -7785,10 +8476,43 @@ mod tests {
         // 5: Zero-decode single flush (f12 = 0) -> keeps exact latency, clears ttft & decode
         insert_step(5, b"gemini-4-neon-xhigh", 7_000, 0, 500, 200, make_payload(true, false, false));
         // 6: Gemini non-thinking prose (reas=0, tsum=0, txt=1, dec=1800ms) -> stays exact decode
-        insert_step(6, b"gemini-4-neon-xhigh", 2_000, 1_800, 360, 0, make_payload(true, false, false));
+        insert_step(
+            6,
+            b"gemini-4-neon-xhigh",
+            2_000,
+            1_800,
+            360,
+            0,
+            make_payload(true, false, false),
+        );
+        let observed_tool_timings = [(12_651, 574), (30_410, 611), (7_194, 712)];
+        for (offset, (ttft, decode)) in observed_tool_timings.into_iter().enumerate() {
+            insert_step(
+                7 + offset as i64,
+                b"gemini-4-neon-xhigh",
+                ttft,
+                decode,
+                345,
+                0,
+                make_payload(false, false, true),
+            );
+        }
 
-        let events = parse_antigravity_db_conn(&conn, "sess-buf", 0).unwrap();
-        assert_eq!(events.len(), 7);
+        let events: Vec<_> = parse_antigravity_db_conn(&conn, "sess-buf", 0)
+            .unwrap()
+            .into_iter()
+            .map(|(_, event)| event)
+            .collect();
+        assert_eq!(events.len(), 10);
+        for (event, (ttft, decode)) in events[7..].iter().zip(observed_tool_timings) {
+            assert_eq!(event.timing_gap, "buffered_tool_call");
+            assert_eq!(event.timing_precision, PRECISION_EXACT);
+            assert_eq!(event.latency_ms, Some((ttft + decode) as i64));
+            assert_eq!((event.ttft_ms, event.decode_ms), (None, None));
+        }
+        assert_eq!(events[1].timing_gap, "buffered_thinking");
+        assert_eq!(events[3].timing_gap, "buffered_thinking");
+        assert_eq!(events[5].timing_gap, "non_streaming_flush");
 
         // 0: Pure buffered tool call -> exact latency 17341ms, ttft=None, decode=None -> None in decode mode, 167.3 in e2e mode
         assert_eq!(events[0].timing_precision, PRECISION_EXACT);
@@ -7796,7 +8520,7 @@ mod tests {
         assert_eq!(events[0].ttft_ms, None);
         assert_eq!(events[0].decode_ms, None);
         assert_eq!(
-            compute_decode_sample(2_901, PRECISION_EXACT, None, Some(17_341)),
+            compute_decode_sample(2_901, test_timing(Some(17_341), None, None, PRECISION_EXACT)),
             None,
             "buffered tool call must NOT leak into decode mode"
         );
@@ -7809,12 +8533,16 @@ mod tests {
         assert_eq!(events[1].ttft_ms, Some(5_000));
         assert_eq!(events[1].decode_ms, None);
         assert_eq!(events[1].latency_ms, Some(7_800));
+        assert_eq!(compute_decode_sample(500, RequestTiming {
+            gap: events[1].timing_gap,
+            ..test_timing(Some(7_800), Some(5_000), None, PRECISION_EXACT)
+        }), None);
 
         // 2: Clean streaming thinking summary >= 4000ms -> remains exact decode
         assert_eq!(events[2].timing_precision, PRECISION_EXACT);
         assert_eq!(events[2].ttft_ms, Some(4_000));
         assert_eq!(events[2].decode_ms, Some(4_500));
-        let d2 = compute_decode_sample(750, PRECISION_EXACT, Some(4_500), Some(8_500)).unwrap();
+        let d2 = compute_decode_sample(750, test_timing(Some(8_500), Some(4_000), Some(4_500), PRECISION_EXACT)).unwrap();
         assert!((d2.0 - (750.0 / 4.5)).abs() < 0.1);
 
         // 3: Hidden reasoning prose -> decode cleared, TTFT kept
@@ -7875,7 +8603,7 @@ mod tests {
             r#"{"type":"context.append_loop_event","time":1796644800000,"event":{"type":"step.begin","uuid":"s0","turnId":"t0","step":1}}"#, "\n",
             r#"{"type":"context.append_loop_event","time":1796644803000,"event":{"type":"step.end","uuid":"s0","messageId":"km_zero","llmFirstTokenLatencyMs":2500,"llmStreamDurationMs":0,"usage":{"inputOther":200,"inputCacheRead":0,"inputCacheCreation":0,"output":400}}}"#, "\n",
         );
-        let k_events = parse_kimi_reader(Cursor::new(kimi_log.as_bytes()), "main", "sess", 0);
+        let k_events = parse_kimi_reader(Cursor::new(kimi_log.as_bytes()), "main", "sess", 0).unwrap();
         assert_eq!(k_events.len(), 1);
         assert_eq!(k_events[0].timing_precision, PRECISION_EXACT);
         assert_eq!(k_events[0].latency_ms, Some(2500));
@@ -7955,6 +8683,7 @@ mod tests {
     #[test]
     fn rust_compute_speed_sample_and_sql_speed_expr_stay_in_exact_parity() {
         let conn = Connection::open_in_memory().unwrap();
+        register_output_speed(&conn).unwrap();
         conn.execute_batch(
             "CREATE TABLE request_events (
                 request_id TEXT PRIMARY KEY,
@@ -7962,7 +8691,9 @@ mod tests {
                 reasoning_tokens INTEGER NOT NULL,
                 latency_ms INTEGER,
                 decode_ms INTEGER,
-                timing_precision TEXT NOT NULL
+                timing_precision TEXT NOT NULL,
+                ttft_ms INTEGER,
+                model_calls INTEGER NOT NULL DEFAULT 1
              );",
         )
         .unwrap();
@@ -7988,7 +8719,7 @@ mod tests {
             ("exact_fast_high_ratio_ok", 800, 0, Some(3_000), Some(2_000), PRECISION_EXACT, true, Some(true)),
             ("exact_over_max_decode", 1_200, 0, Some(6_000), Some(1_000), PRECISION_EXACT, false, Some(true)),
             ("exact_over_max_even_e2e", 5_000, 0, Some(1_100), Some(100), PRECISION_EXACT, false, None),
-            ("est_ok", 400, 200, Some(6_000), None, PRECISION_ESTIMATED, false, Some(false)),
+            ("est_ok", 400, 200, Some(6_000), None, PRECISION_ESTIMATED, true, Some(false)),
             ("est_150_tok_ok", 150, 0, Some(3_000), None, PRECISION_ESTIMATED, false, Some(false)),
             ("est_too_few_tok", 80, 0, Some(3_000), None, PRECISION_ESTIMATED, false, None),
             ("est_too_fast", 2_000, 0, Some(1_500), None, PRECISION_ESTIMATED, false, None),
@@ -7997,14 +8728,15 @@ mod tests {
 
         for &(id, out, reas, lat, dec, prec, _, _) in cases {
             conn.execute(
-                "INSERT INTO request_events VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO request_events VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
                 params![
                     id,
                     out as i64,
                     reas as i64,
                     lat.map(|v| v as i64),
                     dec.map(|v| v as i64),
-                    prec
+                    prec,
+                    (id == "est_ok").then_some(2_000)
                 ],
             )
             .unwrap();
@@ -8013,7 +8745,7 @@ mod tests {
         for mode in [SPEED_MODE_E2E, SPEED_MODE_DECODE] {
             let sql = format!(
                 "SELECT request_id, {} FROM request_events",
-                sql_speed_expr_for_mode(mode)
+                sql_speed_expr_for_mode(mode, "'unknown'")
             );
             let mut stmt = conn.prepare(&sql).unwrap();
             let sql_map: HashMap<String, Option<f64>> = stmt
@@ -8023,7 +8755,8 @@ mod tests {
                 .collect();
 
             for &(id, out, reas, lat, dec, prec, exp_dec, exp_e2e) in cases {
-                let rust_sample = compute_speed_sample_for_mode(mode, out + reas, prec, dec, lat);
+                let timing = test_timing(lat, (id == "est_ok").then_some(2_000), dec, prec);
+                let rust_sample = timing.speed_sample(mode, out + reas);
                 if mode == SPEED_MODE_DECODE {
                     assert_eq!(rust_sample.is_some(), exp_dec, "decode mode case {id} mismatch");
                 } else {
@@ -8048,6 +8781,456 @@ mod tests {
     }
 
     #[test]
+    fn model_effort_filter_matches_the_combined_estimate_on_all_pages() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE request_events (
+                request_id TEXT PRIMARY KEY, provider TEXT, source TEXT, model TEXT, ts_ms INTEGER,
+                input_tokens INTEGER, cached_input_tokens INTEGER, output_tokens INTEGER,
+                reasoning_tokens INTEGER, total_tokens INTEGER, latency_ms INTEGER, ttft_ms INTEGER,
+                decode_ms INTEGER, timing_precision TEXT, model_calls INTEGER, timing_gap TEXT,
+                cache_write_tokens INTEGER
+             );",
+        )
+        .unwrap();
+        let now = Utc::now().timestamp_millis();
+        for (id, model) in [
+            ("a", "Gemini 4 Neon (High)"),
+            ("b", "Gemini 4 Neon (XHigh)"),
+            ("c", "unlisted-model"),
+        ] {
+            conn.execute(
+                "INSERT INTO request_events VALUES (?1, 'antigravity', 'antigravity', ?2, ?3,
+                    1000, 1000, 900, 100, 3000, 6000, 1000, 5000, 'exact', 1, 'unknown', 0)",
+                params![id, model, now - 500],
+            )
+            .unwrap();
+        }
+        let query = RequestMetricsQuery {
+            provider: Some("antigravity".into()),
+            range: Some("24h".into()),
+            page_size: Some(1),
+            ..Default::default()
+        };
+        let full = query_report_from_conn(&conn, &query, String::new(), 0, true).unwrap();
+        assert_eq!(full.total_rows, 3);
+        assert_eq!(full.summary.api_estimate.priced_requests, 2);
+        assert_eq!(full.summary.api_estimate.output_nanos, 30_000_000);
+        assert_eq!(full.models[0].model, "gemini-4-neon");
+        assert_eq!(full.models[0].requests, 2);
+        assert_eq!(full.models[0].api_estimate, full.summary.api_estimate);
+        let filtered = query_report_from_conn(
+            &conn,
+            &RequestMetricsQuery {
+                model: Some("Gemini 4 Neon (High)".into()),
+                rows_only: true,
+                include_summary: true,
+                ..query
+            },
+            String::new(),
+            0,
+            true,
+        )
+        .unwrap();
+        assert_eq!(filtered.total_rows, 2);
+        assert_eq!(filtered.summary.api_estimate, full.summary.api_estimate);
+        assert_eq!(filtered.rows[0].api_estimate.output_nanos, 15_000_000);
+        assert!(filtered.rows[0].model.ends_with("(XHigh)"));
+    }
+
+    #[test]
+    fn speed_sort_tiers_short_reference_values_without_counting_them() {
+        let tmp =
+            std::env::temp_dir().join(format!("vibebar_req_speed_tiers_{}", std::process::id()));
+        fs::create_dir_all(&tmp).unwrap();
+        let conn = open_metrics_db(&tmp.join("metrics.sqlite")).unwrap();
+        let now = Utc::now().timestamp_millis();
+        let samples = [
+            ("rated-slow", 120_i64, Some(6000), PRECISION_ESTIMATED),
+            ("rated-fast", 400, Some(4000), PRECISION_ESTIMATED),
+            ("short-tool", 31, Some(2249), PRECISION_ESTIMATED),
+            ("short-native", 30, Some(500), PRECISION_EXACT),
+            ("too-fast", 501, Some(500), PRECISION_ESTIMATED),
+            ("too-brief", 40, Some(499), PRECISION_EXACT),
+            ("no-output", 0, Some(2000), PRECISION_ESTIMATED),
+            ("no-timing", 40, None, PRECISION_NONE),
+        ];
+        for (i, (id, output, duration, precision)) in samples.into_iter().enumerate() {
+            let ts = if id == "rated-slow" {
+                now - 20 * 60_000
+            } else {
+                now - 100 - i as i64
+            };
+            conn.execute(
+                "INSERT INTO request_events VALUES (?1, 'codex', 'codex', 'm', ?2,
+                    100, 0, ?3, 0, 100 + ?3, ?4, NULL, NULL, ?5, 1, 'fixture', 'unknown', NULL)",
+                params![id, ts, output, duration, precision],
+            )
+            .unwrap();
+        }
+        let query = RequestMetricsQuery {
+            provider: Some("codex".into()),
+            range: Some("24h".into()),
+            sort_by: Some("speed".into()),
+            sort_dir: Some("asc".into()),
+            ..Default::default()
+        };
+        let report = |q: &RequestMetricsQuery| {
+            query_report_from_conn(&conn, q, String::new(), 0, true).unwrap()
+        };
+        for (dir, expected) in [
+            (
+                "asc",
+                ["rated-slow", "rated-fast", "short-tool", "short-native"],
+            ),
+            (
+                "desc",
+                ["rated-fast", "rated-slow", "short-native", "short-tool"],
+            ),
+        ] {
+            let q = RequestMetricsQuery {
+                sort_dir: Some(dir.into()),
+                ..query.clone()
+            };
+            let result = report(&q);
+            let ids: Vec<_> = result.rows.iter().map(|r| r.request_id.as_str()).collect();
+            assert_eq!(&ids[..4], &expected);
+            assert_eq!(
+                &ids[4..],
+                ["too-fast", "too-brief", "no-output", "no-timing"]
+            );
+            let short = result
+                .rows
+                .iter()
+                .find(|row| row.request_id == "short-tool")
+                .unwrap();
+            assert!((short.short_e2e_tps.unwrap() - (31.0 / 2.249)).abs() < 1e-9);
+            assert_eq!(
+                (short.tps, short.e2e_tps, short.decode_tps),
+                (None, None, None)
+            );
+            assert_eq!(result.summary.speed_samples, 2);
+            assert_eq!(result.summary.recent_samples, 1);
+            assert_eq!(result.summary.recent_tps, Some(100.0));
+            assert_eq!(result.summary.tps, Some(52.0));
+            assert_eq!(result.models[0].e2e_samples, 2);
+            assert_eq!(
+                result.buckets.iter().map(|b| b.speed_samples).sum::<u64>(),
+                2
+            );
+        }
+        let slow = report(&RequestMetricsQuery {
+            preset: Some("slow_speed".into()),
+            ..query.clone()
+        });
+        assert_eq!(slow.rows.len(), 1);
+        assert_eq!(slow.rows[0].request_id, "rated-slow");
+        let decode = report(&RequestMetricsQuery {
+            speed_mode: Some("decode".into()),
+            ..query
+        });
+        assert!(decode.rows.iter().all(|row| row.tps.is_none()));
+        assert_eq!(decode.summary.speed_samples, 0);
+        assert_eq!(decode.rows.iter().filter(|row| row.short_e2e_tps.is_some()).count(), 2);
+        drop(conn);
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn request_speed_columns_sort_independently_of_the_active_mode() {
+        let conn = open_metrics_db(Path::new(":memory:")).unwrap();
+        let now = Utc::now().timestamp_millis() - 1000;
+        for (id, output, latency, decode, precision) in [
+            ("decode-first", 600, 12000, Some(3000), PRECISION_EXACT),
+            ("both-timed", 600, 6000, Some(5000), PRECISION_EXACT),
+            ("e2e-first", 300, 2500, None, PRECISION_ESTIMATED),
+        ] {
+            conn.execute(
+                "INSERT INTO request_events VALUES (?1,'antigravity','antigravity','m',?2,
+                    100,0,?3,0,100+?3,?4,?4-?5,?5,?6,1,'fixture','unknown',NULL)",
+                params![id, now, output, latency, decode, precision],
+            )
+            .unwrap();
+        }
+        for (mode, sort, ids) in [
+            (
+                SPEED_MODE_E2E,
+                "decode_speed",
+                ["decode-first", "both-timed", "e2e-first"],
+            ),
+            (
+                SPEED_MODE_DECODE,
+                "e2e_speed",
+                ["e2e-first", "both-timed", "decode-first"],
+            ),
+        ] {
+            let query = RequestMetricsQuery {
+                speed_mode: Some(mode.into()),
+                sort_by: Some(sort.into()),
+                ..Default::default()
+            };
+            let report = query_report_from_conn(&conn, &query, String::new(), 0, true).unwrap();
+            assert_eq!(
+                report
+                    .rows
+                    .iter()
+                    .map(|r| r.request_id.as_str())
+                    .collect::<Vec<_>>(),
+                ids
+            );
+            assert_eq!(report.summary.decode_speed_samples, 2);
+            assert_eq!(report.summary.decode_tps, Some(150.0));
+            assert_eq!(report.summary.e2e_speed_samples, 3);
+        }
+    }
+
+    #[test]
+    fn quota_cycle_totals_and_prices_share_half_open_bounds_and_model_scope() {
+        use crate::quota_cycle::{CycleModels, QuotaCycle, QuotaCycleSelection, QuotaCycleUsage};
+        let conn = open_metrics_db(Path::new(":memory:")).unwrap();
+        let start = Utc::now().timestamp_millis() - 2 * 3_600_000;
+        let end = start + 3_600_000;
+        let snapshot: crate::pty_quota::QuotaSnapshot = serde_json::from_value(serde_json::json!({
+            "provider":"antigravity", "source":"fixture", "agy_binary":"fixture", "cached":false,
+            "fetched_at":Utc::now().to_rfc3339(), "groups":[{
+                "name":"Gemini Models", "models":["Gemini 4 Neon"], "five_hour":{
+                    "remaining_percent":90, "used_percent":10, "status_text":"",
+                    "cycle":QuotaCycle::anchored(start, end, 0, false)
+                }
+            }]
+        }))
+        .unwrap();
+        for (id, timestamp, source, model) in [
+            ("before", start - 1, "antigravity", "gemini-4-neon"),
+            ("first", start, "antigravity", "Gemini 4 Neon (High)"),
+            ("last", end - 1, "antigravity", "gemini-4-neon-xhigh"),
+            ("after", end, "antigravity", "gemini-4-neon"),
+            ("other", start, "antigravity", "claude-opus-5-5"),
+            ("unknown", start, "antigravity", "unknown"),
+            ("gemini-cli", start, "gemini", "gemini-4-neon"),
+        ] {
+            conn.execute(
+                "INSERT INTO request_events VALUES (?1,'antigravity',?2,?3,?4,
+                    100,20,8,2,130,NULL,NULL,NULL,'none',1,'fixture','unknown',0)",
+                params![id, source, model, timestamp],
+            )
+            .unwrap();
+        }
+        let selection = QuotaCycleSelection {
+            provider: "antigravity".into(),
+            group: None,
+            group_name: None,
+            slot: None,
+        };
+        let mut usage = QuotaCycleUsage::resolve(&selection, Some(&snapshot), end);
+        let scope = CycleModels::for_group(&snapshot, 0).unwrap();
+        fill_quota_cycle_usage(
+            &conn,
+            &mut usage,
+            &scope,
+            start,
+            end,
+            &crate::api_pricing::current(),
+        )
+        .unwrap();
+        let summary = usage.summary.unwrap();
+        assert_eq!(summary.totals.total_tokens, 260);
+        assert_eq!(summary.totals.api_estimate.priced_requests, 2);
+        assert_eq!(
+            summary.totals.api_estimate,
+            usage.hourly[0].totals.api_estimate
+        );
+        assert_eq!(usage.unassigned_requests, 1);
+        assert_eq!(summary.models.len(), 1);
+    }
+
+    #[test]
+    fn model_ranking_uses_disjoint_cycle_bounds_and_counts_overlaps_once() {
+        use crate::quota_cycle::{QuotaCycle, QuotaCycleSelection};
+        let conn = open_metrics_db(Path::new(":memory:")).unwrap();
+        let now = Utc::now().timestamp_millis();
+        let hour = 3_600_000;
+        let group = |name: &str, models: &[&str], start, end| serde_json::json!({
+            "name": name, "models": models, "weekly": {
+                "remaining_percent": 50, "used_percent": 50, "status_text": "",
+                "cycle": QuotaCycle::anchored(start, end, 0, false)
+            }
+        });
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "provider": "antigravity", "source": "fixture", "agy_binary": "fixture",
+            "fetched_at": Utc::now().to_rfc3339(), "cached": false,
+            "groups": [
+                group("Google", &["Gemini 4 Neon"], now - 5*hour, now + hour),
+                group("Other", &["Claude Opus 5.5", "Gemini 4 Neon"], now - hour, now + hour),
+                group("Ended", &["GPT 6.2 Sol"], now - 5*hour, now - hour)
+            ]
+        })).unwrap();
+        for (id, model, age) in [
+            ("google", "gemini-4-neon", 2*hour),
+            ("both", "gemini-4-neon", hour/2),
+            ("omitted", "claude-opus-5-5", 2*hour),
+            ("claude", "claude-opus-5-5", hour/2),
+            ("expired", "gpt-6.2-sol", 2*hour),
+        ] {
+            conn.execute(
+                "INSERT INTO request_events VALUES (?1,'antigravity','antigravity',?2,?3,
+                    100,20,8,2,130,NULL,NULL,NULL,'none',1,'fixture','unknown',0)",
+                params![id, model, now-age],
+            ).unwrap();
+        }
+        let mut query = RequestMetricsQuery {
+            range: Some("quota_cycle".into()), provider: Some("antigravity".into()),
+            quota_all_groups: true, page_size: Some(0), ..Default::default()
+        };
+        query.set_quota_scope(vec![(QuotaCycleSelection {
+            provider: "antigravity".into(), group: None, group_name: None, slot: None,
+        }, Some(snapshot))]);
+        let report = query_report_from_conn(&conn, &query, String::new(), 0, false).unwrap();
+        assert_eq!(report.summary.total_requests, 3);
+        assert_eq!(report.models.len(), 2);
+        assert_eq!(report.models[0].total_tokens, 260);
+        assert_eq!(report.vendor_totals["google"].total_tokens, 260);
+        assert_eq!(report.vendor_totals["anthropic"].total_tokens, 130);
+        assert_eq!(report.models[0].cached_input_tokens, 40);
+        assert_eq!(report.models[0].input_tokens, 200);
+        assert_eq!(report.models[1].total_tokens, 130);
+        assert_eq!(report.quota_cycles[2].status, "ended");
+    }
+
+    #[test]
+    fn combined_quota_cycles_count_each_sources_current_window() {
+        use crate::quota_cycle::{QuotaCycle, QuotaCycleSelection, QuotaCycleUsage};
+
+        let conn = open_metrics_db(Path::new(":memory:")).unwrap();
+        let hour = 3_600_000;
+        let now = Utc::now().timestamp_millis();
+        let mut snapshots = Vec::new();
+        let mut rows = Vec::new();
+        for (source, model, start, end) in [
+            ("claude", "claude-opus-5-5", now - 6 * hour, now + hour),
+            ("kimi", "kimi-k2.5", now - 2 * hour, now + 3 * hour),
+            ("codex", "gpt-6.2-sol", now - 5 * hour, now - hour),
+        ] {
+            let snapshot = serde_json::from_value(serde_json::json!({
+                "provider": source, "source": "fixture", "agy_binary": "fixture",
+                "fetched_at": Utc::now().to_rfc3339(), "cached": false,
+                "groups": [{
+                    "name": "All", "models": ["All Models"], "weekly": {
+                        "remaining_percent": 50, "used_percent": 50, "status_text": "",
+                        "cycle": QuotaCycle::anchored(start, end, 0, false)
+                    }
+                }]
+            }))
+            .unwrap();
+            let selection = QuotaCycleSelection {
+                provider: source.into(),
+                group: None,
+                group_name: None,
+                slot: None,
+            };
+            rows.push(QuotaCycleUsage::resolve(&selection, Some(&snapshot), now));
+            snapshots.push(snapshot);
+            for (suffix, timestamp) in [("early", start - 1), ("start", start), ("limit", end)] {
+                conn.execute(
+                    "INSERT INTO request_events VALUES (?1,?2,?2,?3,?4,
+                        100,20,8,2,130,NULL,NULL,NULL,'none',1,'fixture','unknown',0)",
+                    params![format!("{source}-{suffix}"), source, model, timestamp],
+                )
+                .unwrap();
+            }
+        }
+        let combined = fill_quota_cycle_reports(&conn, &mut rows, snapshots.iter().map(Some), 0, now)
+            .unwrap()
+            .unwrap();
+        assert_eq!(combined.totals.total_tokens, 260);
+        assert_eq!(combined.claude.turns, 1);
+        assert_eq!(combined.kimi.turns, 1);
+        assert_eq!(combined.codex.turns, 0);
+        assert_eq!(combined.models.len(), 2);
+        assert_eq!(combined.daily.iter().map(|day| day.totals.turns).sum::<u64>(), 2);
+        let mut expected = rows[0].summary.as_ref().unwrap().totals.clone();
+        expected.add(&rows[1].summary.as_ref().unwrap().totals);
+        assert_eq!(combined.totals.api_estimate, expected.api_estimate);
+        assert_eq!(rows[2].status, "ended");
+        assert_eq!(rows[2].summary.as_ref().unwrap().totals.turns, 1);
+
+        let snapshots: QuotaSnapshots = snapshots.into_iter().zip(rows).map(|(snapshot, row)| (
+            QuotaCycleSelection { provider: row.provider, group: None, group_name: None, slot: None },
+            Some(snapshot),
+        )).collect();
+        let mut query = RequestMetricsQuery { range: Some("quota_cycle".into()), ..Default::default() };
+        query.set_quota_scope(snapshots.clone());
+        let report = query_report_from_conn(&conn, &query, String::new(), 0, false).unwrap();
+        assert_eq!(report.range, "quota_cycle");
+        assert_eq!(report.total_rows, 2);
+        assert_eq!(report.summary.total_requests, 2);
+        assert_eq!(report.models.len(), 2);
+        assert_eq!(report.quota_cycles[2].status, "ended");
+        assert_eq!(report.buckets.iter().map(|bucket| bucket.requests).sum::<u64>(), 2);
+        assert_eq!(report.rows.iter().map(|row| row.request_id.as_str()).collect::<Vec<_>>(), ["kimi-start", "claude-start"]);
+
+        query.rows_only = true;
+        query.include_summary = true;
+        query.bucket_key = report.buckets.iter().find(|bucket| bucket.requests == 1).map(|bucket| bucket.key.clone());
+        let filtered = query_report_from_conn(&conn, &query, String::new(), 0, true).unwrap();
+        assert_eq!(filtered.total_rows, 1);
+        assert_eq!(filtered.summary.total_requests, 1);
+
+        query.provider = Some("codex".into());
+        query.bucket_key = None;
+        query.set_quota_scope(snapshots);
+        let ended = query_report_from_conn(&conn, &query, String::new(), 0, true).unwrap();
+        assert_eq!(ended.total_rows, 1);
+        assert_eq!(ended.rows[0].request_id, "codex-start");
+    }
+
+    #[test]
+    fn old_cache_stays_readable_and_migrates_without_the_original_log() {
+        let tmp = std::env::temp_dir().join(format!(
+            "vibebar_req_timing_migration_{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let db_path = tmp.join("metrics.sqlite");
+        let roots = ScanRoots::under_home(&tmp);
+        let now = Utc::now().timestamp_millis();
+        let conn = open_metrics_db(&db_path).unwrap();
+        conn.execute_batch("ALTER TABLE request_events DROP COLUMN timing_gap;")
+            .unwrap();
+        conn.execute(
+            "INSERT INTO file_sync_state VALUES ('gone', 'antigravity', 4, ?1, 0, 0, 0, 0, 0)",
+            [now / 1000],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO request_events VALUES ('old', 'antigravity', 'antigravity', 'm', ?1,
+                100, 0, 345, 0, 445, 7906, NULL, NULL, 'exact', 1, 'gone', NULL)",
+            [now - 1000],
+        )
+        .unwrap();
+        drop(conn);
+
+        let manager = RequestMetricsManager::with_config(db_path.clone(), roots);
+        let query = RequestMetricsQuery {
+            provider: Some("antigravity".into()),
+            ..Default::default()
+        };
+        let cached = manager.query_cached(&query).unwrap().unwrap();
+        assert_eq!(cached.rows[0].timing_gap, "unknown");
+        let migrated = manager.query(&query).unwrap();
+        assert_eq!(migrated.rows.len(), 1);
+        assert_eq!(migrated.rows[0].request_id, "old");
+        assert_eq!(migrated.rows[0].latency_ms, Some(7906));
+        assert_eq!(migrated.rows[0].timing_gap, "unknown");
+
+        let reopened = open_metrics_db(&db_path).unwrap();
+        assert!(sqlite_table_columns(&reopened, "request_events").unwrap().contains("timing_gap"));
+        assert!(!db_has_stale_parser_version(&reopened));
+        drop(reopened);
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
     fn recent_live_speed_and_slice_summary_drilldown_link_accurately() {
         let now_local = Local::now();
         let now_ms = now_local.timestamp_millis();
@@ -8061,10 +9244,7 @@ mod tests {
             0,
             1000,
             0,
-            Some(20_000),
-            Some(5_000),
-            Some(15_000),
-            PRECISION_EXACT,
+            test_timing(Some(20_000), Some(5_000), Some(15_000), PRECISION_EXACT),
         );
         // Recent request 2 min ago: 1000 tok / 10s = 100 tok/s
         acc_15m.push_fields(
@@ -8074,10 +9254,7 @@ mod tests {
             0,
             1000,
             0,
-            Some(10_000),
-            Some(2_000),
-            Some(8_000),
-            PRECISION_EXACT,
+            test_timing(Some(10_000), Some(2_000), Some(8_000), PRECISION_EXACT),
         );
         let s15 = acc_15m.finish(SPEED_MODE_E2E, now_ms);
         assert_eq!(s15.recent_window, "15m");
@@ -8097,10 +9274,7 @@ mod tests {
                 0,
                 1000,
                 0,
-                Some(lat),
-                Some(2_000),
-                Some(lat - 2_000),
-                PRECISION_EXACT,
+                test_timing(Some(lat), Some(2_000), Some(lat - 2_000), PRECISION_EXACT),
             );
         }
         let s20 = acc_20.finish(SPEED_MODE_E2E, now_ms);
@@ -8131,12 +9305,12 @@ mod tests {
 
         // Previous hour: slow 20 tok/s (200 tok / 10s), slow TTFT 8s
         conn.execute(
-            "INSERT INTO request_events VALUES ('r_prev','antigravity','antigravity','Gemini 4 Neon',?1,100,900,150,50,1200,10000,8000,2000,'exact',1,'f1')",
+            "INSERT INTO request_events VALUES ('r_prev','antigravity','antigravity','Gemini 4 Neon',?1,100,900,150,50,1200,10000,8000,2000,'exact',1,'f1','unknown',NULL)",
             [prev_ts],
         ).unwrap();
         // Current hour: fast 100 tok/s (1000 tok / 10s), fast TTFT 1s
         conn.execute(
-            "INSERT INTO request_events VALUES ('r_cur','antigravity','antigravity','Gemini 4 Neon',?1,100,900,800,200,2000,10000,1000,9000,'exact',1,'f1')",
+            "INSERT INTO request_events VALUES ('r_cur','antigravity','antigravity','Gemini 4 Neon',?1,100,900,800,200,2000,10000,1000,9000,'exact',1,'f1','unknown',NULL)",
             [cur_ts],
         ).unwrap();
 
@@ -8724,14 +9898,87 @@ mod tests {
                 })
                 .collect();
             println!(
-                "  [{prov:11}] reqs={:5} speed_n={:4} tps={:?} ({:9}) ttft_p50={:?}ms | top={:?}",
+                "  [{prov:11}] reqs={:5} speed_n={:4} tps={:?} ({:9}) output_n={} output_tps={:?} ({}) ttft_p50={:?}ms | top={:?}",
                 p_rep.summary.total_requests,
                 p_rep.summary.speed_samples,
                 p_rep.summary.tps.map(|v| (v * 10.0).round() / 10.0),
                 p_rep.summary.tps_precision,
+                p_rep.summary.decode_speed_samples,
+                p_rep.summary.decode_tps.map(|v| (v * 10.0).round() / 10.0),
+                p_rep.summary.decode_precision,
                 p_rep.summary.ttft_p50_ms,
                 top_models
             );
+        }
+
+        let mut cycle_query = RequestMetricsQuery { range: Some("quota_cycle".into()), ..Default::default() };
+        cycle_query.set_quota_scope([PROVIDER_ANTIGRAVITY, PROVIDER_CODEX, PROVIDER_CLAUDE]
+            .into_iter().filter_map(|provider| {
+                let snapshot = storage::load_cached_snapshot_for(provider)?;
+                Some((crate::quota_cycle::QuotaCycleSelection {
+                    provider: provider.to_owned(), group: None, group_name: None, slot: None,
+                }, Some(snapshot)))
+            }).collect());
+        let cycles = mgr.query(&cycle_query).unwrap();
+        assert_eq!(cycles.total_rows, cycles.summary.total_requests);
+        println!("=== LIVE QUOTA CYCLES === requests={} buckets={} priced={}",
+            cycles.total_rows, cycles.buckets.len(), cycles.summary.api_estimate.priced_requests);
+
+        if let Ok(until) = std::env::var("VIBEBAR_AUDIT_ANTIGRAVITY_UNTIL") {
+            let until = DateTime::parse_from_rfc3339(&until)
+                .unwrap()
+                .with_timezone(&Local);
+            let begin = range_start_ms("7d", until);
+            for (label, path) in [
+                (
+                    "installed",
+                    storage::app_data_dir().join(REQUEST_METRICS_DB_FILENAME),
+                ),
+                ("replayed", tmp_db.clone()),
+            ] {
+                let Ok(conn) = open_metrics_db_readonly(&path) else {
+                    continue;
+                };
+                let catalog = crate::api_pricing::current();
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT model,ts_ms,input_tokens,cached_input_tokens,cache_write_tokens,
+                            output_tokens+reasoning_tokens,total_tokens FROM request_events
+                     WHERE source='antigravity' AND ts_ms BETWEEN ?1 AND ?2",
+                    )
+                    .unwrap();
+                let mut rows = stmt
+                    .query(params![begin, until.timestamp_millis()])
+                    .unwrap();
+                let mut estimate = crate::api_pricing::ApiEstimate::default();
+                let (mut requests, mut tokens) = (0, 0_u64);
+                while let Some(row) = rows.next().unwrap() {
+                    let (input, cache_read): (u64, u64) =
+                        (row.get(2).unwrap(), row.get(3).unwrap());
+                    estimate.add(&catalog.estimate(
+                        "antigravity",
+                        &row.get::<_, String>(0).unwrap(),
+                        crate::api_pricing::date_at(row.get(1).unwrap()),
+                        &token_usage::PriceInput {
+                            prompt: input + cache_read,
+                            input,
+                            cache_read,
+                            cache_write: row.get(4).unwrap(),
+                            generated: row.get(5).unwrap(),
+                            requests: 1,
+                        },
+                    ));
+                    tokens += row.get::<_, u64>(6).unwrap();
+                    requests += 1;
+                }
+                let dollars = (estimate.input_nanos
+                    + estimate.cache_read_nanos
+                    + estimate.cache_write_nanos
+                    + estimate.output_nanos) as f64
+                    / 1e9;
+                println!("{label} Antigravity through {until}: {requests} requests, {tokens} tokens, ${dollars:.4}, {} at assumed model rates",
+                    estimate.assumed_model_requests);
+            }
         }
 
         let _ = fs::remove_file(&tmp_db);
@@ -8739,3 +9986,6 @@ mod tests {
         let _ = fs::remove_file(tmp_db.with_extension("sqlite-shm"));
     }
 }
+
+#[cfg(test)]
+mod audit_regressions;

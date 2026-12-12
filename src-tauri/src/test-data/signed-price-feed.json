@@ -1,0 +1,4 @@
+{
+  "payload": "{\"schema\":1,\"revision\":42,\"checked_at\":\"2026-12-12T10:00:00Z\",\"sources\":[{\"name\":\"Test only\",\"status\":\"ok\",\"last_success_at\":null,\"models\":1}],\"prices\":{\"test-model\":[{\"observed_from\":\"2026-12-12\",\"currency\":\"USD\",\"tiers\":[{\"input\":1000,\"output\":2000}]}]}}",
+  "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTR3RpaTBKaWhRYXpuYjZFbERDQUR4dFBQNDYxeUREUERzYlJrbVlGeWRVMFZST1RxWVZaMVVTZS9Td2lkU0piVTU1WU8xQVI0SmRFK2FHSDRsRWxsbmwxdm9OQzY5RHdrPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MDAzMzUyCWZpbGU6cHJpY2VzLnBheWxvYWQKSVJRVEI0NHR5TFRQcVFhK1dEOTZUTTJyUGo1ckk3d05OQ0dVMGRoUldueVkwNy9uNzZka2wyVU9Nek41K3RHTHZvTXhNSThKMVNldU96a2dKVmpOQWc9PQo="
+}

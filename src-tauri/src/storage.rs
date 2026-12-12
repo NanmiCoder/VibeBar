@@ -318,7 +318,8 @@ impl AppSettings {
         self.custom_commandcode_path = sanitize_optional_path(self.custom_commandcode_path);
         self.alert_thresholds = sanitize_thresholds(self.alert_thresholds);
         self.update_proxy_mode = normalize_update_proxy_mode(&self.update_proxy_mode).to_string();
-        self.update_custom_proxy = sanitize_optional_path(self.update_custom_proxy);
+        self.update_custom_proxy = sanitize_optional_path(self.update_custom_proxy)
+            .filter(|p| !crate::updater::proxy_contains_auth(p));
         self.skipped_update_version = sanitize_optional_path(self.skipped_update_version);
         self
     }
@@ -497,6 +498,14 @@ fn load_settings_from_paths(primary: &Path, fallbacks: &[&Path]) -> AppSettings 
     if primary.is_file() {
         if let Ok(raw) = fs::read_to_string(primary) {
             if let Some(parsed) = parse_settings_json(&raw) {
+                if let Ok(mut fields) = serde_json::from_str::<Value>(&raw) {
+                    if fields.get("update_custom_proxy").and_then(Value::as_str)
+                        .is_some_and(crate::updater::proxy_contains_auth)
+                    {
+                        fields["update_custom_proxy"] = Value::Null;
+                        let _ = write_atomic_json(primary, &fields.to_string());
+                    }
+                }
                 return parsed;
             }
         }
@@ -532,12 +541,19 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     write_atomic_json(&settings_path(), &json)
 }
 
-fn load_cached_snapshot_from_paths(normalized: &str, paths: &[&Path]) -> Option<QuotaSnapshot> {
+pub(crate) fn load_cached_snapshot_from_paths(normalized: &str, paths: &[&Path]) -> Option<QuotaSnapshot> {
     for path in paths {
         let Ok(raw) = fs::read_to_string(path) else {
             continue;
         };
+        // An explicit tombstone stops fallback to obsolete legacy account data.
+        if raw.trim() == "null" { return None; }
         if let Ok(mut snap) = serde_json::from_str::<QuotaSnapshot>(&raw) {
+            if normalized == PROVIDER_MINIMAX && snap.account.take().is_some() {
+                if let Ok(clean) = serde_json::to_string_pretty(&snap) {
+                    let _ = write_atomic_json(path, &clean);
+                }
+            }
             snap.provider = normalized.to_string();
             snap.cached = true;
             return Some(snap);
@@ -571,12 +587,19 @@ pub fn load_cached_snapshot_for(provider: &str) -> Option<QuotaSnapshot> {
     }
 }
 
+pub fn clear_cached_snapshot_for(provider: &str) {
+    if let Some(path) = cache_path_for(provider) {
+        let _ = write_atomic_json(&path, "null");
+    }
+}
+
 pub fn save_cached_snapshot_for(provider: &str, snapshot: &QuotaSnapshot) {
     let Some(path) = cache_path_for(provider) else {
         return;
     };
     let mut to_save = snapshot.clone();
     to_save.provider = normalize_provider(provider).to_string();
+    if to_save.provider == PROVIDER_MINIMAX { to_save.account = None; }
     if let Ok(json) = serde_json::to_string_pretty(&to_save) {
         let _ = write_atomic_json(&path, &json);
     }
@@ -671,6 +694,21 @@ pub fn save_cached_heatmap_usage(report: &HeatmapUsageReport) {
 mod tests {
     use super::*;
     use crate::refresh_policy::{RANDOM_TIER_ACTIVE, REFRESH_MODE_MANUAL};
+
+    #[test]
+    fn scrubs_unsafe_proxy_without_discarding_other_settings() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        let mut settings = serde_json::to_value(AppSettings::default()).unwrap();
+        settings["update_custom_proxy"] = Value::from("http://u:synthetic-private@proxy.example:3456");
+        settings["future_option"] = Value::from(42);
+        fs::write(&p, settings.to_string()).unwrap();
+        let result = load_settings_from_paths(&p, &[]);
+        assert!(result.update_custom_proxy.is_none());
+        let saved = fs::read_to_string(&p).unwrap();
+        assert!(!saved.contains("synthetic-private"));
+        assert!(saved.contains("future_option"));
+    }
 
     #[test]
     fn deserializes_legacy_settings_with_multi_provider_defaults() {

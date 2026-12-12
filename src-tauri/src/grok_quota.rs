@@ -14,7 +14,7 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -54,30 +54,7 @@ fn expand_tilde(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
-fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path)
-            .map(|meta| (meta.permissions().mode() & 0o111) != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(windows)]
-    {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase());
-        matches!(ext.as_deref(), Some("exe" | "cmd" | "bat" | "com"))
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        true
-    }
-}
+use crate::cli_guard::is_executable_file;
 
 fn find_in_path(binary_name: &str) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
@@ -200,61 +177,6 @@ fn augmented_path_env(grok_path: &Path) -> String {
         .unwrap_or_default()
 }
 
-struct ChildGuard {
-    child: Child,
-    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
-    pid: u32,
-}
-
-impl ChildGuard {
-    fn new(child: Child) -> Self {
-        let pid = child.id();
-        Self { child, pid }
-    }
-
-    fn shutdown(mut self, stdin: Option<ChildStdin>) {
-        drop(stdin);
-        let grace_deadline = Instant::now() + Duration::from_millis(280);
-        while Instant::now() < grace_deadline {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                return;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        self.force_kill();
-    }
-
-    fn force_kill(&mut self) {
-        #[cfg(windows)]
-        if self.pid > 0 {
-            use std::os::windows::process::CommandExt;
-            let _ = Command::new("taskkill")
-                .args(["/PID", &self.pid.to_string(), "/T", "/F"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-        }
-        let _ = self.child.kill();
-        #[cfg(unix)]
-        if self.pid > 1 {
-            unsafe {
-                libc::kill(-(self.pid as i32), libc::SIGKILL);
-            }
-        }
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            self.force_kill();
-        }
-    }
-}
-
 fn build_grok_command(grok_path: &Path, sandbox_dir: &Path) -> Command {
     const ARGS: &[&str] = &["agent", "--no-leader", "stdio"];
 
@@ -270,7 +192,7 @@ fn build_grok_command(grok_path: &Path, sandbox_dir: &Path) -> Command {
             Some("cmd" | "bat")
         );
         let mut c = if is_batch {
-            let comspec = env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+            let comspec = crate::cli_guard::system_cmd();
             let mut inner = Command::new(comspec);
             let raw_cmd = crate::pty_quota::format_windows_cmd_c_raw_arg(
                 &grok_path.to_string_lossy(),
@@ -306,6 +228,7 @@ fn build_grok_command(grok_path: &Path, sandbox_dir: &Path) -> Command {
 }
 
 fn send_jsonrpc(stdin: &mut ChildStdin, payload: &Value) -> Result<(), String> {
+    crate::check_refresh_allowed()?;
     let line = serde_json::to_string(payload)
         .map_err(|e| format!("Failed to encode grok JSON-RPC request: {e}"))?;
     stdin
@@ -328,7 +251,8 @@ fn wait_for_response(
             ));
         }
         let remain = deadline.saturating_duration_since(now);
-        match rx.recv_timeout(remain) {
+        crate::check_refresh_allowed()?;
+        match rx.recv_timeout(remain.min(Duration::from_millis(100))) {
             Ok(line) => {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
@@ -347,11 +271,7 @@ fn wait_for_response(
                     return Ok(val);
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {
-                return Err(format!(
-                    "Timed out waiting for grok ACP response (id={expected_id})"
-                ));
-            }
+            Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => {
                 return Err("grok agent stdio exited unexpectedly before replying".to_string());
             }
@@ -558,6 +478,7 @@ fn build_grok_snapshot(
 ) -> Result<QuotaSnapshot, String> {
     if init_api_key_mode {
         return Ok(QuotaSnapshot {
+            account_observed_since_ms: None,
             provider: "grok".to_string(),
             source: "official-grok-cli".to_string(),
             agy_binary: grok_binary.to_string(),
@@ -607,6 +528,7 @@ fn build_grok_snapshot(
 
     if auth_mode.contains("api_key") || auth_mode.contains("apikey") {
         return Ok(QuotaSnapshot {
+            account_observed_since_ms: None,
             provider: "grok".to_string(),
             source: "official-grok-cli".to_string(),
             agy_binary: grok_binary.to_string(),
@@ -627,6 +549,7 @@ fn build_grok_snapshot(
                 None => "Grok Team".to_string(),
             };
             return Ok(QuotaSnapshot {
+                account_observed_since_ms: None,
                 provider: "grok".to_string(),
                 source: "official-grok-cli".to_string(),
                 agy_binary: grok_binary.to_string(),
@@ -670,6 +593,7 @@ fn build_grok_snapshot(
             detect_non_period_grok_plan(result, config_opt, auth_meta, plan.clone())
         {
             return Ok(QuotaSnapshot {
+                account_observed_since_ms: None,
                 provider: "grok".to_string(),
                 source: "official-grok-cli".to_string(),
                 agy_binary: grok_binary.to_string(),
@@ -734,6 +658,12 @@ fn build_grok_snapshot(
     };
 
     let window = QuotaWindow {
+        cycle: crate::quota_cycle::QuotaCycle::anchored(
+            start_dt.timestamp_millis(),
+            end_dt.timestamp_millis(),
+            0,
+            false,
+        ),
         remaining_percent: (remaining_pct * 100.0).round() / 100.0,
         used_percent: (used_pct * 100.0).round() / 100.0,
         status_text,
@@ -749,6 +679,7 @@ fn build_grok_snapshot(
     };
 
     Ok(QuotaSnapshot {
+        account_observed_since_ms: None,
         provider: "grok".to_string(),
         source: "official-grok-cli".to_string(),
         agy_binary: grok_binary.to_string(),
@@ -770,9 +701,9 @@ pub fn fetch_grok_quota(
     let sandbox_dir = env::temp_dir();
 
     let mut cmd = build_grok_command(&grok_path, &sandbox_dir);
-    let mut child = cmd
-        .spawn()
+    let mut guard = crate::cli_guard::ProbeChild::spawn(&mut cmd, &grok_path)
         .map_err(|e| format!("Failed to spawn official `grok` CLI ({grok_str}): {e}"))?;
+    let child = &mut guard.child;
 
     let mut stdin = child
         .stdin
@@ -784,9 +715,7 @@ pub fn fetch_grok_quota(
         .ok_or_else(|| "Failed to attach stdout to grok agent".to_string())?;
     let stderr = child.stderr.take();
 
-    let guard = ChildGuard::new(child);
-
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::sync_channel::<String>(2);
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         let mut buf = Vec::new();
@@ -810,10 +739,11 @@ pub fn fetch_grok_quota(
     });
 
     let (stderr_tx, stderr_rx) = mpsc::channel::<String>();
-    if let Some(se) = stderr {
+    if let Some(mut se) = stderr {
         thread::spawn(move || {
             let mut capped = String::new();
-            let _ = se.take(STDERR_CAP_BYTES).read_to_string(&mut capped);
+            let _ = se.by_ref().take(STDERR_CAP_BYTES).read_to_string(&mut capped);
+            let _ = std::io::copy(&mut se, &mut std::io::sink());
             let first = capped
                 .lines()
                 .map(str::trim)
@@ -1064,14 +994,19 @@ pub(crate) struct GrokSessionMeta {
     pub(crate) inherited_prefix_len: usize,
 }
 
-pub(crate) fn read_session_meta(session_dir: &Path) -> GrokSessionMeta {
+pub(crate) fn try_read_session_meta(session_dir: &Path) -> std::io::Result<GrokSessionMeta> {
     let summary_path = session_dir.join("summary.json");
-    let Ok(raw) = fs::read_to_string(summary_path) else {
-        return GrokSessionMeta::default();
+    let raw = match fs::read_to_string(summary_path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(GrokSessionMeta::default())
+        }
+        Err(err) => return Err(err),
     };
-    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
-        return GrokSessionMeta::default();
-    };
+    // A partial write could hide fork/subagent lineage and count inherited
+    // requests again. Leave the previous record intact until the next scan.
+    let v = serde_json::from_str::<Value>(&raw)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
     let default_model = v
         .get("current_model_id")
         .and_then(Value::as_str)
@@ -1092,16 +1027,18 @@ pub(crate) fn read_session_meta(session_dir: &Path) -> GrokSessionMeta {
     let is_fork = v.get("forked_at").is_some() || inherited_prefix_len > 0;
     let is_subagent_child = !is_fork
         && (v.get("is_subagent").and_then(Value::as_bool) == Some(true)
-            || v.get("parent_tool_call_id").and_then(Value::as_str).is_some()
+            || v.get("parent_tool_call_id")
+                .and_then(Value::as_str)
+                .is_some()
             || v.get("subagent_kind").and_then(Value::as_str).is_some()
             || v.get("parent_prompt_id").and_then(Value::as_str).is_some());
 
-    GrokSessionMeta {
+    Ok(GrokSessionMeta {
         default_model,
         created_at,
         is_subagent_child,
         inherited_prefix_len,
-    }
+    })
 }
 
 pub(crate) fn normalize_grok_usage_block(
@@ -1158,7 +1095,7 @@ fn parse_updates_jsonl_turns<R: BufRead>(
     mut reader: R,
     meta: &GrokSessionMeta,
     cutoff_date: NaiveDate,
-) -> Vec<GrokParsedTurn> {
+) -> std::io::Result<Vec<GrokParsedTurn>> {
     let mut turns = Vec::new();
     let mut current_model = meta
         .default_model
@@ -1171,35 +1108,12 @@ fn parse_updates_jsonl_turns<R: BufRead>(
     let mut line_buf = Vec::new();
     let mut line_idx: usize = 0;
 
-    loop {
-        line_buf.clear();
-        let Ok(n) = (&mut reader)
-            .take((MAX_JSONL_LINE_BYTES + 1) as u64)
-            .read_until(b'\n', &mut line_buf)
-        else {
-            break;
-        };
-        if n == 0 {
-            break;
-        }
+    while let Some(ok_len) = crate::request_metrics::try_read_capped_line(&mut reader, &mut line_buf)? {
         let this_line_idx = line_idx;
         line_idx += 1;
-
-        if line_buf.len() > MAX_JSONL_LINE_BYTES {
-            while !line_buf.ends_with(b"\n") {
-                line_buf.clear();
-                match (&mut reader).take(64 * 1024).read_until(b'\n', &mut line_buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
+        if !ok_len || this_line_idx < meta.inherited_prefix_len {
             continue;
         }
-
-        if this_line_idx < meta.inherited_prefix_len {
-            continue;
-        }
-
         let Ok(line_str) = std::str::from_utf8(&line_buf) else {
             continue;
         };
@@ -1284,7 +1198,7 @@ fn parse_updates_jsonl_turns<R: BufRead>(
         }
     }
 
-    turns
+    Ok(turns)
 }
 
 fn parse_updates_jsonl_reader<R: BufRead>(
@@ -1295,7 +1209,7 @@ fn parse_updates_jsonl_reader<R: BufRead>(
     out: &mut Vec<GrokUsageRecord>,
 ) -> bool {
     let mut session_has_event = false;
-    for turn in parse_updates_jsonl_turns(reader, meta, cutoff_date) {
+    for turn in parse_updates_jsonl_turns(reader, meta, cutoff_date).unwrap_or_default() {
         if let Some(pid) = turn.prompt_id {
             if !seen_prompt_ids.insert(pid) {
                 continue;
@@ -1358,27 +1272,25 @@ pub(crate) fn collect_grok_session_candidates(
     out
 }
 
-pub(crate) fn parse_grok_session(
+pub(crate) fn try_parse_grok_session(
     cand: &GrokCandidateSession,
     cutoff_date: NaiveDate,
-) -> GrokParsedSession {
-    let meta = read_session_meta(&cand.session_dir);
+) -> std::io::Result<GrokParsedSession> {
+    let meta = try_read_session_meta(&cand.session_dir)?;
     if meta.is_subagent_child {
-        return GrokParsedSession {
+        return Ok(GrokParsedSession {
             created_at: meta.created_at,
             is_subagent_child: true,
             turns: Vec::new(),
-        };
+        });
     }
-    let turns = match File::open(&cand.updates_path) {
-        Ok(file) => parse_updates_jsonl_turns(BufReader::new(file), &meta, cutoff_date),
-        Err(_) => Vec::new(),
-    };
-    GrokParsedSession {
+    let file = File::open(&cand.updates_path)?;
+    let turns = parse_updates_jsonl_turns(BufReader::new(file), &meta, cutoff_date)?;
+    Ok(GrokParsedSession {
         created_at: meta.created_at,
         is_subagent_child: false,
         turns,
-    }
+    })
 }
 
 fn scan_sessions_roots(
@@ -1391,7 +1303,7 @@ fn scan_sessions_roots(
         if !file_recently_modified(&cand.updates_path, cutoff_sys) {
             continue;
         }
-        let meta = read_session_meta(&cand.session_dir);
+        let Ok(meta) = try_read_session_meta(&cand.session_dir) else { continue };
         if meta.is_subagent_child {
             continue;
         }
