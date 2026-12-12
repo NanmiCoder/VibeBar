@@ -33,4 +33,4 @@
 
 ## Security & Architecture Invariants
 
-- Preserve the **Zero-OAuth** boundary: never read OS Keychains, API keys, or OAuth tokens, and never call AI vendor HTTP APIs. Query quotas only via unmodified official CLIs, keep log scans read-only, and limit network calls to `updater.rs` (GitHub Releases).
+- Preserve the **Zero-OAuth** boundary: never read OS Keychains, API keys, or OAuth tokens, and never call AI vendor HTTP APIs. Query quotas only via unmodified official CLIs, keep log scans read-only, and limit desktop network calls to `updater.rs` (GitHub Releases and read-only GETs of allowlisted public vendor pricing documents for manual or three-hourly price checks). Never send account data, usage logs, or model names to price sources.
