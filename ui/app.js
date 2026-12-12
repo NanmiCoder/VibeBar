@@ -285,6 +285,7 @@
       navOverview: "Overview",
       navModels: "Models",
       navShare: "Share",
+      replay: "Year in review",
       navRequests: "Requests",
       navSettings: "Settings",
       sidebarProviders: "CLI Providers",
@@ -805,6 +806,7 @@
       navOverview: "概览",
       navModels: "模型详情",
       navShare: "分享",
+      replay: "年度报告",
       navRequests: "请求",
       navSettings: "设置",
       sidebarProviders: "CLI 厂商",
@@ -2533,6 +2535,7 @@
     const navReqLbl = $("nav-requests-label");
     if (navReqLbl) navReqLbl.textContent = dict.navRequests;
     $("nav-settings-label").textContent = dict.navSettings;
+    $("btn-replay-label").textContent = dict.replay;
 
     const reqScopeAllLbl = $("req-scope-all-label");
     if (reqScopeAllLbl) reqScopeAllLbl.textContent = dict.reqScopeAll;
@@ -7235,7 +7238,7 @@
     const s = view?.settings || {};
     const u = state.updateStatus;
 
-    const curVer = u?.current_version || "0.1.15";
+    const curVer = u?.current_version || "0.1.16";
     const versionBadge = $("badge-update-version");
     const hasAvailableVersion = !!u?.available_version;
     const hasUpdate =
@@ -9820,6 +9823,16 @@
       shareCopyBtn.addEventListener("click", () => handleCopyShareImage());
     }
 
+    $("btn-replay").addEventListener("click", () => {
+      window.openReplay({
+        invoke,
+        zh: state.lang === "zh",
+        platform: IS_MAC ? "mac" : IS_WINDOWS ? "windows" : "other",
+        providers: PROVIDERS.map((id) => PROVIDER_META[id]),
+        visible: getVisibleProviders(),
+      });
+    });
+
     const shareSaveBtn = $("btn-share-save");
     if (shareSaveBtn) {
       shareSaveBtn.addEventListener("click", () => handleSaveSharePng());
@@ -10413,6 +10426,7 @@
     });
 
     window.addEventListener("keydown", (e) => {
+      if ($("replay-dialog").open) return;
       if (e.isComposing) return;
       if (
         state.activeView === "share" &&

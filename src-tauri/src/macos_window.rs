@@ -186,35 +186,16 @@ pub fn decide_tray_toggle(
     TrayToggleAction::Reveal
 }
 
-/// Compute a centered top-left logical position inside `work_area`, clamped to keep a `margin`
-/// inside the monitor work area when the window is nearly as large as the screen.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn compute_centered_logical_position(
-    win_logical_size: (f64, f64),
-    work_area: LogicalRect,
-    margin: f64,
-) -> (f64, f64) {
-    let (win_w, win_h) = win_logical_size;
-    let raw_x = work_area.x + (work_area.width - win_w) * 0.5;
-    let raw_y = work_area.y + (work_area.height - win_h) * 0.5;
-
-    let min_x = work_area.x + margin;
-    let max_x = work_area.x + work_area.width - win_w - margin;
-    let x = if max_x >= min_x {
-        raw_x.clamp(min_x, max_x)
-    } else {
-        work_area.x
-    };
-
-    let min_y = work_area.y + margin;
-    let max_y = work_area.y + work_area.height - win_h - margin;
-    let y = if max_y >= min_y {
-        raw_y.clamp(min_y, max_y)
-    } else {
-        work_area.y
-    };
-
-    (x.round(), y.round())
+/// A hidden window reopens below the menu bar. Keep a pinned window where
+/// the user left it, and let the Dock restore minimized windows in place.
+#[cfg(any(target_os = "macos", test))]
+pub fn should_anchor_main_window(
+    placed_on_screen: bool,
+    visible: bool,
+    minimized: bool,
+    pinned: bool,
+) -> bool {
+    !placed_on_screen || (!visible && !minimized && !pinned)
 }
 
 /// Axis-aligned rectangle in macOS top-left global logical coordinates (points).
@@ -1004,22 +985,41 @@ mod tests {
     }
 
     #[test]
-    fn centered_logical_position_centers_and_clamps_within_work_area() {
+    fn main_window_anchors_on_open_but_keeps_manual_positions_on_focus_and_restore() {
+        assert!(should_anchor_main_window(false, false, false, false));
+        assert!(should_anchor_main_window(true, false, false, false));
+        assert!(!should_anchor_main_window(true, true, false, false));
+        assert!(!should_anchor_main_window(true, false, true, false));
+        assert!(!should_anchor_main_window(true, false, false, true));
+        // An initial launch or disconnected display wins even when pinned.
+        assert!(should_anchor_main_window(false, true, false, true));
+    }
+
+    #[test]
+    fn main_window_opens_under_status_item_and_stays_inside_work_area() {
         let area = LogicalRect {
             x: 0.0,
             y: 37.0,
             width: 1512.0,
             height: 945.0,
         };
-        assert_eq!(
-            compute_centered_logical_position((984.0, 584.0), area, 12.0),
-            (264.0, 218.0)
-        );
-        // Oversized window clamps cleanly to top-left of work area.
-        assert_eq!(
-            compute_centered_logical_position((1600.0, 1000.0), area, 12.0),
-            (0.0, 37.0)
-        );
+        let tray = LogicalRect {
+            x: 870.0,
+            y: 0.0,
+            width: 60.0,
+            height: 37.0,
+        };
+        let anchor = |x| {
+            compute_popover_logical_position(
+                LogicalRect { x, ..tray },
+                (984.0, 584.0),
+                Some(area),
+                8.0,
+            )
+        };
+        assert_eq!(anchor(tray.x), (408.0, 45.0));
+        assert_eq!(anchor(1450.0), (520.0, 45.0));
+        assert_eq!(anchor(0.0), (8.0, 45.0));
     }
 
     #[test]

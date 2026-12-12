@@ -22,6 +22,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Normalized local token usage record produced by offline session scanning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderTokenRecord {
+    // None indicates a cumulative delta, not a measured request.
+    pub request_cache_writes: Option<u64>,
     pub local_date: NaiveDate,
     pub model: String,
     pub input_tokens: u64,
@@ -1900,6 +1902,7 @@ fn push_pending_usage(
         records.push((
             pending.response_id,
             ProviderTokenRecord {
+                request_cache_writes: Some(pending.raw.cache_write),
                 local_date: pending.local_date,
                 model: pending.model,
                 input_tokens,
@@ -2191,6 +2194,7 @@ fn parse_session_reader_tagged_with_default_model<R: BufRead>(
                 records.push((
                     paired_response_id,
                     ProviderTokenRecord {
+                        request_cache_writes: last.map(|usage| usage.cache_write),
                         local_date,
                         model: current_model.clone(),
                         input_tokens,

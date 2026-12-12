@@ -16,6 +16,7 @@ mod refresh_policy;
 mod request_metrics;
 mod retention_audit;
 mod storage;
+mod replay;
 mod token_index;
 mod token_usage;
 mod trae_quota;
@@ -1699,7 +1700,17 @@ fn position_hover_preview_window(
     let target_h = compute_hover_card_height(other_count);
     let _ = window.set_size(tauri::LogicalSize::new(HOVER_CARD_WIDTH, target_h));
 
+    position_window_by_tray(app, window, tray_rect);
+}
+
+fn position_window_by_tray(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    tray_rect: Option<tauri::Rect>,
+) {
     let rect = tray_rect.or_else(|| {
+        // On macOS tray.rect() may describe the primary display even when
+        // the user is on another screen. Prefer the event rect when available.
         #[cfg(target_os = "macos")]
         {
             if let (Some(cursor_mon), Some(primary_mon)) = (
@@ -3197,34 +3208,13 @@ fn is_window_visible_on_any_monitor(
     }
 }
 
-fn center_main_window_on_active_monitor(window: &WebviewWindow) {
+fn position_main_window_on_open(window: &WebviewWindow, tray_rect: Option<tauri::Rect>) {
     #[cfg(target_os = "macos")]
-    {
-        let Some(monitor) = find_monitor_for_cursor(window)
-            .or_else(|| window.primary_monitor().ok().flatten())
-            .or_else(|| window.current_monitor().ok().flatten())
-        else {
-            let _ = window.center();
-            return;
-        };
-        ensure_popover_fits_work_area(window, &monitor);
-        let win_scale = window.scale_factor().unwrap_or(1.0);
-        let Ok(outer_size) = window.outer_size() else {
-            let _ = window.center();
-            return;
-        };
-        let win_size = outer_size.to_logical::<f64>(win_scale);
-        let area = monitor_to_logical(&monitor).work_area;
-        let (x, y) = macos_window::compute_centered_logical_position(
-            (win_size.width, win_size.height),
-            area,
-            12.0,
-        );
-        let _ = window.set_position(tauri::LogicalPosition::new(x, y));
-    }
+    position_window_by_tray(window.app_handle(), window, tray_rect);
 
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = tray_rect;
         let Some(monitor) = window
             .primary_monitor()
             .ok()
@@ -3274,22 +3264,34 @@ fn center_main_window_on_active_monitor(window: &WebviewWindow) {
     }
 }
 
-/// Position the main desktop window cleanly on first open or recover it when stranded off a
-/// disconnected monitor, while preserving the user's dragged position & resized dimensions.
-fn ensure_main_window_placed(window: &WebviewWindow, state: &AppStateHandle) {
+/// Restore the menu-bar anchor on macOS without moving a window that's
+/// merely regaining focus. Always recover windows left on disconnected screens.
+fn ensure_main_window_placed(
+    window: &WebviewWindow,
+    state: &AppStateHandle,
+    tray_rect: Option<tauri::Rect>,
+) {
     let has_positioned = state.inner.0.lock().unwrap().has_positioned_main_window;
-    let visible_on_monitor = if has_positioned {
-        window
+    let placed_on_screen = has_positioned
+        && window
             .outer_position()
-            .ok()
-            .map(|pos| is_window_visible_on_any_monitor(window, pos))
-            .unwrap_or(false)
-    } else {
-        false
-    };
+            .is_ok_and(|pos| is_window_visible_on_any_monitor(window, pos));
 
-    if !has_positioned || !visible_on_monitor {
-        center_main_window_on_active_monitor(window);
+    #[cfg(target_os = "macos")]
+    let should_place = {
+        let pinned = state.inner.0.lock().unwrap().settings.pinned;
+        macos_window::should_anchor_main_window(
+            placed_on_screen,
+            window.is_visible().unwrap_or(true),
+            window.is_minimized().unwrap_or(false),
+            pinned,
+        )
+    };
+    #[cfg(not(target_os = "macos"))]
+    let should_place = !placed_on_screen;
+
+    if should_place {
+        position_main_window_on_open(window, tray_rect);
         state.inner.0.lock().unwrap().has_positioned_main_window = true;
     }
 }
@@ -3352,6 +3354,7 @@ fn reveal_main_window(
     app: &AppHandle,
     state: &AppStateHandle,
     forward_pending_alert: bool,
+    tray_rect: Option<tauri::Rect>,
 ) {
     let Some(window) = app.get_webview_window("main") else {
         return;
@@ -3382,7 +3385,7 @@ fn reveal_main_window(
         hide_toast_window_if_cleared(app, state);
     }
     macos_window::prepare_main_window_for_active_space(&window, hide_dock_icon, pinned);
-    ensure_main_window_placed(&window, state);
+    ensure_main_window_placed(&window, state, tray_rect);
     macos_window::reveal_main_window_native(&window, hide_dock_icon, pinned);
     if forward_pending_alert {
         if let Some(payload) = pending_alert {
@@ -3391,7 +3394,9 @@ fn reveal_main_window(
     }
 }
 
-fn toggle_main_window(app: &AppHandle, state: &AppStateHandle, from_tray_menu: bool) {
+/// A direct click supplies the status item's screen rect. The tray menu's
+/// explicit Show/Hide command has no click rect and toggles regardless of focus.
+fn toggle_main_window(app: &AppHandle, state: &AppStateHandle, tray_rect: Option<tauri::Rect>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -3408,7 +3413,7 @@ fn toggle_main_window(app: &AppHandle, state: &AppStateHandle, from_tray_menu: b
         true
     };
 
-    let action = if from_tray_menu {
+    let action = if tray_rect.is_none() {
         if macos_window::is_effectively_visible_on_active_space(
             is_visible,
             is_minimized,
@@ -3443,7 +3448,7 @@ fn toggle_main_window(app: &AppHandle, state: &AppStateHandle, from_tray_menu: b
             hide_main_window(app, state);
         }
         macos_window::TrayToggleAction::Reveal => {
-            reveal_main_window(app, state, true);
+            reveal_main_window(app, state, true, tray_rect);
             let active_provider = state
                 .inner
                 .0
@@ -4712,9 +4717,10 @@ fn set_tray_hover_card_hovered(app: AppHandle, state: State<'_, AppStateHandle>,
 
 #[tauri::command]
 fn open_main_from_hover_preview(app: AppHandle, state: State<'_, AppStateHandle>) {
+    let tray_rect = state.inner.0.lock().unwrap().tray_hover.tray_rect;
     dismiss_tray_hover_preview(&app, state.inner(), true);
     if app.get_webview_window("main").is_some() {
-        reveal_main_window(&app, state.inner(), true);
+        reveal_main_window(&app, state.inner(), true, tray_rect);
         let active_provider = state
             .inner
             .0
@@ -4814,7 +4820,7 @@ fn open_main_from_toast(app: AppHandle, state: State<'_, AppStateHandle>) {
         }
     }
     if app.get_webview_window("main").is_some() {
-        reveal_main_window(&app, state.inner(), false);
+        reveal_main_window(&app, state.inner(), false, None);
         let _ = app.emit_to("main", "navigate-view", "models");
     } else {
         let seq = state.inner.0.lock().unwrap().pending_toast_alert.take().map(|p| p.seq);
@@ -4844,7 +4850,7 @@ fn show_main_window(app: AppHandle, state: State<'_, AppStateHandle>, initial: O
     if let Some(window) = app.get_webview_window("main") {
         if !is_main_window_effectively_visible_here(&window) || !window.is_focused().unwrap_or(false)
         {
-            reveal_main_window(&app, state.inner(), true);
+            reveal_main_window(&app, state.inner(), true, None);
         }
     }
 }
@@ -5008,12 +5014,14 @@ pub fn run() {
             let app_clone = app.clone();
             let state_clone = state_for_single_instance.clone();
             let _ = app.run_on_main_thread(move || {
-                reveal_main_window(&app_clone, &state_clone, true);
+                reveal_main_window(&app_clone, &state_clone, true, None);
             });
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(shared.clone())
         .manage(token_index)
+        .manage(replay::ReplayControl::default())
+        .manage(replay::ReplayVideo::default())
         .manage(request_metrics)
         .manage(update_manager)
         .setup(move |app| {
@@ -5033,7 +5041,7 @@ pub fn run() {
                 let state_for_app_menu = shared.clone();
                 app.on_menu_event(move |app_handle, event| match event.id.as_ref() {
                     "app_show" => {
-                        reveal_main_window(app_handle, &state_for_app_menu, true);
+                        reveal_main_window(app_handle, &state_for_app_menu, true, None);
                     }
                     "app_minimize" => {
                         minimize_main_window(app_handle, &state_for_app_menu);
@@ -5152,7 +5160,7 @@ pub fn run() {
                     dismiss_tray_hover_preview(app, &state_for_menu, true);
                     match event.id.as_ref() {
                         "toggle" => {
-                            toggle_main_window(app, &state_for_menu, true);
+                            toggle_main_window(app, &state_for_menu, None);
                         }
                         "refresh" => {
                             let active = state_for_menu
@@ -5190,11 +5198,12 @@ pub fn run() {
                         TrayIconEvent::Click {
                             button,
                             button_state,
+                            rect,
                             ..
                         } => {
                             dismiss_tray_hover_preview(app, &state_for_click, true);
                             if button == MouseButton::Left && button_state == expected_state {
-                                toggle_main_window(app, &state_for_click, false);
+                                toggle_main_window(app, &state_for_click, Some(rect));
                             }
                         }
                         TrayIconEvent::Enter { rect, .. } => {
@@ -5324,6 +5333,10 @@ pub fn run() {
             get_request_metrics,
             copy_png_to_clipboard,
             save_share_png,
+            replay::build_replay,
+            replay::cancel_replay,
+            replay::save_replay_video,
+            replay::reveal_replay_video,
             update_settings,
             get_launch_at_login,
             set_launch_at_login,
@@ -5355,7 +5368,7 @@ pub fn run() {
     app.run(move |app_handle, event| {
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
-            reveal_main_window(app_handle, &state_for_run, true);
+            reveal_main_window(app_handle, &state_for_run, true, None);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (app_handle, event, &state_for_run);

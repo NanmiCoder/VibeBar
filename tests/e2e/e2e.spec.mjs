@@ -15,6 +15,7 @@ const MIME = {
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".mp3": "audio/mpeg",
   ".json": "application/json; charset=utf-8",
 };
 
@@ -47,6 +48,7 @@ function startStaticServer(rootDir) {
  */
 function installMockTauriInitScript(mockOptions = {}) {
   const opts = mockOptions || {};
+  if (opts.platform) Object.defineProperty(navigator, "platform", { value: opts.platform });
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const pad = (n) => String(n).padStart(2, "0");
@@ -849,6 +851,52 @@ function installMockTauriInitScript(mockOptions = {}) {
       invoke: async (cmd, args = {}) => {
         window.__VIBEBAR_E2E_LOG__.push({ cmd, args });
         switch (cmd) {
+          case "cancel_replay":
+            return null;
+          case "reveal_replay_video":
+            if (window.replayRevealError) throw window.replayRevealError;
+            return null;
+          case "save_replay_video": {
+            const data = atob(args.chunk);
+            if (!args.offset) {
+              window.replayUpload = {
+                id: args.uploadId, size: 0, chunks: 0,
+                signature: [...data.slice(0, 8)].map(c => c.charCodeAt(0)),
+              };
+            }
+            const upload = window.replayUpload;
+            if (upload.id !== args.uploadId || upload.size !== args.offset) throw new Error("Invalid chunk");
+            upload.chunks++;
+            upload.size += data.length;
+            if (upload.size < args.total) return null;
+            window.replayVideo = { size: upload.size, chunks: upload.chunks, signature: upload.signature };
+            return opts.replayPath || "Downloads/VibeBar-Replay.mp4";
+          }
+          case "build_replay": {
+            if (opts.replayEmpty) return { sources: [] };
+            if (opts.replayError) throw new Error("Unavailable");
+            if (opts.replayDelay) await new Promise(r => setTimeout(r, opts.replayDelay));
+            const year = args.year, priced = !opts.replayUnpriced;
+            return {
+              year, first: year+"-01-02", last: year+"-12-03", through: year+"-12-12",
+              exactTokens: "1280456789", activeDays: 243,
+              months: [23, 143, 69, 72, 86, 107, 90, 54, 108, 188, 228].map(n=>n*1000000).concat(112456789),
+              peak: [year+"-02-17", 21123456],
+              models: opts.noModelNames ? [] : [
+                { model: "gpt-5.4", source: "codex", tokens: "1024000000", rank: 1 },
+                { model: "claude-opus-4-6", source: "claude", tokens: "150000000", rank: 2 },
+                { model: "claude-sonnet-4-6", source: "claude", tokens: "106456789", rank: 3 },
+              ],
+              sources: [{id:"codex",activeDays:176,tokens:1024000000},{id:"claude",activeDays:104,tokens:256456789}],
+              totals: {input_tokens:300000000, cached_input_tokens:724000000, output_tokens:216456789, reasoning_tokens:40000000},
+              rateDate: "2026-12-12", incomplete:false,
+              estimate: {
+                pricedTokens: priced ? "1024000000" : "0", unmatchedTokens: priced ? "256456789" : "1280456789", lowNanos: "931000000000", highNanos: "931000000000",
+                lines: priced ? { "gpt-5.4": { rates:[2500,250,15000,0,0], counts:[300000000,724000000,0,0,0,0], lowNanos:"931000000000", highNanos:"931000000000" }} : {},
+              },
+              moments: args.stories ? {night:{date:"10/18",time:"02:17",source:"codex"},longest:{source:"claude",messages:86}} : {},
+            };
+          }
           case "get_state":
             return getAppState();
           case "set_active_provider":
@@ -959,7 +1007,7 @@ function installMockTauriInitScript(mockOptions = {}) {
             return buildRequestMetricsReport(args.query || {}, false);
           case "get_update_status":
             return {
-              current_version: "0.1.15",
+              current_version: "0.1.16",
               status: "idle",
               latest_version: null,
               release_notes: null,
@@ -1110,6 +1158,182 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       overflow.scrollW <= overflow.clientW + 1,
       `${label}: horizontal overflow detected (${overflow.scrollW} > ${overflow.clientW})`,
     );
+  }
+
+  it("opens Replay without scanning, then reports exact annual tokens independently of price coverage", async () => {
+    const {context,page,errors} = await openPage("index.html", {width:720,height:440});
+    try {
+      const scans = () => page.evaluate(() => window.__VIBEBAR_E2E_LOG__.filter(e=>e.cmd==="build_replay"));
+      await page.click("#btn-replay");
+      assert.equal((await scans()).length,0);
+      assert.equal(await page.isChecked("#replay-stories"),false);
+      await page.selectOption("#replay-year","2024");
+      await page.check("#replay-stories");
+      const selected = await page.$$eval("#replay-sources input:checked",nodes=>nodes.map(n=>n.value));
+      await page.click("#replay-build");
+      await page.waitForSelector("#replay-screen canvas",{timeout:6000});
+      assert.deepEqual((await scans()).map(s=>s.args),[{year:2024,providers:selected,stories:true}]);
+      assert.match(await page.innerText("#replay-summary"),/12\.8 亿/);
+      assert.doesNotMatch(await page.innerText("#replay-summary"),/1,280,456,789/);
+      assert.deepEqual(await page.evaluate(() =>
+        ["0","9999","10000","50000000","99999949","99999950","500000000","2000000000",
+          "10000000000","122294864661","1000000000000","9007199254740993"]
+          .map(n => window.formatReplayTokens(n, true))
+      ), ["0","9999","1 万","5000 万","9999.99 万","1 亿","5 亿","20 亿",
+        "100 亿","1,222.95 亿","1 万亿","9,007.2 万亿"]);
+      assert.match(await page.innerText("#replay-summary"),/79.9%/);
+      assert.match(await page.innerText("#replay-summary"),/\$931.00/);
+      assert.equal(await page.getAttribute("#replay-seek","max"),"36");
+      await page.click("#replay-ranking");
+      assert.equal(await page.inputValue("#replay-seek"),"24.28");
+      await page.click("#replay-details-title");
+      assert.match(await page.innerText("#replay-breakdown"),/#1  ?gpt-5.4 · 10\.24 亿/);
+      assert.match(await page.innerText("#replay-breakdown"),/2\.56 亿/);
+      await page.check("#replay-breakdown input");
+      assert.match(await page.innerText("#replay-breakdown"),/1,280,456,789/);
+      assert.match(await page.innerText("#replay-breakdown"),/#1  ?gpt-5.4 · 1,024,000,000/);
+      assert.match(await page.innerText("#replay-breakdown"),/256,456,789/);
+      await page.uncheck("#replay-breakdown input");
+      assert.doesNotMatch(await page.innerText("#replay-breakdown"),/1,280,456,789/);
+      await page.click("#replay-details-title");
+      await page.uncheck("#replay-cost");
+      await page.check("#replay-portrait");
+      await page.waitForSelector("#replay-screen canvas[height='1920']");
+      assert.equal(await page.getAttribute("#replay-seek","max"),"19");
+      await page.click("#replay-ranking");
+      assert.equal(await page.inputValue("#replay-seek"),"13.16");
+      await page.evaluate(()=>{
+        const slider=document.getElementById("replay-seek");
+        for(const value of [1,2,4,5,7.9,9.8,10.7,11.7,13,14.8,15.5,17,18.9]){
+          slider.value=value;
+          slider.dispatchEvent(new Event("input"));
+        }
+      });
+      await page.check("#replay-wide");
+      await page.waitForSelector("#replay-screen canvas[width='1920']");
+      assert.equal(await page.getAttribute("#replay-seek","max"),"36");
+      assert.equal((await scans()).length,1);
+      await page.click("#replay-back");
+      for(const box of await page.$$("#replay-sources input:checked")) await box.uncheck();
+      assert.equal(await page.isDisabled("#replay-build"),true);
+      await page.keyboard.press("Escape");
+      await page.waitForSelector("#replay-dialog",{state:"hidden"});
+      assert.deepEqual(errors,[]);
+    } finally { await context.close(); }
+  });
+
+  it("keeps tokens when no price matches, and discards a cancelled scan", async () => {
+    const {context,page,errors}=await openPage("index.html",undefined,{language:"en",replayUnpriced:true,replayDelay:300,noModelNames:true});
+    try {
+      await page.click("#btn-replay");
+      await page.click("#replay-build");
+      await page.click("#replay-cancel");
+      await page.waitForSelector("#replay-build:enabled");
+      assert.equal(await page.isVisible("#replay-result"),false);
+      await page.click("#replay-build");
+      await page.waitForSelector("#replay-screen canvas",{timeout:6000});
+      assert.match(await page.innerText("#replay-summary"),/1\.28B/);
+      assert.match(await page.innerText("#replay-summary"),/No matching rates/);
+      assert.equal(await page.isVisible("#replay-cost"),false);
+      assert.match(await page.innerText("#replay-ranking"),/Top agents/);
+      await page.click("#replay-ranking");
+      assert.equal(await page.inputValue("#replay-seek"),"24.28");
+      assert.deepEqual(errors,[]);
+    } finally { await context.close(); }
+  });
+
+  for (const [platform, label, replayPath] of [
+    ["MacIntel", "在 Finder 中显示", "/Users/Test User/Downloads/VibeBar-Replay.mp4"],
+    ["Win32", "在文件资源管理器中显示", "C:\\Users\\Test User\\Downloads\\我的视频\\VibeBar-Replay.mp4"],
+  ]) {
+    it(`reveals only successful exports on request and never saves cancelled videos on ${platform}`, async () => {
+      const viewport = platform === "Win32" ? { width: 720, height: 440 } : undefined;
+      const { context, page, errors } = await openPage("index.html", viewport, { platform, replayPath });
+      try {
+        const reveals = () => page.evaluate(() => window.__VIBEBAR_E2E_LOG__
+          .filter(e => e.cmd === "reveal_replay_video").map(e => e.args));
+        // Exercise the real canvas and soundtrack with a short timeline. Browser
+        // codecs differ across CI hosts, so mock only the MediaRecorder boundary.
+        await page.evaluate(() => {
+          const makeFilm = window.createReplayFilm;
+          window.createReplayFilm = async (options) => ({ ...await makeFilm(options), duration: 0.6 });
+          window.MediaRecorder = class {
+            static isTypeSupported(type) { return type === "video/mp4"; }
+            constructor(stream) {
+              window.replayTracks = stream.getTracks().map(track => track.kind).sort();
+              this.mimeType = "video/mp4";
+            }
+            start() { this.state = "recording"; }
+            stop() {
+              this.state = "inactive";
+              const data = new Blob([new Uint8Array(4), "ftyp", new Uint8Array(1024 * 1024 + 32)]);
+              this.ondataavailable({ data });
+              this.onstop();
+            }
+          };
+        });
+        await page.click("#btn-replay");
+        await page.click("#replay-build");
+        await page.waitForSelector("#replay-save:enabled");
+        assert.equal(await page.isVisible("#replay-reveal"), false);
+        await page.click("#replay-save");
+        await page.waitForFunction(() => !!window.replayTracks);
+        assert.equal(await page.isDisabled("#replay-portrait"), true);
+        await page.click("#replay-cancel");
+        assert.equal(await page.evaluate(() => !!window.replayVideo), false);
+        assert.equal(await page.isVisible("#replay-reveal"), false);
+        await page.click("#replay-save");
+        await page.waitForFunction(() => !!window.replayVideo, null, { timeout: 5000 });
+        assert.deepEqual(await page.evaluate(() => window.replayTracks), ["audio", "video"]);
+        assert.deepEqual(await page.evaluate(() => window.replayVideo), {
+          size: 1024 * 1024 + 40, chunks: 2, signature: [0, 0, 0, 0, 102, 116, 121, 112],
+        });
+        await page.waitForSelector("#replay-reveal");
+        assert.equal(await page.innerText("#replay-reveal"), label);
+        assert.equal(await page.innerText("#replay-status"), "已保存到 " + replayPath);
+        assert.ok(await page.evaluate(() => {
+          const dialog = document.querySelector("#replay-dialog").getBoundingClientRect();
+          const button = document.querySelector("#replay-reveal").getBoundingClientRect();
+          const screen = document.querySelector("#replay-screen").getBoundingClientRect();
+          return button.bottom <= dialog.bottom && button.right <= dialog.right && screen.height > 140;
+        }), "preview and reveal button should fit together without scrolling");
+        assert.deepEqual(await reveals(), []);
+        const first = await page.evaluate(() => window.replayUpload.id);
+        await page.evaluate(() => { window.replayRevealError = "Missing"; });
+        await page.click("#replay-reveal");
+        assert.match(await page.innerText("#replay-status"), /已移动或删除.*VibeBar-Replay\.mp4/);
+        await page.evaluate(() => { window.replayRevealError = null; });
+        await page.click("#replay-reveal");
+        assert.match(await page.innerText("#replay-status"), /^已保存到 .*VibeBar-Replay\.mp4/);
+        assert.deepEqual(await reveals(), [{ uploadId: first }, { uploadId: first }]);
+        await page.click("#replay-save");
+        assert.equal(await page.isVisible("#replay-reveal"), false);
+        await page.waitForSelector("#replay-reveal");
+        const second = await page.evaluate(() => window.replayUpload.id);
+        assert.notEqual(first, second);
+        await page.click("#replay-reveal");
+        assert.deepEqual((await reveals()).at(-1), { uploadId: second });
+        await page.click("#replay-back");
+        assert.equal(await page.isVisible("#replay-reveal"), false);
+        assert.deepEqual(errors, []);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  for (const scenario of ["replayEmpty","replayError"]) {
+    it("keeps the user in the source picker for "+scenario,async()=>{
+      const {context,page,errors}=await openPage("index.html",undefined,{[scenario]:true,language:"en"});
+      try {
+        await page.click("#btn-replay");
+        await page.click("#replay-build");
+        await page.waitForSelector("#replay-build:enabled");
+        assert.match(await page.innerText("#replay-status"),/No records|Could not read/);
+        assert.equal(await page.isVisible("#replay-save"),false);
+        assert.deepEqual(errors,[]);
+      } finally {await context.close();}
+    });
   }
 
   it("renders main workspace, nav order, models speed badges, requests drilldown, share, settings & dark mode cleanly", async () => {

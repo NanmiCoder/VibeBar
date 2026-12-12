@@ -206,6 +206,8 @@ pub struct GeminiIndexedTurn {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CodexIndexedTurn {
+    #[serde(skip)]
+    pub request_cache_writes: Option<u64>,
     pub local_date: NaiveDate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resp_id: Option<String>,
@@ -215,6 +217,9 @@ pub struct CodexIndexedTurn {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClaudeIndexedTurn {
+    // Only raw, freshly parsed turns have the pricing detail. Never change the disk format.
+    #[serde(skip)]
+    pub cache_writes: Option<claude_quota::CacheWrites>,
     pub local_date: NaiveDate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub msg_id: Option<String>,
@@ -672,6 +677,7 @@ impl DirtyJob {
                     .into_iter()
                     .filter(|(_, rec)| rec.total_tokens > 0)
                     .map(|(resp_id, rec)| CodexIndexedTurn {
+                        request_cache_writes: rec.request_cache_writes,
                         local_date: rec.local_date,
                         resp_id,
                         model: token_usage::pretty_model_name(&rec.model),
@@ -714,6 +720,7 @@ impl DirtyJob {
                     .into_iter()
                     .filter(|(_, rec)| rec.total_tokens > 0)
                     .map(|(msg_id, rec)| ClaudeIndexedTurn {
+                        cache_writes: Some(rec.cache_writes),
                         local_date: rec.local_date,
                         msg_id,
                         model: token_usage::pretty_model_name(&rec.model),
@@ -895,6 +902,7 @@ impl DirtyJob {
                     .into_iter()
                     .filter(|(_, rec)| rec.total_tokens > 0)
                     .map(|(msg_id, rec)| ClaudeIndexedTurn {
+                        cache_writes: None,
                         local_date: rec.local_date,
                         msg_id,
                         model: token_usage::pretty_model_name(&rec.model),
@@ -936,6 +944,7 @@ impl DirtyJob {
                     .into_iter()
                     .filter(|(_, rec)| rec.total_tokens > 0)
                     .map(|(msg_id, rec)| ClaudeIndexedTurn {
+                        cache_writes: None,
                         local_date: rec.local_date,
                         msg_id,
                         model: token_usage::pretty_model_name(&rec.model),
@@ -976,6 +985,7 @@ impl DirtyJob {
                     .into_iter()
                     .filter(|(_, rec)| rec.total_tokens > 0)
                     .map(|(resp_id, rec)| CodexIndexedTurn {
+                        request_cache_writes: None,
                         local_date: rec.local_date,
                         resp_id,
                         model: token_usage::pretty_model_name(&rec.model),
@@ -1019,6 +1029,7 @@ impl DirtyJob {
                     .into_iter()
                     .filter(|(_, rec)| rec.total_tokens > 0)
                     .map(|(msg_id, rec)| ClaudeIndexedTurn {
+                        cache_writes: None,
                         local_date: rec.local_date,
                         msg_id,
                         model: token_usage::pretty_model_name(&rec.model),
@@ -2228,6 +2239,24 @@ fn project_from_index(
     query_cutoff_date: NaiveDate,
     query_cutoff_sys: SystemTime,
 ) -> ProjectedData {
+    project_with_usage(
+        index,
+        filter,
+        query_cutoff_date,
+        query_cutoff_sys,
+        |_, _, _, _| {},
+    )
+}
+
+// Annual pricing must see precisely the same winners as the normal usage projection.
+// Compacted rows have no per-request billing detail and count only towards total usage.
+fn project_with_usage(
+    index: &TokenIndex,
+    filter: &str,
+    query_cutoff_date: NaiveDate,
+    query_cutoff_sys: SystemTime,
+    mut on_usage: impl FnMut(NaiveDate, &str, &TokenTotals, claude_quota::CacheWrites),
+) -> ProjectedData {
     let cutoff_tuple = system_time_to_tuple(query_cutoff_sys);
     let mut out = ProjectedData::default();
 
@@ -2394,6 +2423,17 @@ fn project_from_index(
                         }
                     }
                     file_accepted = true;
+                    if let Some(total) = turn.request_cache_writes {
+                        on_usage(
+                            turn.local_date,
+                            &turn.model,
+                            &turn.totals,
+                            claude_quota::CacheWrites {
+                                total,
+                                ..Default::default()
+                            },
+                        );
+                    }
                     out.events.push(UsageEvent {
                         local_date: turn.local_date,
                         source: "codex",
@@ -2501,6 +2541,9 @@ fn project_from_index(
                         .to_string_lossy()
                         .into_owned(),
                 );
+                if let Some(writes) = turn.cache_writes {
+                    on_usage(turn.local_date, &turn.model, &turn.totals, writes);
+                }
                 out.events.push(UsageEvent {
                     local_date: turn.local_date,
                     source: "claude",
@@ -3046,6 +3089,23 @@ pub struct TokenIndexManager {
     freshness_ttl: Duration,
 }
 
+// Keep session identity across project moves. The same subagent filename
+// can occur under different parent sessions, so include its parent and suffix.
+fn replay_transcript_key(path: &Path) -> &Path {
+    for dir in path.ancestors().skip(1) {
+        if dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("subagents"))
+        {
+            if let Some(project) = dir.parent().and_then(Path::parent) {
+                return path.strip_prefix(project).unwrap_or(path);
+            }
+        }
+    }
+    path.file_name().map(Path::new).unwrap_or(path)
+}
+
 impl TokenIndexManager {
     pub fn new_default() -> Self {
         let index_path = crate::storage::app_data_dir().join(TOKEN_INDEX_FILENAME);
@@ -3089,6 +3149,127 @@ impl TokenIndexManager {
         self.custom_roots
             .clone()
             .unwrap_or_else(ScanRoots::from_env)
+    }
+
+    /// Separate read-only projection. The rolling dashboard index intentionally limits
+    /// retention. Reusing that horizon for Replay would lose the start of the year.
+    pub(crate) fn scan_replay(
+        &self,
+        scan: &mut crate::replay::Scan,
+        providers: &[&'static str],
+    ) -> Result<(), String> {
+        let roots = self.resolve_roots();
+        let today = Local::now().date_naive();
+        // Deduplicate streaming snapshots that straddle local New Year's midnight
+        // before applying the strict calendar filter to totals and pricing.
+        let cutoff = scan.start.pred_opt().unwrap_or(scan.start);
+        let horizon = (today - cutoff).num_days() + 1;
+        let mut scratch = TokenIndex::default();
+        // Only bring forward archived summaries. A fresh file with the same key
+        // replaces its snapshot below. Projection also honors logical rollout IDs.
+        let mut copy_archives = |index: &TokenIndex| {
+            for &id in providers {
+                if let Some(section) = index.providers.get(id) {
+                    let entries = &mut scratch.providers.get_mut(id).unwrap().entries;
+                    for (key, entry) in &section.entries {
+                        if matches!(entry.payload, IndexedPayload::CompactedDaily { .. }) {
+                            entries.insert(key.clone(), entry.clone());
+                        }
+                    }
+                }
+            }
+        };
+        {
+            let guard = self.inner.0.lock().unwrap();
+            if guard.loaded {
+                copy_archives(&guard.index);
+            } else {
+                drop(guard);
+                if let Some(index) = load_index_from_disk(&self.index_path) {
+                    copy_archives(&index);
+                }
+            }
+        }
+        for &provider in providers {
+            scan.check()?;
+            let plan = discover_provider_plan(
+                provider,
+                horizon,
+                today,
+                SystemTime::now(),
+                &roots,
+                &HashMap::new(),
+            );
+            scan.incomplete |= plan.discovery_incomplete;
+            let entries = &mut scratch.providers.get_mut(provider).unwrap().entries;
+            let mut live_transcripts = HashSet::new();
+            for spec in plan.dirty_specs {
+                scan.check()?;
+                let job = DirtyJob {
+                    provider_idx: 0,
+                    provider,
+                    spec,
+                };
+                if let Some((_, key, entry)) = job.execute(cutoff) {
+                    // A missing or empty raw file must not shadow a retained summary.
+                    let in_year = |date| (scan.start..=scan.end).contains(&date);
+                    let story_path = match &entry.payload {
+                        IndexedPayload::Claude { path, turns }
+                        | IndexedPayload::Codebuddy { path, turns }
+                        | IndexedPayload::Qoder { path, turns } => {
+                            if turns.is_empty() {
+                                continue;
+                            }
+                            live_transcripts
+                                .insert(replay_transcript_key(Path::new(path)).to_owned());
+                            (provider == PROVIDER_CLAUDE && turns.iter().any(|t| in_year(t.local_date)))
+                                .then_some(path)
+                        }
+                        IndexedPayload::Codex { path, turns, .. }
+                        | IndexedPayload::Trae { path, turns, .. } => {
+                            if turns.is_empty() {
+                                continue;
+                            }
+                            (provider == PROVIDER_CODEX && turns.iter().any(|t| in_year(t.local_date)))
+                                .then_some(path)
+                        }
+                        IndexedPayload::Gemini { turns, .. } if turns.is_empty() => continue,
+                        _ => None,
+                    };
+                    if scan.stories {
+                        if let Some(path) = story_path {
+                            scan.read_moments(provider, Path::new(path))?;
+                        }
+                    }
+                    entries.insert(key, entry);
+                } else {
+                    scan.incomplete = true;
+                }
+            }
+            if !live_transcripts.is_empty() {
+                entries.retain(|key, entry| {
+                    !matches!(entry.payload, IndexedPayload::CompactedDaily { .. })
+                        || !live_transcripts.contains(replay_transcript_key(Path::new(key)))
+                });
+            }
+            scan.check()?;
+            let projection = project_with_usage(
+                &scratch,
+                provider,
+                cutoff,
+                SystemTime::UNIX_EPOCH,
+                |date, model, totals, writes| {
+                    if (scan.start..=scan.end).contains(&date) {
+                        scan.estimate.add(provider, model, totals, writes);
+                    }
+                },
+            );
+            scratch.providers.remove(provider);
+            for event in projection.events {
+                scan.record(event.local_date, event.source, &event.model, &event.totals);
+            }
+        }
+        Ok(())
     }
 
     fn providers_for_filter(filter: &str) -> Vec<&'static str> {
