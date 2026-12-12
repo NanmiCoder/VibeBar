@@ -319,8 +319,8 @@
           ? `Detected OS proxy: ${p} (auto-falls back to direct if unreachable).`
           : "No OS proxy detected — connects directly (auto-detects macOS/Windows proxy).",
       updateHelpCustom:
-        "HTTP/HTTPS/SOCKS5 proxy URL (e.g. http://127.0.0.1:7897) for GitHub updates.",
-      updateHelpDirect: "Connects directly to GitHub Releases without using any proxy.",
+        "HTTP/HTTPS/SOCKS5 without credentials. No direct fallback on failure.",
+      updateHelpDirect: "Connects directly to GitHub Releases and official pricing pages without a proxy.",
       sidebarWeeklySub: "Weekly left",
       sidebarFiveHourSub: "5H left",
       sidebarUncheckedSub: "Not checked",
@@ -448,14 +448,14 @@
       obsidianDetailsLink: "Details",
       maskAccountClickHint: "Click to mask or reveal account",
       analyticsTitle: "Token Analytics",
-      scopeCurrent: "Current",
-      scopeAll: "All",
+      scopeCurrent: "Current provider",
+      scopeAll: "All providers",
       rangeToday: "Today",
       range7d: "7D",
       range30d: "30D",
       range180d: "180D",
       monthsShort: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
-      srcAll: "All",
+      srcAll: "All sources",
       srcAgy: "Antigravity",
       srcGemini: "Gemini",
       srcGeminiFull: "Gemini CLI",
@@ -504,6 +504,61 @@
       tokensEmpty: "No local token records in this window yet.",
       poolsCardTitle: "Official Quota Pools",
       leaderboardTitle: "Top Models",
+      leaderScope: "Models to show",
+      leaderAll: "All models",
+      leaderAllNote: "Compare usage and API estimates across vendors",
+      leaderAllEmpty: "No local model usage across providers for this period.",
+      leaderSort: "Sort models by",
+      leaderTokens: "Tokens",
+      leaderCost: "API est.",
+      leaderVendors: "Pricing vendor",
+      leaderBreakdown: "Show estimates by pricing vendor",
+      leaderOther: "Unassigned",
+      leaderMixed: "Multiple vendors",
+      leaderUnits: { usd: "USD", cny: "CNY", mixed: "USD + CNY · sorted by USD", missing: "Unpriced" },
+      leaderOrderHint: "Highest first within each currency. Partial estimates use the known amount. Unpriced models come last.",
+      leaderPeriod: "Cycle",
+      leaderCycles: (n, m) => `Current cycles · ${n} providers · ${m} pools`,
+      leaderCycleRule: "Longest known window per pool. Excludes API accounts and expired windows.",
+      leaderNoCycle: "No active quota cycle. API usage is available in calendar ranges.",
+      leaderPartial: "Partial coverage",
+      leaderStale: "Refresh failed. Showing the last successful ranking.",
+      leaderError: "Could not load the model ranking. Refresh to retry.",
+      leaderboardApiTotal: "Total API est.",
+      leaderboardApiScope: "Includes all models in this range and CLI scope.",
+      quotaCycleRange: "Quota cycle",
+      quotaCycleStart: "Cycle",
+      quotaCycleAll: "Cycle details",
+      quotaCycleCombined: "Current cycles combined",
+      quotaCycleDifferentWindows: "Different windows",
+      quotaCycleExcluded: (sources) => `No usable current cycle: ${sources}`,
+      quotaCycleBucketCoverage: (included, total) => `${included}/${total} sources in this interval`,
+      quotaCycleBucketPartial: (sources) => `Partial interval: ${sources}`,
+      quotaCycleGroup: "Model group",
+      quotaCycleHours: (n) => `${n}h`,
+      quotaCycleDays: (n) => `${n}d`,
+      quotaCycleWeek: "Weekly",
+      quotaCycleShort: "Short window",
+      quotaCycleUnknownWindow: "Window",
+      quotaCycleLoad: "Reading local usage for this quota window…",
+      quotaCycleUnavailable: "No reliable quota window reported by the CLI.",
+      quotaCyclePending: "This quota window has not started.",
+      quotaCycleEnded: "Last reported cycle · ended",
+      quotaCycleRolling: "Rolling window",
+      quotaCycleObserved: "Reported boundaries",
+      quotaCycleInferred: "Start inferred from reset time",
+      quotaCycleRefresh: "Refresh quota",
+      quotaCycleNoLogs: "No local requests in this window.",
+      quotaCycleNoHistory: "This window is outside the available request history.",
+      quotaCyclePartial: "Only retained request history is included.",
+      quotaCycleAccountPartial: "Counting from the last observed account switch.",
+      quotaCycleBeforeAccount: "This window ended before the current account was observed.",
+      quotaCycleUnassigned: (count) => `${count} requests could not be assigned to a model group`,
+      quotaCycleResetAt: (time) => `Next reset ${time}`,
+      quotaCycleScope: "Local CLI logs · subscription billing separate",
+      quotaCycleOther: "No quota cycle",
+      quotaCycleFetchError: "Could not read local cycle usage. Try refreshing.",
+      analyticsPriceUnpriced: "Unpriced",
       leaderboardBadge: (range, scope) => `${range} · ${scope} · Offline`,
       leaderboardScopeCompact: (scope) => `${scope} · Offline`,
       leaderboardAllScope: "All CLIs",
@@ -541,10 +596,16 @@
       refreshOptRandomRelaxed: "Relaxed · 40–70m",
       refreshOptFixed: (m) => `Every ${m} min`,
       refreshOptManual: "Manual only",
+      scopeAllLogs: "All local sources including hidden ones. Cycles require a known window.",
+      kimiManual: "Kimi quota refreshes manually.",
+      staleAge: "Cached quota · refresh to verify",
+      statusLocal: "Local logs · Quota checks off",
+      helpRefreshLocalShort: "Scan local logs only. No agent launches. App and price updates are separate.",
+      refreshOptLocal: "Local logs only",
       helpRefreshRandomShort: (base, idleMax) =>
         `${base} smart jitter · slows to ${idleMax} when idle`,
       helpRefreshFixedShort: (m) => `Fixed refresh every ${m}m`,
-      helpRefreshManualShort: "Zero background wakeups · manual refresh only",
+      helpRefreshManualShort: "Check quotas only on manual refresh",
       trayPreviewLabel: "Menu Bar Preview",
       settingsTrayDisplay: "Display Mode",
       trayModeOff: "Off",
@@ -577,7 +638,7 @@
       toastCloseTitle: "Dismiss",
       trustTitle: "Zero-OAuth Compliance Guarantee",
       trustDesc:
-        "All 7 official CLIs run locally — zero credential reads, zero AI API calls; updates check GitHub only.",
+        "Quotas and usage stay local. Updates use GitHub Releases and public pricing pages. No credentials or logs are sent.",
       launchAtLoginLabel: "Launch at Login",
       launchAtLoginSub: "Start VibeBar quietly in the menu bar when you sign in",
       launchAtLoginFailed: (e) => `Failed to update launch at login: ${e}`,
@@ -606,7 +667,7 @@
       statusRefreshingAll: "Refreshing detected CLIs…",
       statusScanning: "Scanning local logs offline…",
       statusCooldown: (s) => `Cooldown active — wait ${s}s`,
-      statusManual: "Manual mode · 0 background polls · Offline token scanner",
+      statusManual: "Manual quota checks · Local logs",
       statusRandom: (tierLabel, level, nextStr) =>
         `Random (${tierLabel}${level > 0 ? ` · L${level}` : ""}) · ${nextStr || "Offline token scanner"}`,
       statusFixed: (m, nextStr) =>
@@ -655,13 +716,13 @@
       reqRange7d: "7D",
       reqRange30d: "30D",
       reqModeE2e: "End-to-End",
-      reqModeDecode: "Decode",
+      reqModeDecode: "Output Speed",
       reqModeE2eTip: "Total output (incl. thinking) ÷ total latency (incl. TTFT). Directly comparable across all CLIs.",
-      reqModeDecodeTip: "Pure native streaming decode speed (excludes TTFT, tool buffers & short <4s Gemini thinking).",
+      reqModeDecodeTip: "Output speed after the first token. Log estimates are marked ≈.",
       reqAllModels: "All Models",
       reqKpiSpeed: "Response Speed",
       reqKpiSpeedE2e: "End-to-End",
-      reqKpiSpeedDecode: "Stream Decode",
+      reqKpiSpeedDecode: "Output Speed",
       reqKpiTtft: "TTFT (P50)",
       reqKpiRequests: "Requests",
       reqKpiLatencyP50: "P50 Latency",
@@ -675,7 +736,42 @@
       reqPrecNativeStream: "Stream",
       reqPrecWithEst: "Incl. Est.",
       reqPrecNoStream: "No Stream",
-      reqSpeedSamples: (n) => `${n} timed`,
+      reqSpeedSamples: (n) => `${n} speed samples`,
+      reqTtftSamples: (n) => `${n} TTFT samples`,
+      apiEstimate: "API est.",
+      apiEstimateBasis: (date) => `Public API reference rates · ${date} edition. Uses earliest verified rates where historical rates are unavailable and published peak rates for time-of-use prices.`,
+      priceSettingsTitle: "Models and prices",
+      priceCheck: "Check model and price updates",
+      priceCheckShort: "Update all",
+      priceOne: "Update",
+      priceProviderName: (_, name) => name,
+      priceChoose: "Update prices by provider",
+      priceCadence: "Official pricing pages · Every 3 hours",
+      priceDelta: (n, m) => `New models ${n} · Price changes ${m}`,
+      priceSummary: (n, m) => `Checked ${n} providers` + (m ? ` · ${m} reference only` : ""),
+      pricePartial: (n) => `${n} source${n === 1 ? "" : "s"} pending review · Unverified rates retained`,
+      priceReference: "Reference only · No supported per-token price",
+      priceFallback: "Official pages unavailable · Loaded a signed price list",
+      priceParseFailed: "Could not read pricing · Previous price retained",
+      priceModels: (n) => `${n} models`,
+      priceChecking: "Checking prices…",
+      priceCurrent: "Price list is up to date",
+      priceUpdated: (n) => `Updated · ${n} model prices`,
+      priceUnpublished: "Online price list has not been published",
+      priceBundledNewer: "The bundled price list is more recent",
+      priceFailed: "Check failed. Kept the previous prices.",
+      priceEdition: (date) => `${date} edition`,
+      priceLastCheck: (when) => `Last check ${when}`,
+      priceSources: "Update by provider",
+      priceSourceOk: "Checked",
+      priceSourceStale: "Page unavailable · Previous price retained",
+      priceSourceReview: "Change under review",
+      priceSourceUnverified: "Reference only",
+      apiEstimateMissing: "No matching public rate or insufficient usage detail.",
+      apiEstimateUnpriced: (n) => `${n} unpriced`,
+      apiEstimateAssumed: (n) => `${n} estimated with default model rates (Claude: Opus 5.5, Codex: GPT‑6.2 Sol, Antigravity: Gemini 4 Neon)`,
+      apiEstimateOutput: "Output incl. thinking",
+      apiEstimateCacheWrite: "Cache write",
       reqSamplesCompact: (n) => `${Number(n || 0).toLocaleString()} reqs`,
       reqRecent15m: (tps) => `15m ${tps}/s`,
       reqRecentLast20: (tps) => `Last 20 · ${tps}/s`,
@@ -692,13 +788,24 @@
       reqTableModels: "By Model",
       reqLegendHint: "Native = streaming decode · ≈ = end-to-end (incl. TTFT / buffered)",
       reqLegendE2e: "Total output (incl. thinking) ÷ total latency (incl. TTFT) · ≈ log-estimated timing",
-      reqLegendDecode: "Pure native streaming decode (excludes TTFT, tool buffers & <4s Gemini thinking)",
+      reqLegendDecode: "Output speed after the first token · ≈ log estimate",
+      reqOutputRateBasis: "Generated tokens (including thinking) ÷ time after the first token. Uses native streaming time or estimates it from total duration minus TTFT.",
+      reqOutputRateSummary: "Total generated tokens ÷ total post-first-token time across usable samples.",
+      reqTimingToolOnly: "Buffered tool call without streamed text or thinking. The CLI supplies the total duration for end-to-end speed.",
+      reqTimingThinking: "Buffered thinking. The recorded first-token time remains available.",
+      reqTimingSingleFlush: "The CLI delivered the response in one flush. Total duration is available.",
+      reqTimingUnavailable: "The CLI log has no usable request timing.",
+      reqTimingNoFirstOutput: "The CLI log has no usable first-token marker.",
+      reqTimingNoDecode: "The CLI log has no usable streaming duration.",
+      reqSpeedNoOutput: "This request generated no tokens.",
+      reqSpeedBelowQuality: "The recorded sample did not meet the measurement thresholds.",
+      reqShortSample: (tps) => `Short output: ${tps} tok/s end to end. Reference only. Not included in speed summaries or slow-speed filters.`,
       reqColTime: "Time",
       reqColModel: "CLI / Model",
       reqColOutput: "Output",
       reqColSpeed: "Speed",
       reqColSpeedE2e: "E2E",
-      reqColSpeedDecode: "Decode",
+      reqColSpeedDecode: "Output rate",
       reqColTtft: "TTFT",
       reqColLatency: "Duration",
       reqColHitRate: "Cache",
@@ -734,25 +841,21 @@
       reqClearFilters: "Clear filters",
       reqSwitchToE2eBtn: "Switch to End-to-End",
       reqDecodeUnavailableHint:
-        "No pure native streaming decode samples in this filter (log-estimated or short buffered turns).",
+        "No usable output-speed samples for this filter. End-to-end speed is available.",
       reqPrevPage: "Prev",
       reqNextPage: "Next",
       reqLoadFailed: (e) => `Failed to load request telemetry: ${e}`,
       reqSpeedTipExact: (tps, n) => `Native CLI decode speed: ${tps} tok/s (${n} reqs)`,
       reqSpeedTipEst: (tps, n) => `End-to-end throughput (incl. TTFT / buffered): ≈${tps} tok/s (${n} reqs)`,
-      reqSpeedTipDecode: (tps, n) => `Pure streaming decode: ${tps} tok/s (${n} reqs)`,
+      reqSpeedTipDecode: (tps, n) => `Output speed: ${tps} tok/s (${n} reqs)`,
       reqSpeedTipE2e: (tps, n) => `End-to-end (incl. TTFT): ${tps} tok/s (${n} reqs)`,
       reqLowSampleTip: (n) => `Low sample count (${n} reqs) — indicative only`,
-      reqRowTipExact: (lat, ttft, dec) =>
-        `Native CLI timing · Duration ${lat} · TTFT ${ttft} · Decode ${dec}`,
-      reqRowTipExactE2e: (lat, ttft) =>
-        `Native CLI duration ${lat}${ttft ? ` · TTFT ${ttft}` : ""} · Buffered/non-streaming output, speed shown as ≈ end-to-end throughput`,
       reqRowTipE2eNative: (lat, ttft, dec, decTps) =>
         `Native CLI timing · Duration ${lat}${ttft ? ` · TTFT ${ttft}` : ""}${dec ? ` · Decode ${dec}` : ""}${decTps ? ` (Stream ${decTps} tok/s)` : ""}`,
       reqRowTipDecodeExact: (lat, ttft, dec, e2eTps) =>
         `Native streaming decode · Decode ${dec} · TTFT ${ttft} · Total ${lat}${e2eTps ? ` (E2E ${e2eTps} tok/s)` : ""}`,
-      reqRowTipDecodeSkipped: (e2eStr) =>
-        `Buffered/short thinking or log-estimated timing · No pure stream decode${e2eStr ? ` (E2E ${e2eStr} tok/s)` : ""}`,
+      reqRowTipDecodeEstimated: (lat, ttft, dec) =>
+        `Log-estimated output time ${dec} = total duration ${lat} − TTFT ${ttft}`,
       reqRowTipEst: (lat, ttft, calls) =>
         `Log-estimated timing · Duration ≈${lat}${ttft ? ` · TTFT ≈${ttft}` : ""}${calls > 1 ? ` · ${calls} calls/turn` : ""}`,
       reqRowTipNone: "Token count recorded · No native timing fields in local log",
@@ -839,8 +942,8 @@
           ? `已识别系统代理：${p}（不可达时自动回退直连）。`
           : "未检测到系统代理，将直接连接（开启系统代理后自动识别）。",
       updateHelpCustom:
-        "可填写 HTTP/HTTPS/SOCKS5 代理（如 http://127.0.0.1:7897）用于拉取更新。",
-      updateHelpDirect: "忽略系统代理，直接连接 GitHub Releases。",
+        "支持不含账号密码的 HTTP/HTTPS/SOCKS5 代理。代理失败时不会改用直连。",
+      updateHelpDirect: "忽略系统代理，直连 GitHub Releases 和厂商公开定价页。",
       sidebarWeeklySub: "本周剩余",
       sidebarFiveHourSub: "5小时剩余",
       sidebarUncheckedSub: "待查询",
@@ -898,7 +1001,7 @@
       resetsIn: (t) => `${t} 后重置`,
       quotaAvailable: "额度充足 · 状态健康",
       emptyGaugeDesc: (cli) =>
-        `仅调用本机原版 ${cli} CLI。零 OAuth 读取，零直接发起网络请求。`,
+        `仅调用本机原版 ${cli} CLI。不读取 OAuth 凭据，不直接调用账号接口。`,
       apiKeyTitle: "API Key 模式",
       apiKeyDesc:
         "无订阅额度窗口；右侧本地离线 Token 统计继续正常运行。",
@@ -1023,6 +1126,61 @@
       tokensEmpty: "当前时间范围暂无本地 Token 消耗记录。",
       poolsCardTitle: "官方模型额度池",
       leaderboardTitle: "模型消耗排行",
+      leaderScope: "模型范围",
+      leaderAll: "所有模型",
+      leaderAllNote: "跨厂商查看 Token 用量与 API 估价",
+      leaderAllEmpty: "所选时段内，各厂商均无本地模型用量记录。",
+      leaderSort: "模型排序",
+      leaderTokens: "Token",
+      leaderCost: "估价",
+      leaderVendors: "定价厂商",
+      leaderBreakdown: "查看各定价厂商的估价",
+      leaderOther: "未归属",
+      leaderMixed: "多个厂商",
+      leaderUnits: { usd: "美元", cny: "人民币", mixed: "多币种 · 按美元部分排序", missing: "未计价" },
+      leaderOrderHint: "各币种分别降序排列。部分计价按已知金额排序，未计价模型排在末尾。",
+      leaderPeriod: "本周期",
+      leaderCycles: (n, m) => `各自周期 · ${n} 家厂商 · ${m} 个额度池`,
+      leaderCycleRule: "每个额度池按最长的已知窗口统计，排除 API 账号和已结束的周期。",
+      leaderNoCycle: "暂无有效配额周期。API 用量可在今日或其他按日范围查看。",
+      leaderPartial: "部分数据未覆盖",
+      leaderStale: "刷新失败，暂时显示上次的排行。",
+      leaderError: "模型排行加载失败，请刷新重试。",
+      leaderboardApiTotal: "API 估价合计",
+      leaderboardApiScope: "包含当前时间和 CLI 范围内的所有模型。",
+      quotaCycleRange: "本周期",
+      quotaCycleStart: "配额周期",
+      quotaCycleAll: "周期详情",
+      quotaCycleCombined: "各来源本周期合计",
+      quotaCycleDifferentWindows: "范围各异",
+      quotaCycleExcluded: (sources) => `未计入（无可用本周期）：${sources}`,
+      quotaCycleBucketCoverage: (included, total) => `此时段覆盖 ${included}/${total} 个来源`,
+      quotaCycleBucketPartial: (sources) => `仅含部分时段：${sources}`,
+      quotaCycleGroup: "模型组",
+      quotaCycleHours: (n) => `${n} 小时`,
+      quotaCycleDays: (n) => `${n} 天`,
+      quotaCycleWeek: "周",
+      quotaCycleShort: "短窗口",
+      quotaCycleUnknownWindow: "配额窗口",
+      quotaCycleLoad: "正在读取这个配额窗口的本地用量…",
+      quotaCycleUnavailable: "CLI 暂未提供可用的配额窗口边界。",
+      quotaCyclePending: "这个配额窗口尚未开始。",
+      quotaCycleEnded: "上个已知周期 · 已结束",
+      quotaCycleRolling: "滚动窗口",
+      quotaCycleObserved: "CLI 提供起止",
+      quotaCycleInferred: "起点按重置时间推算",
+      quotaCycleRefresh: "刷新配额",
+      quotaCycleNoLogs: "这个窗口内暂无本地请求。",
+      quotaCycleNoHistory: "这个窗口超出了本地请求保留范围。",
+      quotaCyclePartial: "仅计入仍保留的本地请求。",
+      quotaCycleAccountPartial: "从最近一次观察到的账号切换开始计入。",
+      quotaCycleBeforeAccount: "这个窗口在识别到当前账号前已经结束。",
+      quotaCycleUnassigned: (count) => `${count} 条请求无法归入模型组`,
+      quotaCycleResetAt: (time) => `下次重置 ${time}`,
+      quotaCycleScope: "仅本机 CLI 日志 · 订阅扣费另计",
+      quotaCycleOther: "无配额周期",
+      quotaCycleFetchError: "暂时读不到本地周期用量，可以刷新重试。",
+      analyticsPriceUnpriced: "未计价",
       leaderboardBadge: (range, scope) => `${range} · ${scope} · 纯离线`,
       leaderboardScopeCompact: (scope) => `${scope} · 纯离线`,
       leaderboardAllScope: "全部 CLI",
@@ -1060,10 +1218,16 @@
       refreshOptRandomRelaxed: "舒缓 · 40–70m",
       refreshOptFixed: (m) => `每 ${m} 分钟`,
       refreshOptManual: "仅手动刷新",
+      scopeAllLogs: "包含侧栏已隐藏来源的本机日志。本周期只统计窗口已知的来源。",
+      kimiManual: "Kimi 额度仅手动查询。",
+      staleAge: "历史额度 · 请刷新核对",
+      statusLocal: "仅本地日志 · 已关闭额度查询",
+      helpRefreshLocalShort: "仅读取本机日志，不启动任何厂商 CLI。应用和价格更新独立运行。",
+      refreshOptLocal: "仅本地日志",
       helpRefreshRandomShort: (base, idleMax) =>
         `${base} 随机刷新，空闲放缓至 ${idleMax}`,
       helpRefreshFixedShort: (m) => `每 ${m} 分钟固定刷新`,
-      helpRefreshManualShort: "零后台唤醒，仅手动刷新",
+      helpRefreshManualShort: "仅在手动刷新时查询额度",
       trayPreviewLabel: "macOS 顶栏预览",
       settingsTrayDisplay: "显示模式",
       trayModeOff: "关闭",
@@ -1093,7 +1257,7 @@
       toastCloseTitle: "关闭提醒",
       trustTitle: "零封号风险 · 合规架构保障",
       trustDesc:
-        "全部 7 款官方 CLI 均在本地直接运行，零凭据读取、绝不请求 AI 厂商接口；仅在线更新访问 GitHub Releases。",
+        "额度查询使用本机 CLI，用量在本地统计。更新会访问 GitHub Releases 和厂商公开定价页，不上传凭据或日志。",
       launchAtLoginLabel: "开机自启动",
       launchAtLoginSub: "登录系统后自动静默常驻顶部状态栏 / 系统托盘",
       launchAtLoginFailed: (e) => `设置开机自启动失败: ${e}`,
@@ -1120,7 +1284,7 @@
       statusRefreshingAll: "正在并行刷新已安装的 CLI…",
       statusScanning: "正在纯离线扫描本地日志…",
       statusCooldown: (s) => `冷却保护中，请 ${s}s 后重试`,
-      statusManual: "手动模式 · 零后台轮询 · 本地离线统计",
+      statusManual: "手动查额度 · 本地离线统计",
       statusRandom: (tierLabel, level, nextStr) =>
         `随机刷新（${tierLabel}${level > 0 ? ` · 梯度L${level}` : ""}）· ${nextStr || "本地离线统计"}`,
       statusFixed: (m, nextStr) =>
@@ -1169,13 +1333,13 @@
       reqRange7d: "7天",
       reqRange30d: "30天",
       reqModeE2e: "端到端",
-      reqModeDecode: "流式吐字",
+      reqModeDecode: "输出速度",
       reqModeE2eTip: "总生成(含思考) ÷ 总耗时(含首字等待)，所有 CLI 同口径可横向对比",
-      reqModeDecodeTip: "仅统计 CLI 原生流式解码速度（不含首字等待，自动过滤工具与 <4s 思考缓冲）",
+      reqModeDecodeTip: "首字之后的输出速度，日志估算值标为 ≈。",
       reqAllModels: "全部模型",
       reqKpiSpeed: "响应速度",
       reqKpiSpeedE2e: "端到端速度",
-      reqKpiSpeedDecode: "流式吐字",
+      reqKpiSpeedDecode: "输出速度",
       reqKpiTtft: "首字 TTFT",
       reqKpiRequests: "请求数",
       reqKpiLatencyP50: "耗时中位",
@@ -1190,6 +1354,44 @@
       reqPrecWithEst: "含估算",
       reqPrecNoStream: "无流式",
       reqSpeedSamples: (n) => `${n} 次有效测速`,
+      reqTtftSamples: (n) => `${n} 次有效首字`,
+      apiEstimate: "API 估价",
+      apiEstimateBasis: (date) => `按 ${date} 版公开 API 参考价估算。缺少历史价时参考最早核对价，分时费率参考公开峰时价。`,
+      priceSettingsTitle: "模型与价格",
+      priceCheck: "更新所有厂商的模型与价格",
+      priceCheckShort: "更新全部",
+      priceOne: "更新",
+      priceProviderName: (id, name) => ({
+        aliyun: "阿里云百炼", volcengine: "火山方舟", tencent: "腾讯云 TokenHub",
+        zhipu: "智谱 Z.AI", anthropic: "Anthropic Claude", openai: "OpenAI",
+      })[id] || name,
+      priceChoose: "按厂商更新模型与价格",
+      priceCadence: "每 3 小时自动核对厂商官网",
+      priceDelta: (n, m) => `新增 ${n} 个模型 · 调价 ${m} 项`,
+      priceSummary: (n, m) => `已核对 ${n} 家` + (m ? ` · ${m} 家仅供参考` : ""),
+      pricePartial: (n) => `${n} 家未完全核对，未确认的价格沿用旧值`,
+      priceReference: "仅供参考 · 暂无可换算的 Token 单价",
+      priceFallback: "官网暂不可用 · 已加载签名价格表",
+      priceParseFailed: "未能识别价格，沿用旧价",
+      priceModels: (n) => `${n} 个模型`,
+      priceChecking: "正在检查价格…",
+      priceCurrent: "已是最新价目表",
+      priceUpdated: (n) => `已更新 · ${n} 项模型价格`,
+      priceUnpublished: "在线价目表尚未发布",
+      priceBundledNewer: "内置价目表比线上版本新",
+      priceFailed: "检查失败，继续使用已有价格",
+      priceEdition: (date) => `${date} 版`,
+      priceLastCheck: (when) => `上次检查 ${when}`,
+      priceSources: "按厂商更新",
+      priceSourceOk: "已核对",
+      priceSourceStale: "访问失败，沿用旧价",
+      priceSourceReview: "变动待核对",
+      priceSourceUnverified: "仅供参考",
+      apiEstimateMissing: "暂无匹配的公开单价，或日志缺少计价所需的用量明细。",
+      apiEstimateUnpriced: (n) => `${n} 条未计价`,
+      apiEstimateAssumed: (n) => `${n} 条模型未标注，按默认单价估算（Claude：Opus 5.5，Codex：GPT‑6.2 Sol，Antigravity：Gemini 4 Neon）`,
+      apiEstimateOutput: "输出（含思考）",
+      apiEstimateCacheWrite: "缓存写入",
       reqSamplesCompact: (n) => `${Number(n || 0).toLocaleString()}次`,
       reqRecent15m: (tps) => `近15m ${tps}/s`,
       reqRecentLast20: (tps) => `近20次 ${tps}/s`,
@@ -1206,13 +1408,24 @@
       reqTableModels: "模型测速",
       reqLegendHint: "无 ≈ 为流式解码速度 · ≈ 为端到端吞吐（含首字/缓冲）",
       reqLegendE2e: "总生成(含思考) ÷ 总耗时(含首字) · 全 CLI 同口径 · ≈ 为日志估算耗时",
-      reqLegendDecode: "仅统计 CLI 原生流式解码（不含首字，自动过滤工具与 <4s 思考缓冲）",
+      reqLegendDecode: "首字后的输出速度 · ≈ 为日志估算",
+      reqOutputRateBasis: "生成 Token（含思考）除以首字后的耗时。优先使用原生流式耗时，也可按总耗时减去首字等待估算。",
+      reqOutputRateSummary: "汇总按有效样本的总生成量除以首字后的总耗时。",
+      reqTimingToolOnly: "纯工具调用，文本和思考内容均未流式输出，因此没有可用的首字和流式速度。总耗时来自 CLI 原生计时，可用于计算端到端速度。",
+      reqTimingThinking: "思考输出经过缓冲，流式速度不可用。已记录的首字时间仍可用。",
+      reqTimingSingleFlush: "CLI 一次性返回响应。总耗时可用，首字和流式速度不可用。",
+      reqTimingUnavailable: "CLI 日志没有可用的请求计时。",
+      reqTimingNoFirstOutput: "CLI 日志没有可用的首字标记。",
+      reqTimingNoDecode: "CLI 日志没有可用的流式输出耗时。",
+      reqSpeedNoOutput: "这次请求没有生成 token。",
+      reqSpeedBelowQuality: "这次采样未达到测速门槛。",
+      reqShortSample: (tps) => `短输出的端到端吞吐为 ${tps} tok/s，仅供参考，不纳入测速汇总和低速筛选。`,
       reqColTime: "时间",
       reqColModel: "CLI / 模型",
       reqColOutput: "输出",
       reqColSpeed: "速度",
       reqColSpeedE2e: "端到端",
-      reqColSpeedDecode: "流式速",
+      reqColSpeedDecode: "输出速度",
       reqColTtft: "首字",
       reqColLatency: "耗时",
       reqColHitRate: "命中率",
@@ -1247,25 +1460,21 @@
       reqClearFilters: "清除筛选",
       reqSwitchToE2eBtn: "切至端到端查看",
       reqDecodeUnavailableHint:
-        "当前范围无原生流式解码样本（仅日志估算或短缓冲请求），可切至端到端口径查看。",
+        "当前范围缺少可用的输出速度计时。可切换查看端到端速度。",
       reqPrevPage: "上一页",
       reqNextPage: "下一页",
       reqLoadFailed: (e) => `加载请求速度数据失败: ${e}`,
       reqSpeedTipExact: (tps, n) => `CLI 原生精确解码速度：${tps} tok/s（${n} 次）`,
       reqSpeedTipEst: (tps, n) => `端到端吞吐（含首字/缓冲等待）：≈${tps} tok/s（${n} 次）`,
-      reqSpeedTipDecode: (tps, n) => `纯流式解码：${tps} tok/s（${n} 次）`,
+      reqSpeedTipDecode: (tps, n) => `输出速度：${tps} tok/s（${n} 次）`,
       reqSpeedTipE2e: (tps, n) => `端到端体感（含首字）：${tps} tok/s（${n} 次）`,
       reqLowSampleTip: (n) => `样本较少（仅 ${n} 次），仅供参考`,
-      reqRowTipExact: (lat, ttft, dec) =>
-        `CLI 原生毫秒计时 · 总耗时 ${lat} · 首字 ${ttft} · 解码 ${dec}`,
-      reqRowTipExactE2e: (lat, ttft) =>
-        `CLI 原生耗时 ${lat}${ttft ? ` · 首字 ${ttft}` : ""} · 工具调用/缓冲输出，速度按端到端吞吐（≈）展示`,
       reqRowTipE2eNative: (lat, ttft, dec, decTps) =>
         `CLI 原生耗时 ${lat}${ttft ? ` · 首字 ${ttft}` : ""}${dec ? ` · 解码 ${dec}` : ""}${decTps ? `（纯流式 ${decTps} tok/s）` : ""}`,
       reqRowTipDecodeExact: (lat, ttft, dec, e2eTps) =>
         `CLI 原生流式解码 · 解码 ${dec} · 首字 ${ttft} · 总耗时 ${lat}${e2eTps ? `（端到端 ${e2eTps} tok/s）` : ""}`,
-      reqRowTipDecodeSkipped: (e2eStr) =>
-        `工具/短思考缓冲或日志估算计时 · 无纯净流式解码${e2eStr ? `（端到端 ${e2eStr} tok/s）` : ""}`,
+      reqRowTipDecodeEstimated: (lat, ttft, dec) =>
+        `日志估算输出耗时 ${dec} = 总耗时 ${lat} − 首字等待 ${ttft}`,
       reqRowTipEst: (lat, ttft, calls) =>
         `日志时间戳估算 · 耗时 ≈${lat}${ttft ? ` · 首字 ≈${ttft}` : ""}${calls > 1 ? ` · 单轮 ${calls} 次调用` : ""}`,
       reqRowTipNone: "已记录 Token 消耗 · 该 CLI 本地日志暂未提供耗时字段",
@@ -1403,6 +1612,15 @@
     return loadShareThemeOverride() || getAppCardTheme(resolved);
   }
 
+  const LEADER_SORT_KEY = "vibebar.modelRankSort";
+  function loadLeaderSort() {
+    try {
+      return window.localStorage?.getItem(LEADER_SORT_KEY) === "cost" ? "cost" : "tokens";
+    } catch {
+      return "tokens";
+    }
+  }
+
   const REQ_SPEED_MODE_KEY = "vibebar_req_speed_mode";
 
   function loadSavedReqSpeedMode() {
@@ -1438,8 +1656,14 @@
     recheckNotFoundTimer: null,
     lastCustomTrayProviders: [],
     gaugeWindow: "weekly", // "weekly" | "5h" (weekly prioritized by default)
-    tokenScope: "current", // "current" | "all"
+    tokenScope: "all", // "current" | "all"
     tokenRange: "last_7d", // "today" | "last_7d" | "last_30d" | "last_180d"
+    quotaCycleMode: false,
+    quotaCycleChoices: new Map(),
+    quotaCycleReport: null,
+    quotaCycleLoadingKey: "",
+    quotaCycleSeq: 0,
+    quotaCycleTimer: null,
     tokenChartMode: "usage", // "usage" | "models"
     tokenSource: "all", // "all" | "antigravity" | "gemini" | "codex" | "claude"
     selectedBarIdx: null,
@@ -1448,6 +1672,8 @@
     tokenReport: null,
     tokenCache: new Map(),
     token180dCache: new Map(),
+    priceStatus: null,
+    priceManual: false,
     token180dScanning: false,
     token180dScanSeq: 0,
     cliRetentionList: null,
@@ -1516,7 +1742,7 @@
     shareScopeThumbInitialized: false,
     shareRangeThumbInitialized: false,
     reqScope: "all", // "all" | provider id
-    reqRange: "24h", // "today" | "24h" | "7d" | "30d"
+    reqRange: "24h", // "today" | "24h" | "7d" | "30d" | "quota_cycle"
     reqSpeedMode: loadSavedReqSpeedMode(), // "e2e" | "decode"
     reqModel: "all",
     reqSource: null, // optional exact source when drilling down from By Model
@@ -1546,11 +1772,14 @@
     reqScopeThumbInitialized: false,
     reqRangeThumbInitialized: false,
     reqModeThumbInitialized: false,
-    modelSpeedMap: new Map(), // key: `${range}|${source}|${model}` -> ModelSpeedSummary
-    modelSpeedRangeLoaded: "",
-    modelSpeedModeLoaded: "",
-    modelSpeedHiddenKey: "",
-    modelSpeedLoadedAt: 0,
+    leaderScope: "current",
+    leaderSort: loadLeaderSort(),
+    leaderVendorsOpen: false,
+    leaderRange: null,
+    leaderData: null,
+    leaderLoading: "",
+    leaderSeq: 0,
+    leaderTimer: null,
     updateStatus: null,
     dirtyUpdateProxy: false,
     lastVisibleProvidersKey: "",
@@ -2158,6 +2387,16 @@
     );
   }
 
+  function localLogsOnly() {
+    return state.view?.settings?.refresh_mode === "local";
+  }
+
+  function staleQuotaTag(pState, dict) {
+    if (pState?.last_error) return dict.staleFailedTag;
+    if (localLogsOnly()) return dict.statusLocal;
+    return pState?.detected_path ? dict.staleAge : dict.staleCliMissingTag;
+  }
+
   function isProviderQuotaStale(pState) {
     if (!pState || !pState.snapshot || pState.refreshing || isProviderNeedsLogin(pState)) {
       return false;
@@ -2165,11 +2404,18 @@
     if (isLocalTokenOnlyMode(pState.snapshot) && !pState.last_error) {
       return false;
     }
-    return Boolean(pState.last_error || !pState.detected_path);
+    const now = Date.now();
+    const fetched = Date.parse(pState.snapshot.fetched_at);
+    const expired = (pState.snapshot.groups || []).some((group) =>
+      [group.weekly, group.five_hour].some((slot) => slot?.cycle?.end_ms > 0 && slot.cycle.end_ms <= now)
+    );
+    return Boolean(localLogsOnly() || pState.last_error || !pState.detected_path || expired
+      || !Number.isFinite(fetched) || now - fetched > 6 * 3600_000);
   }
 
   function getProviderStaleReason(pState, meta, dict) {
     if (pState?.last_error) return String(pState.last_error);
+    if (localLogsOnly() || pState?.detected_path) return staleQuotaTag(pState, dict);
     return dict.staleMissingCliHint(meta.cliName);
   }
 
@@ -2179,14 +2425,14 @@
     const lastRel = iso ? formatRelativeTime(iso) : "";
     return lastTime
       ? dict.staleGaugeFoot(`${lastTime} (${lastRel})`)
-      : `${dict.kpiStale} · ${pState?.last_error ? dict.staleFailedTag : dict.staleCliMissingTag}`;
+      : `${dict.kpiStale} · ${staleQuotaTag(pState, dict)}`;
   }
 
   function formatPoolsStaleBannerText(pState, dict) {
     const iso = pState?.snapshot?.fetched_at;
     const lastTime = iso ? formatLastSuccessTimestamp(iso) : "";
     const lastRel = iso ? formatRelativeTime(iso) : "";
-    const failTag = pState?.last_error ? dict.staleFailedTag : dict.staleCliMissingTag;
+    const failTag = staleQuotaTag(pState, dict);
     return lastTime
       ? `${dict.staleGaugeFoot(`${lastTime} (${lastRel})`)} · ${failTag}`
       : `${dict.kpiStale} · ${failTag}`;
@@ -2535,7 +2781,10 @@
     $("nav-settings-label").textContent = dict.navSettings;
 
     const reqScopeAllLbl = $("req-scope-all-label");
-    if (reqScopeAllLbl) reqScopeAllLbl.textContent = dict.reqScopeAll;
+    if (reqScopeAllLbl) {
+      reqScopeAllLbl.textContent = dict.reqScopeAll;
+      reqScopeAllLbl.title = dict.scopeAllLogs;
+    }
     const rrToday = $("req-range-today");
     if (rrToday) rrToday.textContent = dict.reqRangeToday;
     const rr24h = $("req-range-24h");
@@ -2544,6 +2793,8 @@
     if (rr7d) rr7d.textContent = dict.reqRange7d;
     const rr30d = $("req-range-30d");
     if (rr30d) rr30d.textContent = dict.reqRange30d;
+    const rrCycle = $("req-range-cycle");
+    if (rrCycle) rrCycle.textContent = dict.quotaCycleRange;
     const rmE2e = $("req-mode-e2e");
     if (rmE2e) {
       rmE2e.textContent = dict.reqModeE2e;
@@ -2642,6 +2893,7 @@
     setText("opt-refresh-fixed-30", dict.refreshOptFixed(30));
     setText("opt-refresh-fixed-60", dict.refreshOptFixed(60));
     setText("opt-refresh-manual", dict.refreshOptManual);
+    setText("opt-refresh-local", dict.refreshOptLocal);
     if (!state.view) {
       const defMeta = getRandomTierMeta("balanced");
       setText("help-refresh", dict.helpRefreshRandomShort(defMeta.base, defMeta.idleMax));
@@ -2996,7 +3248,7 @@
         } else if (planInfo) {
           subEl.textContent = planInfo.label;
         } else if (!detected) {
-          subEl.textContent = dict.sidebarNotInstalledSub;
+          subEl.textContent = localLogsOnly() ? dict.refreshOptLocal : dict.sidebarNotInstalledSub;
         } else if (summary) {
           subEl.textContent =
             summary.windowKind === "5h"
@@ -3029,7 +3281,7 @@
         ? `${meta.name} (${pState.detected_path})`
         : isLocalTokenOnlyMode(pState?.snapshot)
           ? `${meta.name} · ${meta.poolsBadge} (${meta.logHint})`
-          : `${meta.name} · ${dict.cliNotDetected}`;
+          : `${meta.name} · ${localLogsOnly() ? dict.refreshOptLocal : dict.cliNotDetected}`;
       const staleTimeNote =
         staleQuota && pState?.snapshot?.fetched_at
           ? ` · ${dict.lastSuccessPrefix(formatLastSuccessTimestamp(pState.snapshot.fetched_at))}`
@@ -3196,6 +3448,7 @@
     }
 
     const healthy =
+      !isProviderQuotaStale(pState) &&
       !pState?.last_error &&
       !pState?.refreshing &&
       (!!pState?.detected_path || isLocalTokenOnlyMode(effectiveSnap));
@@ -3210,6 +3463,9 @@
     const wkPct = primary?.weekly?.remaining_percent;
     const rangeData = getActiveRangeData();
     const totals = getSourceTotals(rangeData);
+    const showCycle = state.quotaCycleMode && state.activeView === "overview";
+    const cycleUsage = showCycle ? getQuotaCycleAnalytics(currentQuotaCycleReport()) : null;
+    const heroTotals = showCycle ? cycleUsage.summary?.totals : totals;
     const balInfo = getMinimaxBalanceInfo(effectiveSnap);
     const isLocalOnly = isLocalTokenOnlyMode(effectiveSnap);
     const isMinimaxNo5h =
@@ -3222,15 +3478,15 @@
         : staleReason;
     const quotaLoading = !!(pState?.refreshing && !primary && !balInfo && !isLocalOnly);
     const activeScanning = isActiveRangeScanning();
-    const tokenLoading = !!(
+    const tokenLoading = !showCycle && !!(
       activeScanning &&
       !totals &&
       (state.tokenRange === "last_180d" || state.showTokenLoading)
     );
 
-    const tokVal = totals
-      ? formatTokens(totals.total_tokens)
-      : activeScanning
+    const tokVal = heroTotals
+      ? `${cycleUsage?.partial ? "≥" : ""}${formatTokens(heroTotals.total_tokens)}`
+      : (showCycle ? state.quotaCycleLoadingKey : activeScanning)
         ? "…"
         : "--";
 
@@ -3373,7 +3629,7 @@
           <div class="kpi-val-row">
             ${tokValRowHtml}
           </div>
-          <span class="kpi-label">${escapeHtml(dict.kpiTokens(getRangeLabel(state.tokenRange)))}</span>
+          <span class="kpi-label">${escapeHtml(cycleUsage?.all ? dict.quotaCycleCombined : dict.kpiTokens(showCycle ? dict.quotaCycleRange : getRangeLabel(state.tokenRange)))}</span>
         </div>
       </div>
     `;
@@ -3562,6 +3818,12 @@
     }
 
     // Case 2: CLI not installed & no cached quota
+    if (!primary && localLogsOnly()) {
+      state.lastGaugePct = null;
+      card.innerHTML = `<div class="card-head"><h2 class="card-title">${escapeHtml(dict.refreshOptLocal)}</h2></div>
+        <div class="gauge-empty">${escapeHtml(dict.helpRefreshLocalShort)}</div>`;
+      return;
+    }
     if (!primary && !pState?.detected_path) {
       state.lastGaugePct = null;
       const guidance = getCliNotFoundGuidance(activePid, meta, dict);
@@ -3827,7 +4089,7 @@
     } else if (isLocalTokenOnlyMode(snap)) {
       badgeText = dict.obsidianLocalOnly;
     } else if (!pState?.detected_path) {
-      badgeText = dict.obsidianNotInstalled;
+      badgeText = localLogsOnly() ? dict.refreshOptLocal : dict.obsidianNotInstalled;
     }
 
     const poolRows = groups.slice(0, 2).map((g) => {
@@ -3880,7 +4142,7 @@
             : isLocalTokenOnlyMode(snap)
               ? getLocalOnlySub(activePid, dict)
               : !pState?.detected_path
-                ? dict.obsidianNotInstalledSub
+                ? (localLogsOnly() ? dict.statusLocal : dict.obsidianNotInstalledSub)
                 : dict.obsidianReady;
       bodyHtml = `
         <div class="obsidian-pools">
@@ -4026,9 +4288,8 @@
     return "hit-low";
   }
 
-  function buildModelUsageSeries(rangeData, sourceTotals) {
+  function buildModelUsageSeries(rangeData, sourceTotals, effectiveSrc = getEffectiveTokenSource(), showSources = false) {
     if (!rangeData) return [];
-    const effectiveSrc = getEffectiveTokenSource();
     const rawModels = rangeData.models || [];
     const filtered =
       effectiveSrc === "all"
@@ -4047,10 +4308,11 @@
       const mt = m.totals || {};
       const hitPct = computeCacheHitRate(mt);
       const tokTotal = mt.total_tokens || 0;
+      const title = showSources ? `${m.model} · ${getProviderMeta(m.source).shortName}` : m.model;
       return {
         label: formatShortModelAxisLabel(m.model),
-        detail: m.model,
-        title: m.model,
+        detail: title,
+        title,
         value: tokTotal,
         cacheHitPct: hitPct,
         sharePct: grandTotal > 0 ? (tokTotal / grandTotal) * 100 : 0,
@@ -4344,7 +4606,7 @@
       let valOnlyActive = false;
       if (isModelMode) {
         valLabelText = item.value > 0 ? formatTokens(item.value) : "0";
-      } else if (state.tokenRange === "today") {
+      } else if (opts.cycle || state.tokenRange === "today") {
         valLabelText = item.value > 0 ? formatTokens(item.value) : "0";
       } else if (state.tokenRange === "last_7d" || state.tokenRange === "last_180d") {
         valLabelText = item.value > 0 ? formatAxisTokens(item.value) : "";
@@ -4361,7 +4623,7 @@
       barsSvg += `
         <g class="bar-hit ${isSelected ? "selected" : ""}" data-bar-idx="${i}">
           <rect x="${(cx - slotW / 2).toFixed(1)}" y="${padT - 12}" width="${slotW.toFixed(1)}" height="${plotH + padB + 12}" fill="transparent" />
-          <rect class="bar-shape ${barStateClass} ${animateBars ? "bar-rise" : ""}" style="--bar-idx:${i}" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="${rx}" ry="${rx}"${fillAttr} />
+          <rect class="bar-shape ${barStateClass} ${item.partial ? "chart-bar-partial" : ""} ${animateBars ? "bar-rise" : ""}" style="--bar-idx:${i}" x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="${rx}" ry="${rx}"${fillAttr} />
           ${valLabelSvg}
           <text class="bar-label chart-bar-label ${item.isToday ? "is-today" : ""} ${isSelected ? "is-selected" : ""}" x="${cx.toFixed(1)}" y="${H - 5}" text-anchor="middle" font-size="${fontSize}">${escapeHtml(item.label)}</text>
         </g>
@@ -4370,7 +4632,7 @@
 
     let avgLineBgSvg = "";
     let avgPillOverlaySvg = "";
-    if (!isModelMode && avgVal > 0 && state.tokenRange !== "today") {
+    if (!isModelMode && avgVal > 0 && (opts.cycle || state.tokenRange !== "today")) {
       const avgY = Math.max(
         padT + 11,
         Math.min(padT + plotH - 12, padT + plotH - (avgVal / maxVal) * plotH)
@@ -4401,12 +4663,15 @@
     `;
   }
 
-  function buildSourceTabsHtml(rangeData) {
+  function buildSourceTabsHtml(rangeData, cycleMode = false) {
     const dict = t();
     const activePid = getActiveProvider();
     const effectiveSrc = getEffectiveTokenSource();
 
     const makeTooltip = (label, key) => {
+      if (cycleMode && key !== "all" && !QUOTA_CYCLE_PROVIDERS.includes(key)) {
+        return `${label} · ${dict.quotaCycleOther}`;
+      }
       const st = getSourceTotalsByKey(rangeData, key);
       if (!st) return label;
       return `${label}: ${formatTokens(st.total_tokens)} (${dict.turnsCount(st.turns)})`;
@@ -4464,7 +4729,7 @@
     }
 
     const meta = getProviderMeta(activePid);
-    const sessCount = getProviderSessionCount(state.tokenReport, activePid);
+    const sessCount = cycleMode ? 0 : getProviderSessionCount(state.tokenReport, activePid);
     const hintText = sessCount
       ? `${meta.logHint} · ${dict.sessionsCount(sessCount)}`
       : meta.logHint;
@@ -4643,18 +4908,278 @@
     `;
   }
 
+  const QUOTA_CYCLE_PROVIDERS = ["antigravity", "codex", "claude", "grok", "kimi", "minimax"];
+
+  function quotaCycleSource() {
+    const source = getEffectiveTokenSource();
+    return source === "all" && state.tokenScope === "current" ? getActiveProvider() : source;
+  }
+
+  function quotaCycleSelections(source) {
+    const providers = source === "all"
+      ? QUOTA_CYCLE_PROVIDERS.filter((p) => !getHiddenProviders().includes(p)
+        || getProviderState(state.view, p)?.snapshot
+        || getSourceTotalsByKey(state.tokenReport?.last_7d, p)?.total_tokens > 0)
+      : QUOTA_CYCLE_PROVIDERS.includes(source) ? [source] : [];
+    return providers.map((provider) => source === "all"
+      ? { provider } : { provider, ...state.quotaCycleChoices.get(provider) });
+  }
+
+  function quotaCycleRequest() {
+    const source = quotaCycleSource();
+    const selections = quotaCycleSelections(source);
+    const snapshots = selections.map(({ provider }) => getProviderState(state.view, provider)?.snapshot);
+    const scopeKey = JSON.stringify([source, selections, snapshots.map((s) => s?.account_observed_since_ms)]);
+    const key = JSON.stringify([scopeKey, state.priceStatus?.revision, snapshots.map((s) => s?.fetched_at)]);
+    return { key, scopeKey, selections };
+  }
+
+  function currentQuotaCycleReport() {
+    const result = state.quotaCycleReport;
+    return result?.scopeKey === quotaCycleRequest().scopeKey ? result : null;
+  }
+
+  function currentQuotaCycleEntry() {
+    return currentQuotaCycleReport()?.rows.find((row) => row.provider === quotaCycleSource());
+  }
+
+  async function loadQuotaCycleUsage(force = false) {
+    if (!state.quotaCycleMode || state.activeView !== "overview") return;
+    const { key, scopeKey, selections } = quotaCycleRequest();
+    const current = currentQuotaCycleReport();
+    const now = Date.now();
+    const cycleEnded = current?.rows.some((row) => row.status === "ready" && row.cycle?.end_ms <= now);
+    if (!force && (state.quotaCycleLoadingKey === key || (current?.key === key && now - current.at < 30_000 && !cycleEnded))) return;
+    const seq = ++state.quotaCycleSeq;
+    state.quotaCycleLoadingKey = key;
+    clearTimeout(state.quotaCycleTimer);
+    let rows = [];
+    let combined = null;
+    let error = false;
+    try {
+      if (selections.length) ({ rows, combined } = await invoke("get_quota_cycle_usage", { selections, force }));
+    } catch (_) {
+      error = true;
+    }
+    if (seq !== state.quotaCycleSeq) return;
+    state.quotaCycleLoadingKey = "";
+    if (!state.quotaCycleMode || quotaCycleRequest().key !== key) return;
+    state.quotaCycleReport = { key, scopeKey, rows, combined, error, at: Date.now() };
+    if (state.activeView === "overview") {
+      renderAnalyticsCard();
+      if (state.view) renderHeroRibbon(state.view);
+    }
+    if (selections.length) {
+      const upcoming = rows.filter((row) => row.status === "ready" && row.cycle?.end_ms > Date.now())
+        .map((row) => row.cycle.end_ms - Date.now());
+      state.quotaCycleTimer = setTimeout(() => loadQuotaCycleUsage(), Math.max(1000, Math.min(30_000, ...upcoming)));
+    }
+  }
+
+  function formatQuotaCycleTime(ms, timeOnly = false) {
+    if (!Number.isFinite(ms)) return "—";
+    return new Intl.DateTimeFormat(state.lang === "zh" ? "zh-CN" : "en-GB", {
+      ...(timeOnly ? {} : { month: "numeric", day: "numeric" }),
+      hour: "2-digit", minute: "2-digit", hour12: false,
+    }).format(ms);
+  }
+
+  function quotaCycleWindowLabel(option, dict) {
+    const duration = option.duration_ms;
+    if (duration == null) return dict.quotaCycleUnknownWindow;
+    if (duration >= 6.95 * 86_400_000 && duration <= 7.05 * 86_400_000) return dict.quotaCycleWeek;
+    return duration >= 86_400_000
+      ? dict.quotaCycleDays(Math.round(duration / 86_400_000))
+      : dict.quotaCycleHours(Math.round(duration / 360_000) / 10);
+  }
+
+  function quotaCycleBoundary(entry, dict, showCutoff = false) {
+    const cycle = entry?.cycle;
+    if (!cycle) return "";
+    if (cycle.kind === "reset_only") return dict.quotaCycleResetAt(formatQuotaCycleTime(cycle.end_ms));
+    const start = formatQuotaCycleTime(entry.start_ms);
+    if (cycle.kind === "rolling") return `${start} – ${formatQuotaCycleTime(entry.through_ms)} · ${dict.quotaCycleRolling}`;
+    const end = formatQuotaCycleTime(cycle.end_ms);
+    if (showCutoff && entry.status === "ready") {
+      return `${cycle.inferred_start ? "≈" : ""}${start} – ${formatQuotaCycleTime(entry.through_ms)} · ${dict.quotaCycleResetAt(end)}`;
+    }
+    return `${cycle.inferred_start ? "≈" : ""}${start} – ${end}`;
+  }
+
+  function renderAnalyticsEstimate(totals, dict, lowerBound = false) {
+    if (!totals) return "";
+    const api = formatApiEstimate(totals.api_estimate, totals.turns, dict, lowerBound);
+    return `<span class="analytics-api-estimate" title="${escapeHtml(api.detail)}">
+      <span>${escapeHtml(dict.apiEstimate)}</span>
+      <span class="analytics-api-values">${api.amounts.map((amount) =>
+        `<strong>${escapeHtml(amount === "—" && totals.turns > 0 ? dict.analyticsPriceUnpriced : amount)}</strong>`).join("")}</span>
+      ${api.coverage ? `<span class="api-estimate-coverage">${escapeHtml(api.coverage)}</span>` : ""}
+    </span>`;
+  }
+
+  function quotaUsageIsPartial(entry) {
+    return Boolean(entry?.history_partial || entry?.account_partial || entry?.unassigned_requests);
+  }
+
+  function getQuotaCycleAnalytics(result) {
+    const source = quotaCycleSource();
+    const rows = result?.rows || [];
+    if (source !== "all") {
+      const entry = rows.find((row) => row.provider === source);
+      return { entry, summary: entry?.summary, partial: quotaUsageIsPartial(entry) };
+    }
+    const included = rows.filter((row) => row.status === "ready" && row.summary);
+    const excluded = result && !result.error
+      ? rows.filter((row) => !included.includes(row)).map((row) => row.provider)
+      : [];
+    const withoutCycle = [...PROVIDERS, "gemini"].filter((provider) =>
+      !QUOTA_CYCLE_PROVIDERS.includes(provider)
+      && getSourceTotalsByKey(state.tokenReport?.last_7d, provider)?.total_tokens > 0
+    );
+    return {
+      all: true,
+      included,
+      excluded,
+      withoutCycle,
+      summary: result?.combined || (rows.length === 1 ? included[0]?.summary : null),
+      partial: excluded.length > 0 || included.some(quotaUsageIsPartial),
+    };
+  }
+
+  function quotaCycleSourceLabel(provider, dict) {
+    return provider === "gemini" ? dict.srcGeminiFull : getProviderMeta(provider).shortName;
+  }
+
+  function quotaCycleSelectionLabel(row, dict) {
+    if (!row.selected) return dict.quotaCycleOther;
+    const window = quotaCycleWindowLabel(row.selected, dict);
+    return row.options.some((option) => option.group !== row.selected.group)
+      ? `${row.selected.name} · ${window}` : window;
+  }
+
+  function renderQuotaCycleOverview(result, dict, open) {
+    if (!result?.rows.length) return "";
+    return `<details class="cycle-details"${open ? " open" : ""}>
+      <summary>${escapeHtml(dict.quotaCycleAll)}</summary>
+      <div class="cycle-overview">
+      ${result.rows.map((row) => `<button type="button" class="cycle-overview-row" data-cycle-source="${escapeHtml(row.provider)}">
+        <span class="cycle-overview-name"><strong>${escapeHtml(getProviderMeta(row.provider).shortName)}</strong>
+          <span>${escapeHtml(quotaCycleSelectionLabel(row, dict))}</span></span>
+        <span class="cycle-overview-boundary">${escapeHtml(quotaCycleBoundary(row, dict) || dict.quotaCycleUnavailable)}${row.status === "ended" ? `<small>${escapeHtml(dict.quotaCycleEnded)}</small>` : ""}${row.history_partial || row.account_partial ? `<small>${escapeHtml(row.history_partial ? dict.quotaCyclePartial : dict.quotaCycleAccountPartial)}</small>` : ""}</span>
+        <strong class="cycle-overview-tokens">${escapeHtml(row.summary ? `${quotaUsageIsPartial(row) ? "≥" : ""}${formatTokens(row.summary.totals.total_tokens)}` : "—")}</strong>
+        ${renderAnalyticsEstimate(row.summary?.totals, dict, quotaUsageIsPartial(row))}
+      </button>`).join("")}
+      </div>
+    </details>`;
+  }
+
+  function renderQuotaCycleNotes(usage, dict) {
+    const rows = usage.all ? usage.included : usage.entry ? [usage.entry] : [];
+    const unassigned = rows.reduce((count, row) => count + (row.unassigned_requests || 0), 0);
+    const excluded = usage.excluded?.map((provider) => quotaCycleSourceLabel(provider, dict)).join(" · ");
+    const withoutCycle = usage.withoutCycle?.map((provider) => quotaCycleSourceLabel(provider, dict)).join(" · ");
+    return `<div class="cycle-local-note">${escapeHtml(dict.quotaCycleScope)}
+      ${rows.some((row) => row.history_partial) ? `<span>${escapeHtml(dict.quotaCyclePartial)}</span>` : ""}
+      ${rows.some((row) => row.account_partial) ? `<span>${escapeHtml(dict.quotaCycleAccountPartial)}</span>` : ""}
+      ${unassigned ? `<span>${escapeHtml(dict.quotaCycleUnassigned(unassigned))}</span>` : ""}
+      ${excluded ? `<span>${escapeHtml(dict.quotaCycleExcluded(excluded))}</span>` : ""}
+      ${withoutCycle ? `<span>${escapeHtml(`${dict.quotaCycleOther} · ${withoutCycle}`)}</span>` : ""}
+    </div>`;
+  }
+
+  function renderQuotaCycleControls(entry, dict) {
+    if (!entry) return "";
+    const provider = entry.provider;
+    const options = entry.options || [];
+    const groups = new Map(options.map((option) => [option.group, option.name]));
+    const selected = entry.selected;
+    const groupOptions = options.filter((option) => option.group === selected?.group);
+    const boundary = quotaCycleBoundary(entry, dict, true);
+    const proof = entry.status === "ended" ? dict.quotaCycleEnded
+      : ["rolling", "reset_only"].includes(entry.cycle?.kind) ? ""
+      : entry.cycle?.inferred_start ? dict.quotaCycleInferred : boundary ? dict.quotaCycleObserved : "";
+    const precision = entry.cycle?.precision_ms || 0;
+    const precisionUnit = precision >= 3_600_000 ? "hour" : precision >= 60_000 ? "minute" : "second";
+    const precisionValue = precision / ({ hour: 3_600_000, minute: 60_000, second: 1000 }[precisionUnit]);
+    const precisionText = new Intl.NumberFormat(state.lang === "zh" ? "zh-CN" : "en-US", { style: "unit", unit: precisionUnit }).format(precisionValue);
+    return `<div class="cycle-controls">
+      <div class="cycle-controls-top">
+        <strong>${escapeHtml(getProviderMeta(provider).shortName)}</strong>
+        ${groups.size > 1 ? `<select class="cycle-group-select" data-cycle-group aria-label="${escapeHtml(dict.quotaCycleGroup)}">
+          ${[...groups].map(([id, name]) => `<option value="${id}"${id === selected?.group ? " selected" : ""}>${escapeHtml(name)}</option>`).join("")}</select>` : ""}
+        ${groupOptions.length > 1 ? `<div class="cycle-window-pills">${groupOptions.map((option) =>
+          `<button type="button" class="scope-link-btn ${option.slot === selected?.slot ? "active" : ""}" data-cycle-slot="${option.slot}" aria-pressed="${option.slot === selected?.slot}">${escapeHtml(quotaCycleWindowLabel(option, dict))}</button>`).join("")}</div>`
+          : selected ? `<span>${escapeHtml(quotaCycleWindowLabel(selected, dict))}</span>` : ""}
+        ${["ended", "unavailable", "outside_history", "account_changed", "pending"].includes(entry.status) ? `<button type="button" class="scope-link-btn" data-cycle-refresh="${escapeHtml(provider)}">${escapeHtml(dict.quotaCycleRefresh)}</button>` : ""}
+      </div>
+      ${boundary ? `<div class="cycle-controls-boundary" title="${escapeHtml(precision ? `±${precisionText}` : proof)}"><span>${escapeHtml(boundary)}</span><small>${escapeHtml(proof)}</small></div>` : ""}
+    </div>`;
+  }
+
+  function buildQuotaCycleSeries(usage, dict) {
+    const hours = usage.entry?.hourly || [];
+    const buckets = hours.length ? hours : usage.summary.daily;
+    const rows = usage.all ? usage.included : [usage.entry];
+    const series = [];
+    const chunk = Math.max(1, Math.ceil(buckets.length / 8));
+    for (let i = 0; i < buckets.length; i += chunk) {
+      const slice = buckets.slice(i, i + chunk);
+      const stamp = (bucket) => hours.length ? formatQuotaCycleTime(bucket.start_ms, true) : bucket.date.slice(5).replace("-", "/");
+      const label = stamp(slice[0]);
+      const detail = slice.length > 1 ? `${label} – ${stamp(slice.at(-1))}` : label;
+      const stats = sumCycleBucketTotals(slice);
+      const start = hours.length ? slice[0].start_ms : new Date(`${slice[0].date}T00:00:00`).getTime();
+      const last = slice.at(-1);
+      const end = hours.length ? last.start_ms + 3_600_000
+        : new Date(`${last.date}T24:00:00`).getTime();
+      const overlapping = rows.filter((row) => row.through_ms > start && row.covered_start_ms < end);
+      const partial = overlapping.filter((row) => row.covered_start_ms > start || row.through_ms < end);
+      const notes = [];
+      if (usage.all) notes.push(dict.quotaCycleBucketCoverage(overlapping.length, rows.length));
+      if (partial.length) notes.push(dict.quotaCycleBucketPartial(partial.map((row) => quotaCycleSourceLabel(row.provider, dict)).join(" · ")));
+      const breakdown = usage.all ? overlapping.map((row) => ({
+        label: quotaCycleSourceLabel(row.provider, dict),
+        value: slice.reduce((sum, day) => sum + (day[`${row.provider}_tokens`] || 0), 0),
+      })).filter((item) => item.value > 0).sort((a, b) => b.value - a.value).slice(0, 3) : [];
+      series.push({
+        label, detail, title: detail, value: stats.total_tokens, stats, cacheHitPct: computeCacheHitRate(stats),
+        breakdown, coverage: notes.join(" · "), partial: partial.length > 0,
+      });
+    }
+    const total = usage.summary.totals.total_tokens;
+    return series.map((point) => ({ ...point, sharePct: total > 0 ? point.value * 100 / total : 0 }));
+  }
+
+  function sumCycleBucketTotals(buckets) {
+    const stats = {};
+    for (const key of ["input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens", "total_tokens", "turns"]) {
+      stats[key] = buckets.reduce((sum, bucket) => sum + (bucket.totals?.[key] || 0), 0);
+    }
+    return stats;
+  }
+
   function renderAnalyticsCard() {
     const dict = t();
     const card = $("analytics-card");
-    const rangeData = getActiveRangeData();
-    const totals = getSourceTotals(rangeData);
+    const cycleMode = state.quotaCycleMode;
+    card.classList.toggle("is-quota-cycle", cycleMode);
+    if (cycleMode) void loadQuotaCycleUsage();
+    const cycleResult = cycleMode ? currentQuotaCycleReport() : null;
+    const cycleUsage = cycleMode ? getQuotaCycleAnalytics(cycleResult) : null;
+    const cycleEntry = cycleUsage?.entry;
+    const rangeData = cycleMode ? cycleUsage.summary : getActiveRangeData();
+    const totals = cycleMode ? rangeData?.totals : getSourceTotals(rangeData);
+    const cycleFooter = cycleMode && cycleResult && !cycleResult.error
+      ? renderQuotaCycleNotes(cycleUsage, dict)
+        + (cycleUsage.all ? renderQuotaCycleOverview(cycleResult, dict, card.querySelector(".cycle-details[open]")) : "")
+      : "";
     const isModelMode = state.tokenChartMode === "models";
     const metricLabel =
-      state.tokenRange === "today"
+      !cycleMode && state.tokenRange === "today"
         ? dict.chartMetricBreakdown
         : dict.chartMetricTotal;
 
-    const scanBarHtml = isActiveRangeScanning()
+    const scanBarHtml = (cycleMode ? Boolean(state.quotaCycleLoadingKey) : isActiveRangeScanning())
       ? `<div class="card-scan-bar" aria-hidden="true"></div>`
       : "";
 
@@ -4670,23 +5195,38 @@
         </div>
         <div class="analytics-head-controls">
           <div class="chart-mode-pills" role="radiogroup">
-            <button type="button" class="chart-mode-btn ${!isModelMode ? "active" : ""}" data-chart-mode="usage" aria-checked="${!isModelMode}">${escapeHtml(state.tokenRange === "today" ? dict.chartModeBreakdown : dict.chartModeTrend)}</button>
+            <button type="button" class="chart-mode-btn ${!isModelMode ? "active" : ""}" data-chart-mode="usage" aria-checked="${!isModelMode}">${escapeHtml(!cycleMode && state.tokenRange === "today" ? dict.chartModeBreakdown : dict.chartModeTrend)}</button>
             <button type="button" class="chart-mode-btn ${isModelMode ? "active" : ""}" data-chart-mode="models" aria-checked="${isModelMode}">${escapeHtml(dict.chartModeModels)}</button>
           </div>
           <div class="range-pills" role="radiogroup">
             <span class="seg-thumb light" aria-hidden="true"></span>
-            <button type="button" class="range-btn ${state.tokenRange === "today" ? "active" : ""}" data-range="today">${escapeHtml(dict.rangeToday)}</button>
-            <button type="button" class="range-btn ${state.tokenRange === "last_7d" ? "active" : ""}" data-range="last_7d">${escapeHtml(dict.range7d)}</button>
-            <button type="button" class="range-btn ${state.tokenRange === "last_30d" ? "active" : ""}" data-range="last_30d">${escapeHtml(dict.range30d)}</button>
-            <button type="button" class="range-btn ${state.tokenRange === "last_180d" ? "active" : ""}" data-range="last_180d">${escapeHtml(dict.range180d)}</button>
+            <button type="button" class="range-btn ${!cycleMode && state.tokenRange === "today" ? "active" : ""}" data-range="today">${escapeHtml(dict.rangeToday)}</button>
+            <button type="button" class="range-btn ${!cycleMode && state.tokenRange === "last_7d" ? "active" : ""}" data-range="last_7d">${escapeHtml(dict.range7d)}</button>
+            <button type="button" class="range-btn ${!cycleMode && state.tokenRange === "last_30d" ? "active" : ""}" data-range="last_30d">${escapeHtml(dict.range30d)}</button>
+            <button type="button" class="range-btn ${!cycleMode && state.tokenRange === "last_180d" ? "active" : ""}" data-range="last_180d">${escapeHtml(dict.range180d)}</button>
+            <button type="button" class="range-btn ${cycleMode ? "active" : ""}" data-range="quota_cycle" aria-pressed="${cycleMode}">${escapeHtml(dict.quotaCycleRange)}</button>
           </div>
         </div>
       </div>
 
-      ${buildSourceTabsHtml(rangeData)}
+      ${buildSourceTabsHtml(rangeData, cycleMode)}
+      ${cycleMode ? renderQuotaCycleControls(cycleEntry, dict) : ""}
     `;
 
-    if (isActiveRangeLoading()) {
+    if (cycleMode && (!totals || totals.total_tokens === 0)) {
+      const message = cycleResult?.error ? dict.quotaCycleFetchError
+        : !cycleResult ? dict.quotaCycleLoad
+        : cycleEntry?.status === "outside_history" ? dict.quotaCycleNoHistory
+        : cycleEntry?.status === "account_changed" ? dict.quotaCycleBeforeAccount
+        : cycleEntry?.status === "pending" ? dict.quotaCyclePending
+        : totals ? dict.quotaCycleNoLogs : dict.quotaCycleUnavailable;
+      card.innerHTML = `${headerHtml}<div class="inline-state-box">${escapeHtml(message)}</div>${cycleFooter}`;
+      state.currentSeries = [];
+      wireAnalyticsControls(card);
+      return;
+    }
+
+    if (!cycleMode && isActiveRangeLoading()) {
       card.innerHTML = `
         ${headerHtml}
         ${buildAnalyticsSkeletonHtml(dict, metricLabel)}
@@ -4740,13 +5280,13 @@
     const overallHitTone = getHitToneClass(overallHitPct);
     const todayTotalsForSource = getSourceTotals(state.tokenReport?.today);
     const showTodayChip =
-      state.tokenRange !== "today" &&
+      !cycleMode && state.tokenRange !== "today" &&
       todayTotalsForSource &&
       (todayTotalsForSource.total_tokens || 0) > 0;
 
     const series = isModelMode
-      ? buildModelUsageSeries(rangeData, totals)
-      : buildChartSeries(rangeData, totals);
+      ? buildModelUsageSeries(rangeData, totals, cycleMode ? "all" : getEffectiveTokenSource(), cycleUsage?.all)
+      : cycleMode ? buildQuotaCycleSeries(cycleUsage, dict) : buildChartSeries(rangeData, totals);
 
     if (isModelMode && !series.length) {
       card.innerHTML = `
@@ -4754,6 +5294,7 @@
         <div class="inline-state-box">
           <span>${escapeHtml(dict.chartModelsEmpty)}</span>
         </div>
+        ${cycleFooter}
       `;
       state.currentSeries = [];
       wireAnalyticsControls(card);
@@ -4773,7 +5314,7 @@
       total: series.reduce((acc, item) => acc + item.value, 0),
       avgVal,
       peakIdx,
-      isToday: !isModelMode && state.tokenRange === "today",
+      isToday: !cycleMode && !isModelMode && state.tokenRange === "today",
       isModelMode,
       overallHitPct,
     };
@@ -4803,19 +5344,23 @@
       : `<span class="chart-selected-readout">${escapeHtml(
           `${selectedItem.detail} · ${formatTokens(selectedItem.value)}`
         )}</span>`;
+    const cycleWindows = cycleUsage?.all ? cycleUsage.included.map((row) =>
+      `${quotaCycleSourceLabel(row.provider, dict)} · ${quotaCycleSelectionLabel(row, dict)} · ${quotaCycleBoundary(row, dict)}`
+    ).join("\n") : "";
 
     const pillTotals =
       isModelMode && selectedItem?.stats ? selectedItem.stats : totals;
-
     card.innerHTML = `
       ${headerHtml}
 
       <div class="chart-subbar ${fadeClass}">
         <div class="chart-legend-left">
           <span class="legend-sq"></span>
-          <span class="chart-hero-total">${escapeHtml(formatTokens(totals.total_tokens))}</span>
+          <span class="chart-hero-total"${cycleUsage?.all ? ` title="${escapeHtml(dict.quotaCycleCombined)}"` : ""}>${escapeHtml(`${cycleUsage?.partial ? "≥" : ""}${formatTokens(totals.total_tokens)}`)}</span>
           ${leftMetaChipHtml}
+          ${cycleWindows ? `<span class="chart-metric-chip cycle-window-chip" title="${escapeHtml(cycleWindows)}">${escapeHtml(dict.quotaCycleDifferentWindows)}</span>` : ""}
         </div>
+        ${renderAnalyticsEstimate(totals, dict, cycleUsage?.partial)}
         ${rightHeroHtml}
       </div>
 
@@ -4824,7 +5369,7 @@
           series,
           selectedIdx,
           state.animateNextBars || state.justHydratedTokens,
-          { mode: isModelMode ? "models" : "usage", overallHitPct }
+          { mode: isModelMode ? "models" : "usage", overallHitPct, cycle: cycleMode }
         )}
         <div class="chart-hover-card" id="chart-hover-card" role="tooltip" aria-hidden="true"></div>
       </div>
@@ -4833,8 +5378,9 @@
         fadeClass,
         clickableCache: !isModelMode && overallHitPct != null,
       })}
+      ${cycleFooter}
       ${buildRetentionHintBarHtml(
-        state.tokenRange === "last_180d" && !isActiveRangeScanning()
+        !cycleMode && state.tokenRange === "last_180d" && !isActiveRangeScanning()
           ? getSmartRetentionNotice(
               getEffectiveRetentionScopeForOverview(),
               rangeData?.daily,
@@ -5000,6 +5546,7 @@
       ${cacheHitHtml}
       ${statsHtml}
       ${breakdownHtml}
+      ${item.coverage ? `<div class="chc-stats">${escapeHtml(item.coverage)}</div>` : ""}
     `;
   }
 
@@ -5026,7 +5573,7 @@
       );
     });
 
-    card.querySelectorAll(".scope-link-btn").forEach((btn) => {
+    card.querySelectorAll(".scope-link-btn[data-scope]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const nextScope = btn.dataset.scope;
         if (nextScope === state.tokenScope) return;
@@ -5070,13 +5617,54 @@
 
     card.querySelectorAll("[data-jump-range]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        setTokenRange(btn.dataset.jumpRange, rangePills, false);
+        setTokenRange(btn.dataset.jumpRange, rangePills);
       });
     });
 
     card.querySelectorAll(".range-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        setTokenRange(btn.dataset.range, rangePills, false);
+        setTokenRange(btn.dataset.range, rangePills);
+      });
+    });
+
+    card.querySelectorAll("[data-cycle-source]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const selected = currentQuotaCycleReport()?.rows.find((row) => row.provider === btn.dataset.cycleSource)?.selected;
+        if (selected) {
+          state.quotaCycleChoices.set(btn.dataset.cycleSource, { group: selected.group, group_name: selected.name, slot: selected.slot });
+        }
+        state.tokenSource = btn.dataset.cycleSource;
+        state.selectedBarIdx = null;
+        renderAnalyticsCard();
+        if (state.view) renderHeroRibbon(state.view);
+      });
+    });
+    card.querySelector("[data-cycle-group]")?.addEventListener("change", (event) => {
+      const group = Number(event.target.value);
+      const groupName = currentQuotaCycleEntry()?.options.find((option) => option.group === group)?.name;
+      state.quotaCycleChoices.set(quotaCycleSource(), { group, group_name: groupName });
+      state.selectedBarIdx = null;
+      renderAnalyticsCard();
+      if (state.view) renderHeroRibbon(state.view);
+    });
+    card.querySelectorAll("[data-cycle-slot]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const option = currentQuotaCycleEntry()?.selected;
+        state.quotaCycleChoices.set(quotaCycleSource(), { group: option?.group, group_name: option?.name, slot: btn.dataset.cycleSlot });
+        state.selectedBarIdx = null;
+        renderAnalyticsCard();
+        if (state.view) renderHeroRibbon(state.view);
+      });
+    });
+    card.querySelectorAll("[data-cycle-refresh]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          await invoke("refresh_quota", { provider: btn.dataset.cycleRefresh, force: true });
+          await loadQuotaCycleUsage(true);
+        } catch (_) {
+          btn.disabled = false;
+        }
       });
     });
 
@@ -5089,10 +5677,9 @@
         state.selectedBarIdx = null;
         state.animateNextBars = true;
         state.animateNextModels = true;
-        renderHeroRibbon(state.view);
         renderAnalyticsCard();
+        renderHeroRibbon(state.view);
         renderModelsView(state.view);
-        loadModelSpeedBadges(false);
       });
     });
 
@@ -5380,6 +5967,8 @@
     const groups = snap?.groups || [];
     const poolsRenderKey = JSON.stringify([
       state.lang,
+      localLogsOnly(),
+      isProviderQuotaStale(pState),
       activePid,
       !!pState?.refreshing,
       showNotFoundFeedback,
@@ -5476,6 +6065,10 @@
             <span>${escapeHtml(stateDesc)}</span>
           </div>
         `;
+      } else if (!groups.length && localLogsOnly()) {
+        poolsCard.innerHTML = `<div class="card-head">
+          <h2 class="card-title">${escapeHtml(dict.poolsCardTitle)}</h2>
+        </div><div class="inline-state-box">${escapeHtml(dict.helpRefreshLocalShort)}</div>`;
       } else if (!groups.length && !pState?.detected_path) {
         const guidance = getCliNotFoundGuidance(activePid, meta, dict);
         const installCmd = getProviderInstallCmd(meta);
@@ -5612,55 +6205,40 @@
       }
     }
 
-    // Right card: Top Models Leaderboard
-    const rangeData = getActiveRangeData();
-    const effectiveSrc = getEffectiveTokenSource();
-    const rawModels = rangeData?.models || [];
-    const filteredModels =
-      effectiveSrc === "all"
-        ? rawModels
-        : rawModels.filter((m) => String(m.source || "").toLowerCase() === effectiveSrc);
-    const models = filteredModels.slice(0, 8);
-    const scopeLabel =
-      effectiveSrc !== "all"
-        ? formatSourceShortTag(effectiveSrc)
-        : state.tokenScope === "all"
-          ? dict.leaderboardAllScope
-          : meta.shortName;
-
-    const activeTokenProv = getActiveTokenProviderArg();
-    const range180dScannedAt = state.token180dCache.get(activeTokenProv)?.scanned_at || "";
-    const activeScanning = isActiveRangeScanning();
-    const activeLoading = isActiveRangeLoading();
-    const leaderRetentionNotice =
-      state.tokenRange === "last_180d" && !activeScanning
-        ? getSmartRetentionNotice(
-            getEffectiveRetentionScopeForOverview(),
-            rangeData?.daily,
-            180
-          )
-        : null;
-    const leaderContextKey = `${activePid}|${state.tokenScope}|${state.tokenRange}|${effectiveSrc}`;
+    // The ranking follows the sidebar independently of the overview filter.
+    if (state.activeView !== "models") return;
+    const request = leaderboardRequest();
+    if (state.leaderLoading && state.leaderLoading !== request.key) {
+      state.leaderSeq += 1;
+      state.leaderLoading = "";
+    }
+    void loadLeaderboard();
+    const data = state.leaderData?.context === request.context && !leaderExpired(state.leaderData)
+      ? state.leaderData : null;
+    const rangeData = data?.summary;
+    const models = rangeData?.models || [];
+    const leaderTotals = rangeData?.totals;
+    const activeScanning = !!state.leaderLoading;
+    const activeLoading = activeScanning && !data;
+    const leaderRetentionNotice = request.range === "last_180d" && !activeScanning
+      ? getSmartRetentionNotice(request.provider, rangeData?.daily, 180) : null;
+    const byCost = state.leaderSort === "cost";
+    const leaderContextKey = JSON.stringify([request.context, state.leaderSort, state.leaderVendorsOpen]);
     const leaderRenderKey = JSON.stringify([
-      state.lang,
-      leaderContextKey,
-      activeScanning,
-      activeLoading,
-      !!state.tokenReport,
-      state.tokenReport?.scanned_at || "",
-      range180dScannedAt,
-      state.modelSpeedRangeLoaded,
-      state.modelSpeedModeLoaded,
-      state.modelSpeedHiddenKey,
-      state.modelSpeedLoadedAt,
-      state.modelSpeedMap.size,
-      leaderRetentionNotice
-        ? `${leaderRetentionNotice.scopeKey}:${leaderRetentionNotice.items.map((i) => i.id).join(",")}`
-        : "",
-      models,
+      state.lang, activePid, leaderContextKey, activeScanning, data?.seq, data?.speedsReady,
+      state.priceStatus?.sources?.length,
+      leaderRetentionNotice?.items.map((i) => i.id),
     ]);
+    const emptyText = data?.error ? dict.leaderError
+      : request.cycle && !rangeData?.active?.length
+        ? rangeData?.windows?.some((row) => row.status === "ended") ? dict.quotaCycleEnded : dict.leaderNoCycle
+        : state.leaderScope === "all" ? dict.leaderAllEmpty : dict.tokensEmpty;
 
     if (forceAnim || leaderRenderKey !== state.lastLeaderRenderKey) {
+      const restoreControl = leaderCard.contains(document.activeElement)
+        ? ["leaderScope", "leaderSort", "leaderVendors", "range"].find((key) => key in document.activeElement.dataset)
+        : null;
+      const restoreValue = restoreControl && document.activeElement.dataset[restoreControl];
       const prevScrollTop =
         leaderCard.dataset.contextKey === leaderContextKey
           ? leaderCard.querySelector(".scroll-stack")?.scrollTop || 0
@@ -5668,30 +6246,69 @@
       state.lastLeaderRenderKey = leaderRenderKey;
       leaderCard.dataset.contextKey = leaderContextKey;
 
-      const leaderRangePillsHtml = `
-        <div class="range-pills leader-range-pills" role="radiogroup" aria-label="Time Range">
-          <span class="seg-thumb light" aria-hidden="true"></span>
-          <button type="button" class="range-btn ${state.tokenRange === "today" ? "active" : ""}" data-range="today">${escapeHtml(dict.rangeToday)}</button>
-          <button type="button" class="range-btn ${state.tokenRange === "last_7d" ? "active" : ""}" data-range="last_7d">${escapeHtml(dict.range7d)}</button>
-          <button type="button" class="range-btn ${state.tokenRange === "last_30d" ? "active" : ""}" data-range="last_30d">${escapeHtml(dict.range30d)}</button>
-          <button type="button" class="range-btn ${state.tokenRange === "last_180d" ? "active" : ""}" data-range="last_180d">${escapeHtml(dict.range180d)}</button>
-        </div>
-      `;
-      const leaderScopeMetaHtml = activeScanning
-        ? `<span class="chip-scanning"><span class="scan-dot"></span><span>${escapeHtml(dict.updatingShort)}</span></span>`
-        : `<span class="leaderboard-scope-note" title="${escapeHtml(dict.leaderboardBadge(getRangeLabel(state.tokenRange), scopeLabel))}">${escapeHtml(dict.leaderboardScopeCompact(scopeLabel))}</span>`;
-
+      const ranges = [
+        ["today", dict.rangeToday], ["last_7d", dict.range7d], ["last_30d", dict.range30d],
+        ["last_180d", dict.range180d], ["quota_cycle", dict.leaderPeriod],
+      ];
       const leaderHeadHtml = `
         <div class="card-head">
           <div class="leaderboard-head-left">
             <h2 class="card-title">${escapeHtml(dict.leaderboardTitle)}</h2>
-            ${leaderScopeMetaHtml}
+            <div class="leader-scope" role="group" aria-label="${escapeHtml(dict.leaderScope)}">
+              ${[["current", meta.shortName], ["all", dict.leaderAll]].map(([scope, text]) =>
+                `<button type="button" class="scope-link-btn ${state.leaderScope === scope ? "active" : ""}"
+                  data-leader-scope="${scope}" aria-pressed="${state.leaderScope === scope}"
+                  title="${escapeHtml(scope === "all" ? dict.scopeAll : meta.shortName)}">${escapeHtml(text)}</button>`).join("")}
+            </div>
           </div>
           <div class="leaderboard-head-controls">
-            ${leaderRangePillsHtml}
+            <div class="range-pills leader-range-pills" role="group" aria-label="${escapeHtml(dict.leaderboardTitle)}">
+              <span class="seg-thumb light" aria-hidden="true"></span>
+              ${ranges.map(([id, label]) => `<button type="button" class="range-btn ${request.range === id ? "active" : ""}"
+                data-range="${id}" aria-pressed="${request.range === id}"${id === "quota_cycle" ? ` title="${escapeHtml(dict.leaderCycleRule)}"` : ""}>${escapeHtml(label)}</button>`).join("")}
+            </div>
+            <div class="price-update-actions">
+              <button type="button" class="price-refresh-icon" data-refresh-prices
+                aria-label="${escapeHtml(dict.priceCheck)}" title="${escapeHtml(dict.priceCheck)}">
+                <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <path d="M16 7a6.5 6.5 0 1 0 .1 6M16 3v4h-4" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+              <button type="button" class="price-provider-picker" data-price-menu-toggle aria-haspopup="dialog"
+                aria-controls="price-menu" aria-expanded="false" title="${escapeHtml(dict.priceChoose)}" aria-label="${escapeHtml(dict.priceChoose)}">
+                <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="m3 5 3 3 3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+              </button>
+            </div>
           </div>
         </div>
+        <div class="price-model-feedback" data-price-feedback role="status" hidden></div>
+        ${data?.stale ? `<div class="price-model-feedback leader-stale" role="status">${escapeHtml(dict.leaderStale)}</div>` : ""}
+        ${request.cycle ? leaderCycleInfo(rangeData, dict) : ""}
       `;
+      const leaderApi = leaderTotals?.turns
+        ? formatApiEstimate(leaderTotals.api_estimate, leaderTotals.turns, dict, !!rangeData.partial)
+        : null;
+      const showVendors = state.leaderScope === "all" && Object.keys(rangeData?.vendor_totals || {}).length > 0;
+      const leaderApiHtml = leaderApi ? `
+        <div class="leader-rank-controls">
+          <${showVendors ? "button" : "div"} class="leaderboard-estimate"
+            ${showVendors ? `type="button" data-leader-vendors aria-expanded="${state.leaderVendorsOpen}"` : ""}
+            title="${escapeHtml([showVendors && dict.leaderBreakdown, dict.leaderboardApiScope, leaderApi.detail].filter(Boolean).join(" · "))}">
+            <span class="leader-estimate-label">${escapeHtml(dict.leaderboardApiTotal)}
+              ${showVendors ? `<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="m3 5 3 3 3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>` : ""}
+            </span>
+            <span class="leaderboard-estimate-value">
+              ${leaderApi.coverage ? `<span class="api-estimate-coverage">${escapeHtml(leaderApi.coverage)}</span>` : ""}
+              ${leaderApi.amounts.map((amount) => `<strong>${escapeHtml(amount)}</strong>`).join("")}
+            </span>
+          </${showVendors ? "button" : "div"}>
+          <div class="leader-sort" role="group" aria-label="${escapeHtml(dict.leaderSort)}">
+            ${[["tokens", dict.leaderTokens], ["cost", dict.leaderCost]].map(([id, label]) => `
+              <button type="button" data-leader-sort="${id}" aria-pressed="${state.leaderSort === id}"
+                title="${escapeHtml(id === "cost" ? dict.leaderOrderHint : dict.leaderTokens)}">${escapeHtml(label)}<span aria-hidden="true">↓</span></button>`).join("")}
+          </div>
+        </div>
+      ` : "";
 
       if (!models.length && activeLoading) {
         leaderCard.innerHTML = `
@@ -5704,20 +6321,23 @@
           ${activeScanning ? `<div class="card-scan-bar" aria-hidden="true"></div>` : ""}
           ${leaderHeadHtml}
           ${buildRetentionHintBarHtml(leaderRetentionNotice, "leader-retention-bar")}
+          ${leaderApiHtml}
           <div class="inline-state-box">
-            <span>${escapeHtml(dict.tokensEmpty)}</span>
+            <span>${escapeHtml(emptyText)}</span>
           </div>
         `;
       } else {
-        const maxTok = Math.max(...models.map((m) => m.totals?.total_tokens || 0), 1);
-        const showSourceTag = state.tokenScope === "all" || activePid === "antigravity";
+        const ranked = rankModels(models, byCost, dict, !!rangeData.partial);
+        const showSourceTag = state.leaderScope === "all" || activePid === "antigravity";
         const fadeClass = state.justHydratedTokens ? "data-fade-in" : "";
         const staggerCls = shouldStagger ? "stagger-in" : "";
-        const rows = models
-          .map((m, idx) => {
+        const rows = ranked
+          .map(({ model: m, api, group, first, value, max, count }, idx) => {
             const mt = m.totals || {};
-            const pct = Math.max(4, ((mt.total_tokens || 0) / maxTok) * 100);
-            const isTop = idx === 0;
+            const pct = max > 0 && value > 0 ? Math.max(1, value * 100 / max) : 0;
+            const heading = first && byCost && (count < models.length || group === "missing" || group === "mixed")
+              ? `<div class="leader-unit" data-leader-unit="${group}">${escapeHtml(dict.leaderUnits[group])} · ${count}</div>` : "";
+            const isTop = first && group !== "missing";
             const srcTag = showSourceTag && m.source
               ? `<span class="model-src-tag">${escapeHtml(formatSourceShortTag(m.source))}</span>`
               : "";
@@ -5726,23 +6346,26 @@
               hitPct != null
                 ? ` · ${dict.leaderboardHitRate(formatCacheHitPct(hitPct))}`
                 : "";
-            const speedBadgeHtml = buildModelSpeedBadgeHtml(m.source, m.model);
+            const speedBadgeHtml = buildModelSpeedBadgeHtml(data.speeds.get(`${m.source}|${m.model}`), request.range);
+            const tokens = escapeHtml(formatTokens(mt.total_tokens));
+            const cost = `<span class="leader-api-estimate" title="${escapeHtml(api.detail)}">${byCost ? "" : escapeHtml(dict.apiEstimate) + " "}${escapeHtml(api.value)}</span>`;
             return `
-              <div class="model-leader-row ${staggerCls} ${isTop ? "top-one" : ""}" style="--stagger:${idx}" ${isTop ? 'data-spotlight="dark"' : ""}>
+              ${heading}
+              <div class="model-leader-row ${staggerCls} ${isTop ? "top-one" : ""}" style="--stagger:${Math.min(idx, 8)}" ${isTop ? 'data-spotlight="dark"' : ""}>
                 <div class="hatched-bar-top">
                   <div class="model-name-wrap">
-                    <span class="model-name-mono">${escapeHtml(m.model)}</span>
+                    <span class="model-name-mono">${escapeHtml(usageModelLabel(m.model))}</span>
                     ${srcTag}
                     ${speedBadgeHtml}
                   </div>
-                  <span class="hatched-bar-val">${escapeHtml(formatTokens(mt.total_tokens))}</span>
+                  <span class="hatched-bar-val">${byCost ? cost : tokens}</span>
                 </div>
-                <div class="hatched-track">
+                ${group !== "missing" ? `<div class="hatched-track">
                   <div class="hatched-fill ${isTop ? "accent" : ""}" style="width:${pct.toFixed(1)}%"></div>
-                </div>
+                </div>` : ""}
                 <div class="hatched-bar-sub">
                   <span>${escapeHtml(dict.tokInput)} ${escapeHtml(formatTokens(mt.input_tokens))} · ${escapeHtml(dict.tokCache)} ${escapeHtml(formatTokens(mt.cached_input_tokens))}${escapeHtml(hitPart)}</span>
-                  <span>${escapeHtml(dict.turnsCount(mt.turns || 0))}</span>
+                  <span>${byCost ? `${tokens} ${dict.leaderTokens}` : cost} · ${escapeHtml(dict.turnsCount(mt.turns || 0))}</span>
                 </div>
               </div>
             `;
@@ -5757,7 +6380,11 @@
           ${leaderScanBar}
           ${leaderHeadHtml}
           ${buildRetentionHintBarHtml(leaderRetentionNotice, "leader-retention-bar")}
-          <div class="scroll-stack ${fadeClass}">${rows}</div>
+          ${leaderApiHtml}
+          <div class="scroll-stack ${fadeClass}">
+            ${showVendors && state.leaderVendorsOpen ? leaderVendorSummary(rangeData.vendor_totals, dict, !!rangeData.partial) : ""}
+            ${rows}
+          </div>
         `;
         const stack = leaderCard.querySelector(".scroll-stack");
         if (stack && prevScrollTop > 0) {
@@ -5766,6 +6393,7 @@
       }
 
       const leaderRangePills = leaderCard.querySelector(".leader-range-pills");
+      renderPriceStatus();
       if (leaderRangePills) {
         const thumb = leaderRangePills.querySelector(".seg-thumb");
         const activeBtn = leaderRangePills.querySelector(".range-btn.active");
@@ -5779,9 +6407,37 @@
         state.prevLeaderRangeThumbRect = null;
         leaderRangePills.querySelectorAll(".range-btn").forEach((btn) => {
           btn.addEventListener("click", () => {
-            setTokenRange(btn.dataset.range, leaderRangePills, true);
+            if (btn.dataset.range === request.range) return;
+            state.prevLeaderRangeThumbRect = activeBtn && {
+              left: activeBtn.offsetLeft, top: activeBtn.offsetTop,
+              width: activeBtn.offsetWidth, height: activeBtn.offsetHeight,
+            };
+            state.leaderRange = btn.dataset.range;
+            if (state.leaderRange === "last_180d") loadCliRetentionStatus(false);
+            state.animateNextModels = true;
+            renderModelsView(state.view);
           });
         });
+      }
+      leaderCard.querySelectorAll("[data-leader-scope]").forEach((btn) => {
+        btn.addEventListener("click", () => selectLeaderScope(btn.dataset.leaderScope));
+      });
+      leaderCard.querySelector("[data-leader-vendors]")?.addEventListener("click", () => {
+        state.leaderVendorsOpen = !state.leaderVendorsOpen;
+        renderModelsView(state.view);
+      });
+      leaderCard.querySelectorAll("[data-leader-sort]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const sort = btn.dataset.leaderSort;
+          if (state.leaderSort === sort) return;
+          state.leaderSort = sort;
+          try { window.localStorage?.setItem(LEADER_SORT_KEY, sort); } catch { /* session only */ }
+          renderModelsView(state.view);
+        });
+      });
+      if (restoreControl) {
+        Array.from(leaderCard.querySelectorAll("button")).find((btn) =>
+          btn.dataset[restoreControl] === restoreValue)?.focus({ preventScroll: true });
       }
       wireRetentionHintBar(leaderCard);
     }
@@ -6003,8 +6659,8 @@
     const fixedMins = Number(s.refresh_interval_minutes || 30);
     const tierMeta = getRandomTierMeta(tier);
     const selectVal =
-      mode === "manual"
-        ? "manual"
+      (mode === "manual" || mode === "local")
+        ? mode
         : mode === "fixed"
           ? `fixed:${[15, 30, 60].includes(fixedMins) ? fixedMins : 30}`
           : `random:${["active", "balanced", "relaxed"].includes(tier) ? tier : "balanced"}`;
@@ -6016,7 +6672,9 @@
 
     const helpRefresh = $("help-refresh");
     if (helpRefresh) {
-      if (mode === "manual") {
+      if (mode === "local") {
+        helpRefresh.textContent = dict.helpRefreshLocalShort;
+      } else if (mode === "manual") {
         helpRefresh.textContent = dict.helpRefreshManualShort;
       } else if (mode === "fixed") {
         helpRefresh.textContent = dict.helpRefreshFixedShort(fixedMins);
@@ -6156,12 +6814,12 @@
         ? `${meta.name} · ${pState.detected_path}`
         : isLocalTokenOnlyMode(pState?.snapshot)
           ? `${meta.name} · ${meta.poolsBadge} (${meta.logHint})`
-          : `${meta.name} · ${dict.cliNotDetected}`;
+          : `${meta.name} · ${localLogsOnly() ? dict.refreshOptLocal : dict.cliNotDetected}`;
     });
 
     const uninstalledVisible = visibleProvs.filter((pid) => {
       const pState = getProviderState(view, pid);
-      return !pState?.detected_path && !isLocalTokenOnlyMode(pState?.snapshot);
+      return !localLogsOnly() && !pState?.detected_path && !isLocalTokenOnlyMode(pState?.snapshot);
     });
     const hideUninstBtn = $("btn-hide-uninstalled");
     if (hideUninstBtn) {
@@ -6210,13 +6868,13 @@
           statusEl.title = pState.detected_path;
           statusEl.classList.add("found");
         } else {
-          statusEl.textContent = dict.cliNotDetected;
+          statusEl.textContent = localLogsOnly() ? dict.refreshOptLocal : dict.cliNotDetected;
           statusEl.title = "";
           statusEl.classList.remove("found");
         }
       }
       if (installBtn) {
-        if (pState?.detected_path) {
+        if (localLogsOnly() || pState?.detected_path) {
           installBtn.classList.add("hidden");
         } else {
           installBtn.innerHTML = `<span>${escapeHtml(dict.installShortBtn)}</span>${buildExternalArrowSvg(10)}`;
@@ -6229,7 +6887,7 @@
 
     const cliPathsSummary = $("cli-paths-summary");
     if (cliPathsSummary) {
-      cliPathsSummary.textContent =
+      cliPathsSummary.textContent = localLogsOnly() ? dict.refreshOptLocal :
         customCount > 0
           ? dict.cliPathsSummaryCustom(customCount, detectedCount, PROVIDERS.length)
           : dict.cliPathsSummaryAuto(detectedCount, PROVIDERS.length);
@@ -6237,6 +6895,7 @@
 
     renderSettingsRetentionRow();
     renderUpdateSection(view);
+    renderPriceStatus();
   }
 
   // ==================== >30D CLI SESSION RETENTION GUIDANCE (READ-ONLY) ====================
@@ -6867,7 +7526,11 @@
     } else {
       const mode = view?.settings?.refresh_mode || "random";
       const nextStr = formatNextRefresh(view?.next_refresh_at);
-      if (mode === "manual") {
+      if (mode === "local") {
+        $("status-text").textContent = dict.statusLocal;
+      } else if (getActiveProvider(view) === "kimi") {
+        $("status-text").textContent = dict.kimiManual;
+      } else if (mode === "manual") {
         $("status-text").textContent = dict.statusManual;
       } else if (mode === "fixed") {
         const mins = view?.settings?.refresh_interval_minutes || 30;
@@ -6890,7 +7553,7 @@
       : pState?.snapshot?.fetched_at || state.tokenReport?.scanned_at;
     const updatedEl = $("updated-time");
     if (isStaleCached) {
-      const failTag = pState?.last_error ? dict.staleFailedTag : dict.staleCliMissingTag;
+      const failTag = staleQuotaTag(pState, dict);
       const staleReason = getProviderStaleReason(pState, meta, dict);
       const lastTs = updatedIso ? formatLastSuccessTimestamp(updatedIso) : "";
       const lastRel = updatedIso ? formatRelativeTime(updatedIso) : "";
@@ -7062,6 +7725,8 @@
       state.lang,
       activePid,
       state.gaugeWindow,
+      localLogsOnly(),
+      isProviderQuotaStale(pState),
       hiddenKey,
       detectedCount,
       !!pState?.refreshing,
@@ -7137,6 +7802,7 @@
       state.animateNextBars = true;
     }
     if (providerSwitched) {
+      state.leaderScope = "current";
       state.animateNextModels = true;
     }
     if (shouldRescanTokens) {
@@ -7163,6 +7829,9 @@
       accountBtn.classList.toggle("masked", !!view?.settings?.mask_account);
     }
 
+    const showQuotaCycle = state.quotaCycleMode && state.activeView === "overview";
+    const cycleScopeChanged = showQuotaCycle && !currentQuotaCycleReport();
+    if (showQuotaCycle) void loadQuotaCycleUsage();
     renderHeroRibbon(view);
 
     const quotaKey = computeQuotaRenderKey(view);
@@ -7173,6 +7842,7 @@
     }
 
     if (
+      cycleScopeChanged ||
       prevLang !== state.lang ||
       providerSwitched ||
       prevResolvedTheme !== state.resolvedTheme ||
@@ -7211,9 +7881,6 @@
       }
     }
     renderModelsView(view);
-    if (state.activeView === "models" && nextHiddenKey !== state.modelSpeedHiddenKey) {
-      loadModelSpeedBadges(false);
-    }
     renderSettings(view);
     if (prevLang !== state.lang && state.activeView === "settings") {
       syncSettingsTabsThumb(true);
@@ -7895,10 +8562,7 @@
     return "7d";
   }
 
-  function buildModelSpeedBadgeHtml(source, model) {
-    const mRange = mapTokenRangeToMetricsRange(state.tokenRange);
-    const key = `${mRange}|${String(source || "").toLowerCase()}|${model}`;
-    const info = state.modelSpeedMap.get(key);
+  function buildModelSpeedBadgeHtml(info, range) {
     if (!info || (info.tps == null && info.ttft_p50_ms == null)) return "";
     const parts = [];
     const tpsStr = formatTpsNum(info.tps);
@@ -7912,7 +8576,7 @@
       parts.push(`TTFT ${approx}${ttftStr}`);
     }
     if (!parts.length) return "";
-    const is180d = state.tokenRange === "last_180d";
+    const is180d = range === "last_180d";
     const compactParts = [];
     if (tpsStr) {
       const approx = info.tps_precision === "estimated" ? "≈" : "";
@@ -7929,52 +8593,176 @@
     return `<span class="model-speed-badge" title="${escapeHtml(title)}">${escapeHtml(text)}</span>`;
   }
 
-  async function loadModelSpeedBadges(force = false) {
-    const mRange = mapTokenRangeToMetricsRange(state.tokenRange);
-    const speedMode = state.reqSpeedMode || "e2e";
-    const hidden = getHiddenProviders(state.view);
-    const hiddenKey = [...hidden].sort().join(",");
-    const isFresh =
-      state.modelSpeedRangeLoaded === mRange &&
-      state.modelSpeedModeLoaded === speedMode &&
-      state.modelSpeedHiddenKey === hiddenKey &&
-      Date.now() - state.modelSpeedLoadedAt < 20_000 &&
-      state.modelSpeedMap.size > 0;
-    if (!force && isFresh) {
-      return;
-    }
-    try {
-      const report = await invoke("get_request_metrics", {
-        query: {
-          provider: "all",
-          hidden_providers: hidden,
-          range: mRange,
-          speed_mode: speedMode,
-          page: 0,
-          page_size: 0,
-          force: !!force,
-        },
-      });
-      if (report && Array.isArray(report.models)) {
-        const nextMap = new Map();
-        for (const m of report.models) {
-          nextMap.set(
-            `${mRange}|${String(m.source || m.provider || "").toLowerCase()}|${m.model}`,
-            m
-          );
-        }
-        state.modelSpeedMap = nextMap;
-        state.modelSpeedRangeLoaded = mRange;
-        state.modelSpeedModeLoaded = speedMode;
-        state.modelSpeedHiddenKey = hiddenKey;
-        state.modelSpeedLoadedAt = Date.now();
-        if (state.view && state.activeView === "models") {
-          renderModelsView(state.view);
-        }
+  // Rank raw amounts, never four-decimal labels or a sum across currencies.
+  function rankModels(models, byCost, dict, partial = false) {
+    const groups = byCost ? ["usd", "cny", "mixed", "missing"] : ["tokens"];
+    const buckets = new Map(groups.map((key) => [key, []]));
+    for (const model of models) {
+      const totals = model.totals || {};
+      const tokens = totals.total_tokens || 0;
+      const api = formatApiEstimate(totals.api_estimate, totals.turns, dict, partial);
+      let group = "tokens";
+      if (byCost) {
+        if (api.usd == null) group = "missing";
+        else if (api.cny > 0) group = api.usd > 0 ? "mixed" : "cny";
+        else group = "usd";
       }
-    } catch (_) {
-      // Best-effort decoration on Models tab; never surface an error banner there.
+      const value = group === "cny" ? api.cny : byCost ? api.usd || 0 : tokens;
+      buckets.get(group).push({ model, api, group, value, tokens });
     }
+    return groups.flatMap((key) => {
+      const rows = buckets.get(key);
+      rows.sort((a, b) => b.value - a.value || b.tokens - a.tokens
+        || (a.model.model || "").localeCompare(b.model.model || "")
+        || (a.model.source || "").localeCompare(b.model.source || ""));
+      return rows.map((row, i) => ({ ...row, first: i === 0, count: rows.length, max: rows[0].value }));
+    });
+  }
+
+  function leaderVendorSummary(totalsByVendor, dict, partial) {
+    const names = new Map((state.priceStatus?.sources || []).map(({ id, name }) =>
+      [id, dict.priceProviderName(id, name)]));
+    const vendors = Object.entries(totalsByVendor).map(([source, totals]) => {
+      const label = source === "mixed" ? dict.leaderMixed : source === "missing" ? dict.leaderUnits.missing
+        : names.get(source) || (source === "other" ? dict.leaderOther : source);
+      return { model: label, source, totals };
+    });
+    const rows = rankModels(vendors, state.leaderSort === "cost", dict, partial);
+    return `<table class="leader-vendors">
+      <thead><tr><th>${escapeHtml(dict.leaderVendors)}</th><th>${escapeHtml(dict.leaderTokens)}</th><th>${escapeHtml(dict.apiEstimate)}</th></tr></thead>
+      <tbody>${rows.map(({ model, api }) => `<tr>
+        <th scope="row">${escapeHtml(model.model)}</th>
+        <td>${escapeHtml(formatTokens(model.totals.total_tokens))}</td>
+        <td title="${escapeHtml(api.detail)}">${api.amounts.map((amount) => `<span>${escapeHtml(amount)}</span>`).join(" ")}</td>
+      </tr>`).join("")}</tbody></table>`;
+  }
+
+  function leaderboardRequest() {
+    const provider = state.leaderScope === "all" ? "all" : getActiveProvider();
+    const range = state.leaderRange || state.tokenRange;
+    const cycle = range === "quota_cycle";
+    const providers = provider === "all" ? QUOTA_CYCLE_PROVIDERS : [provider];
+    const snapshots = cycle ? providers.map((id) => [id, getProviderState(state.view, id)?.snapshot]) : [];
+    // Keep this prefilter aligned with quota_cycle::is_api_plan. The backend
+    // rechecks the current snapshot in case the account changed in transit.
+    const eligible = snapshots.filter(([id, snap]) => QUOTA_CYCLE_PROVIDERS.includes(id)
+      && snap?.groups?.some((group) => group.weekly || group.five_hour)
+      && !/^(?:api(?:[ _-]?key| balance.*)?|custom provider|google cloud|gateway)$|bedrock|vertex|foundry/i.test((snap.plan || "").trim()));
+    const selections = eligible.map(([provider]) => ({ provider }));
+    const speedMode = state.reqSpeedMode || "e2e";
+    const context = JSON.stringify([provider, range, speedMode, cycle ? null : new Date().toDateString(), eligible.map(([id, s]) => [
+      id, s.account_observed_since_ms, s.plan, s.groups.map((group) => [group.name, group.models]),
+    ])]);
+    const key = JSON.stringify([context, state.priceStatus?.revision, eligible.map(([, s]) => s.fetched_at)]);
+    return { provider, range, cycle, selections, speedMode, context, key };
+  }
+
+  // A union of active windows is evaluated once in SQL, including overlapping
+  // model pools. The ranking and the badges share that exact set of requests.
+  function cycleRanking(report) {
+    const windows = report?.quota_cycles || [];
+    const active = windows.filter((row) => row.status === "ready" && row.covered_start_ms != null);
+    // A slow scan can finish on the other side of a reset. Do not show
+    // the pre-reset sum, including for a single expired pool in an all-CLI report.
+    if (active.some((row) => row.cycle?.end_ms != null && row.cycle.end_ms <= Date.now())) {
+      return { windows, active: [], models: [], crossedReset: true };
+    }
+    const models = active.length ? report.models.map((m) => ({
+      source: m.source, model: m.model, totals: { ...m, turns: m.requests },
+    })) : [];
+    return {
+      windows, active, models, vendor_totals: report?.vendor_totals,
+      partial: active.some(quotaUsageIsPartial)
+        || windows.some((row) => ["outside_history", "account_changed"].includes(row.status)),
+      totals: active.length ? { turns: report.summary.total_requests, api_estimate: report.summary.api_estimate } : null,
+    };
+  }
+
+  function leaderExpired(data) {
+    return data?.summary?.active?.some((row) => row.cycle?.end_ms && row.cycle.end_ms <= Date.now());
+  }
+
+  async function loadLeaderboard(force = false, retryReset = true) {
+    if (state.activeView !== "models" || !state.view || document.hidden) return;
+    const { provider, range, cycle, selections, speedMode, context, key } = leaderboardRequest();
+    const previous = state.leaderData;
+    if (!force && (state.leaderLoading === key ||
+        (previous?.key === key && !leaderExpired(previous) && Date.now() - previous.at < 30_000))) return;
+    const seq = ++state.leaderSeq;
+    if (previous?.context !== context) state.leaderData = null;
+    state.leaderLoading = key;
+    clearTimeout(state.leaderTimer);
+    const query = {
+      provider, hidden_providers: [], speed_mode: speedMode, page_size: 0, force,
+      range: cycle ? "quota_cycle" : mapTokenRangeToMetricsRange(range),
+      ...(cycle ? { quota_selections: selections, quota_all_groups: true } : {}),
+    };
+    const valid = () => seq === state.leaderSeq && state.activeView === "models" && leaderboardRequest().key === key;
+    const fallback = previous?.context === context && previous.summary ? previous : null;
+    const data = { key, context, seq, speeds: fallback?.speeds || new Map() };
+    const setSpeeds = (report) => {
+      data.speeds = new Map();
+      data.speedsReady = true;
+      for (const m of report?.models || []) data.speeds.set(`${m.source || m.provider}|${m.model}`, m);
+    };
+    try {
+      if (cycle) {
+        const report = selections.length ? await invoke("get_request_metrics", { query }) : await Promise.resolve(null);
+        data.summary = cycleRanking(report);
+        setSpeeds(report);
+      } else {
+        // A slow timing scan should never delay the token list.
+        invoke("get_request_metrics", { query }).then((report) => {
+          if (!valid()) return;
+          setSpeeds(report);
+          if (state.leaderData === data) renderModelsView(state.view);
+        }).catch(() => {});
+        const days = { today: 1, last_7d: 7, last_30d: 30, last_180d: 180 }[range];
+        data.summary = (await invoke("get_token_usage_range", { provider, days, force })).summary;
+      }
+    } catch {
+      if (fallback && !leaderExpired(fallback)) {
+        data.summary = fallback.summary;
+        data.stale = true;
+      } else {
+        data.error = true;
+      }
+    }
+    if (!valid()) return;
+    state.leaderLoading = "";
+    if (data.summary?.crossedReset && retryReset) {
+      // Recheck the new window once, then use the normal timer even on clock skew.
+      return void loadLeaderboard(true, false);
+    }
+    data.at = Date.now();
+    state.leaderData = data;
+    if (cycle && selections.length) {
+      const ends = (data.summary?.active || []).map((row) => row.cycle?.end_ms).filter(Boolean);
+      state.leaderTimer = setTimeout(() => {
+        if (!document.hidden && state.activeView === "models") renderModelsView(state.view);
+      }, Math.max(500, Math.min(30_050, ...ends.map((end) => end - data.at + 40))));
+    }
+    renderModelsView(state.view);
+  }
+
+  function selectLeaderScope(scope) {
+    if (scope === state.leaderScope) return;
+    state.leaderScope = scope;
+    state.animateNextModels = true;
+    renderModelsView(state.view);
+  }
+
+  function leaderCycleInfo(summary, dict) {
+    if (!summary?.active?.length) return "";
+    const active = summary.active;
+    const details = active.map((row) =>
+      `${quotaCycleSourceLabel(row.provider, dict)} · ${quotaCycleSelectionLabel(row, dict)} · ${quotaCycleBoundary(row, dict)}`);
+    const label = active.length === 1 ? details[0] : dict.leaderCycles(new Set(active.map((row) => row.provider)).size, active.length);
+    const title = [...details, dict.leaderCycleRule, summary.partial ? dict.leaderPartial : ""].filter(Boolean).join("\n");
+    return `<div class="leader-period" title="${escapeHtml(title)}">
+      <span>${escapeHtml(label)}</span>
+      ${summary.partial ? `<small>${escapeHtml(dict.leaderPartial)}</small>` : ""}
+    </div>`;
   }
 
   function syncRequestsThumbs(immediate = false) {
@@ -8033,8 +8821,9 @@
   function buildRequestBaseQuery(hidden, overrides = {}) {
     return {
       provider: state.reqScope,
-      hidden_providers: hidden,
+      hidden_providers: [], // Sidebar visibility never excludes local usage from All.
       range: state.reqRange,
+      ...(state.reqRange === "quota_cycle" ? { quota_selections: quotaCycleSelections(state.reqScope) } : {}),
       speed_mode: state.reqSpeedMode,
       model: state.reqModel === "all" ? null : state.reqModel,
       source: state.reqSource || null,
@@ -8067,6 +8856,18 @@
     return incoming;
   }
 
+  function requestCycleCoverage(report) {
+    return (report?.quota_cycles || []).filter((row) => row.covered_start_ms != null
+      && (state.reqScope !== "all" || row.status === "ready"));
+  }
+
+  function requestCycleWindowKey(report) {
+    return JSON.stringify((report?.quota_cycles || []).map((row) => [
+      row.provider, row.selected?.name, row.selected?.slot, row.status, row.cycle,
+      row.cycle?.kind !== "rolling" || row.account_partial ? row.covered_start_ms : null,
+    ]));
+  }
+
   async function loadRequestMetrics(force = false, opts = {}) {
     const silent = !!opts.silent;
     if (silent && (state.reqLoading || state.reqRowsLoading || state.reqLoadingMore)) {
@@ -8090,7 +8891,15 @@
 
     const hidden = getHiddenProviders(state.view);
     const hiddenKey = [...hidden].sort().join(",");
-    const baseQuery = buildRequestBaseQuery(hidden, { force: !!force });
+    // Beyond the background limit, keep the entire visible report stable instead
+    // of discarding manually loaded rows or mixing in a newer summary. Cycle
+    // boundaries still need a live refresh when the previous window ends.
+    if (silent && state.reqRows.length > 500 && state.reqRange !== "quota_cycle") return;
+    // Refresh the loaded prefix and its summary from the same database snapshot.
+    const baseQuery = buildRequestBaseQuery(hidden, {
+      force: !!force,
+      page_size: silent ? Math.min(500, Math.max(state.reqRows.length, state.reqPageSize)) : state.reqPageSize,
+    });
 
     // SWR Phase 1: instant cached SQLite read (5-20ms) when not force-refreshing or silent-polling,
     // so switching into Requests or changing ranges/modes paints immediately while live sync runs.
@@ -8140,54 +8949,29 @@
       const userInteractedRows = state.reqRowsSeq !== baseRowsSeq;
       const scrollBox = $("req-table-scroll");
       const prevScrollTop = scrollBox ? scrollBox.scrollTop : 0;
-      const preservePaginatedRows =
-        silent &&
-        state.reqSubTab === "logs" &&
-        (state.reqRows.length > state.reqPageSize || prevScrollTop > 40);
-
+      const cycleChanged = state.reqRange === "quota_cycle"
+        && requestCycleWindowKey(report) !== requestCycleWindowKey(state.reqReport);
+      if (silent && (userInteractedRows || (!cycleChanged && state.reqRows.length > 500))) return;
+      const anchor = silent && !cycleChanged && prevScrollTop > 0
+        ? scrollBox.querySelector("tbody tr")?.offsetHeight || 0 : 0;
+      const anchorIndex = anchor ? Math.floor(prevScrollTop / anchor) : 0;
+      const anchorId = state.reqRows[anchorIndex]?.request_id;
       state.reqReport = report;
-      if (!userInteractedRows) {
-        if (preservePaginatedRows) {
-          state.reqTotalRows = Number(report?.total_rows ?? state.reqTotalRows);
-        } else {
-          applyRowSliceFromReport(report, false);
-        }
+      if (state.reqRange === "quota_cycle" && state.reqBucketKey && report.bucket_key == null) {
+        state.reqBucketKey = null;
+        state.reqBucketLabel = "";
       }
+      if (!userInteractedRows) applyRowSliceFromReport(report, false);
       state.reqLastLiveAt = Date.now();
       state.reqLoadedHiddenKey = hiddenKey;
       state.reqLoading = false;
       state.reqError = null;
-      // Also opportunistically refresh modelSpeedMap when scope is "all"
-      if (report && state.reqScope === "all" && Array.isArray(report.models)) {
-        const mRange = report.range;
-        if (mRange === "today" || mRange === "7d" || mRange === "30d") {
-          const nextMap = new Map();
-          for (const m of report.models) {
-            nextMap.set(
-              `${mRange}|${String(m.source || m.provider || "").toLowerCase()}|${m.model}`,
-              m
-            );
-          }
-          state.modelSpeedMap = nextMap;
-          state.modelSpeedRangeLoaded = mRange;
-          state.modelSpeedModeLoaded = report.speed_mode || state.reqSpeedMode;
-          state.modelSpeedHiddenKey = hiddenKey;
-          state.modelSpeedLoadedAt = Date.now();
-        }
-      }
       if (state.activeView === "requests") {
-        if (preservePaginatedRows) {
-          const dict = t();
-          syncReqModelOptions(state.reqReport, dict);
-          renderRequestsKpis(state.reqReport, dict);
-          renderRequestsTrend(state.reqReport, dict);
-          updateReqLoadMoreFooter();
-        } else {
-          renderRequestsView(false);
-          if (silent && prevScrollTop > 0) {
-            const nextScroll = $("req-table-scroll");
-            if (nextScroll) nextScroll.scrollTop = prevScrollTop;
-          }
+        renderRequestsView(false);
+        if (silent && !cycleChanged && prevScrollTop > 0) {
+          const nextScroll = $("req-table-scroll");
+          const nextIndex = anchorId ? state.reqRows.findIndex((row) => row.request_id === anchorId) : -1;
+          if (nextScroll) nextScroll.scrollTop = prevScrollTop + (nextIndex < 0 ? 0 : nextIndex - anchorIndex) * anchor;
         }
       }
       if (state.view) {
@@ -8326,14 +9110,14 @@
   }
 
   function speedBadgeInfoForMode(mode, prec, dict) {
-    if (mode === "decode") {
-      if (prec === "exact") return { cls: "exact", text: dict.reqPrecNativeStream };
-      return { cls: "none", text: dict.reqPrecNoStream };
-    }
-    if (prec === "exact") return { cls: "exact", text: dict.reqPrecNativeTiming };
+    if (prec === "exact") return { cls: "exact", text: mode === "decode" ? dict.reqPrecNativeStream : dict.reqPrecNativeTiming };
     if (prec === "estimated") return { cls: "estimated", text: dict.reqPrecEstimated };
     if (prec === "mixed") return { cls: "mixed", text: dict.reqPrecWithEst };
-    return { cls: "none", text: dict.reqPrecNone };
+    return { cls: "none", text: mode === "decode" ? dict.reqPrecNoStream : dict.reqPrecNone };
+  }
+
+  function speedApprox(precision, includeMixed = false) {
+    return precision === "estimated" || (includeMixed && precision === "mixed") ? "≈" : "";
   }
 
   function formatThinkingShareTip(visTokens, reasTokens, dict) {
@@ -8362,6 +9146,247 @@
     return parts.join(" · ");
   }
 
+  function usageModelLabel(model) {
+    return ({
+      "gemini-4-argon": "Gemini 4 Argon",
+      "gemini-4-carbon": "Gemini 4 Carbon",
+      "gemini-4-neon": "Gemini 4 Neon",
+      "gemini-4-hydrogen": "Gemini 4 Hydrogen",
+    })[model] || model;
+  }
+
+  function priceBasis(dict) {
+    return dict.apiEstimateBasis(state.priceStatus?.edition || "2026-12-12");
+  }
+
+  function priceStatusMessage(dict) {
+    const status = state.priceStatus;
+    const selected = status?.sources?.find((s) => status.scope && s.id === status.scope);
+    const delta = status?.changes;
+    const messages = [];
+    switch (status?.state) {
+      case "checking": messages.push(dict.priceChecking); break;
+      case "updated":
+      case "current":
+      case "partial":
+        if (!delta) {
+          messages.push(status.state === "updated" ? dict.priceUpdated(status.model_count) : dict.priceCurrent);
+          break;
+        }
+        if (!selected) messages.push(dict.priceSummary(delta.verified, delta.reference));
+        if (delta.added?.length || delta.changed) {
+          messages.push(dict.priceDelta(delta.added.length, delta.changed));
+        } else if (!delta.failed && selected) {
+          messages.push(dict.priceCurrent);
+        }
+        if (delta.failed) messages.push(dict.pricePartial(delta.failed));
+        break;
+      case "reference": messages.push(dict.priceReference); break;
+      case "signed_fallback": messages.push(dict.priceFallback); break;
+      case "unpublished": messages.push(dict.priceUnpublished); break;
+      case "bundled_newer": messages.push(dict.priceBundledNewer); break;
+      case "failed": messages.push(dict.priceFailed); break;
+      default: return "";
+    }
+    return [selected && dict.priceProviderName(selected.id, selected.name), ...messages].filter(Boolean).join(" · ");
+  }
+
+  function closePriceMenu(restoreFocus = false) {
+    const menu = $("price-menu");
+    if (menu.hidden) return;
+    menu.hidden = true;
+    const toggle = document.querySelector("[data-price-menu-toggle]");
+    toggle?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) toggle?.focus({ preventScroll: true });
+  }
+
+  function positionPriceMenu(toggle) {
+    const menu = $("price-menu");
+    const rect = toggle.getBoundingClientRect();
+    const below = window.innerHeight - rect.bottom - 14;
+    const above = rect.top - 14;
+    const flip = below < 310 && above > below;
+    menu.style.maxHeight = `${Math.min(400, flip ? above : below)}px`;
+    menu.style.left = `${Math.max(8, Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${flip ? rect.top - menu.offsetHeight - 6 : rect.bottom + 6}px`;
+  }
+
+  function renderPriceMenu(items, dict, edition, message) {
+    const toggle = document.querySelector("[data-price-menu-toggle]");
+    const menu = $("price-menu");
+    const providers = items.filter((s) => s.id);
+    if (toggle) toggle.hidden = !providers.length;
+    if (!toggle || !providers.length || state.activeView !== "models") return closePriceMenu();
+    toggle.setAttribute("aria-expanded", String(!menu.hidden));
+    if (menu.hidden) return;
+    $("price-all-title").textContent = dict.leaderAll;
+    $("price-all-note").textContent = dict.leaderAllNote;
+    $("price-menu-title").textContent = dict.priceSettingsTitle;
+    $("price-menu-edition").textContent = edition;
+    $("price-menu-all").textContent = dict.priceCheckShort;
+    $("price-menu-status").textContent = message || dict.priceCadence;
+    const list = $("price-menu-items");
+    const rows = providers.map((item) => {
+      const value = item.status === "ok" && !item.busy ? dict.priceModels(item.models) : item.text;
+      return `<button type="button" class="price-menu-item" data-refresh-prices="${escapeHtml(item.id)}"
+        aria-label="${escapeHtml(dict.priceOne + " " + item.name)}" title="${escapeHtml(item.extra)}">
+        <span class="price-dot ${item.busy ? "busy" : item.status === "ok" ? "verified" : item.status === "unverified" ? "" : "stale"}"></span>
+        <span>${escapeHtml(item.name)}</span><small>${escapeHtml(value)}</small>
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <path d="M16 7a6.5 6.5 0 1 0 .1 6M16 3v4h-4" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>`;
+    }).join("");
+    if (list._markup !== rows) {
+      const top = list.scrollTop;
+      const focused = list.contains(document.activeElement) ? document.activeElement.dataset.refreshPrices : null;
+      list.innerHTML = rows;
+      list._markup = rows;
+      list.scrollTop = top;
+      if (focused) Array.from(list.children).find((button) => button.dataset.refreshPrices === focused)?.focus({ preventScroll: true });
+    }
+    positionPriceMenu(toggle);
+  }
+
+  function renderPriceStatus() {
+    const dict = t();
+    const status = state.priceStatus;
+    const checking = status?.state === "checking";
+    const edition = dict.priceEdition(status?.edition || "2026-12-12");
+    const message = priceStatusMessage(dict);
+    const copy = [message, edition, status?.checked_at ? dict.priceLastCheck(formatRelativeTime(status.checked_at)) : ""]
+      .filter(Boolean).join(" · ");
+    const settingsTitle = $("lbl-model-prices");
+    if (settingsTitle) settingsTitle.textContent = dict.priceSettingsTitle;
+    const settingsStatus = $("price-settings-status");
+    const added = status?.changes?.added?.join(", ") || "";
+    if (settingsStatus) {
+      settingsStatus.textContent = [copy, dict.priceCadence].join(" · ");
+      settingsStatus.title = added;
+    }
+    const sources = status?.sources || [];
+    const details = $("price-sources-details");
+    if (details) details.hidden = sources.length === 0;
+    const sourceTitle = $("lbl-price-sources");
+    if (sourceTitle) sourceTitle.textContent = dict.priceSources;
+    const list = $("price-source-list");
+    const labels = {
+      ok: dict.priceSourceOk, stale: dict.priceSourceStale,
+      needs_review: dict.priceSourceReview, parse_failed: dict.priceParseFailed,
+    };
+    const items = sources.map((source) => {
+      const name = dict.priceProviderName(source.id, source.name);
+      const stamp = source.last_success_at ? formatExactLocalTime(source.last_success_at) : "";
+      const busy = checking && (!status.scope || status.scope === source.id);
+      const text = busy ? dict.priceChecking : labels[source.status] || dict.priceSourceUnverified;
+      const extra = [text, source.models ? dict.priceModels(source.models) : "", stamp].filter(Boolean).join(" · ");
+      return { ...source, name, text, extra, busy };
+    });
+    if (list) {
+      const rows = items.map(({ id, name, extra }) => {
+        const button = id ? `<button type="button" class="pill-btn-light pill-btn-sm"
+          aria-label="${escapeHtml(dict.priceOne + " " + name)}"
+          data-refresh-prices="${escapeHtml(id)}">${escapeHtml(dict.priceOne)}</button>` : "";
+        return `<li><span>${escapeHtml(name)}</span><span>${escapeHtml(extra)}</span>${button}</li>`;
+      }).join("");
+      if (list._markup !== rows) {
+        list.innerHTML = rows;
+        list._markup = rows;
+      }
+    }
+    renderPriceMenu(items, dict, edition, message);
+    document.querySelectorAll("[data-refresh-prices]").forEach((button) => {
+      // Keep menu focus and arrow navigation during a check. checkModelPrices
+      // rejects a second invocation until the current check has completed.
+      if (button.closest("#price-menu")) button.setAttribute("aria-disabled", String(checking));
+      else button.disabled = checking;
+      if (button.dataset.refreshPrices) return;
+      button.classList.toggle("is-checking", checking && !status.scope);
+      button.title = [dict.priceCheck, copy].filter(Boolean).join(" · ");
+      if (button.id === "btn-check-prices") {
+        button.textContent = checking && !status.scope ? dict.priceChecking : dict.priceCheckShort;
+      }
+    });
+    document.querySelectorAll("[data-price-feedback]").forEach((feedback) => {
+      feedback.title = added;
+      feedback.hidden = !state.priceManual || !message;
+      feedback.textContent = state.priceManual ? message : "";
+    });
+  }
+
+  function applyPriceStatus(snapshot) {
+    if (!snapshot) return;
+    const revision = state.priceStatus?.revision || 0;
+    if (snapshot.revision < revision) return;
+    state.priceStatus = snapshot;
+    renderPriceStatus();
+    if (state.view && snapshot.revision !== revision) {
+      state.tokenCache.clear();
+      state.token180dCache.clear();
+      state.token180dScanSeq += 1;
+      state.token180dScanning = false;
+      state.heatmapScanSeq += 1;
+      state.heatmapScanning = false;
+      state.heatmapReport = null;
+      if (state.activeView === "share") loadHeatmapUsage(true);
+      state.reqLastLiveAt = 0;
+      state.heatmapLastLiveAt = 0;
+      scanLocalTokens(undefined, { skipDiskCacheLookup: true });
+      if (state.quotaCycleMode && state.activeView === "overview") void loadQuotaCycleUsage();
+      if (state.activeView === "requests") loadRequestMetrics(false);
+      if (state.activeView === "models") renderModelsView(state.view);
+    }
+  }
+
+  async function checkModelPrices(source = null) {
+    if (state.priceStatus?.state === "checking") return;
+    state.priceManual = true;
+    applyPriceStatus({ ...state.priceStatus, revision: state.priceStatus?.revision || 0, scope: source, changes: null, state: "checking" });
+    try {
+      applyPriceStatus(await invoke("refresh_price_catalog", { source }));
+    } catch {
+      applyPriceStatus({ ...state.priceStatus, state: "failed" });
+    }
+  }
+
+  function formatApiEstimate(estimate, totalRequests, dict, lowerBound = false) {
+    const priced = estimate?.priced_requests || 0;
+    const missing = Math.max(0, (totalRequests || 0) - priced);
+    const coverage = missing > 0 ? dict.apiEstimateUnpriced(missing) : "";
+    if (priced === 0) {
+      return { value: "—", amounts: ["—"], coverage, detail: `${dict.apiEstimateMissing} ${coverage}`.trim() };
+    }
+    const parts = [
+      [dict.tokInput, estimate.input_nanos || 0],
+      [dict.tokCache, estimate.cache_read_nanos || 0],
+      [dict.apiEstimateCacheWrite, estimate.cache_write_nanos || 0],
+      [dict.apiEstimateOutput, estimate.output_nanos || 0],
+    ];
+    const currencies = [["$", parts], ["¥", parts.map(([label], index) => [label, estimate.cny_nanos?.[index] || 0])]];
+    const summed = currencies.map(([sign, amounts]) => [
+      sign, amounts, amounts.reduce((sum, [, nanos]) => sum + nanos, 0),
+    ]);
+    const displayed = summed.filter(([, , total]) => total > 0);
+    const partial = missing > 0 || lowerBound;
+    const prefix = partial ? "≥" : "";
+    const formatAmount = (sign, total) => {
+      const value = partial ? Math.floor(total / 100_000) / 10_000 : total / 1e9;
+      return `${prefix}${sign}${value.toFixed(4)}`;
+    };
+    const amounts = displayed.length
+      ? displayed.map(([sign, , total]) => formatAmount(sign, total))
+      : ["$0.0000"];
+    const value = amounts.join(" + ");
+    const breakdown = displayed.flatMap(([sign, amounts, total]) => [
+      formatAmount(sign, total),
+      ...amounts.filter(([, nanos]) => nanos > 0).map(([label, nanos]) => `${label} ${sign}${(nanos / 1e9).toFixed(4)}`),
+    ]);
+    const assumed = estimate.assumed_model_requests || 0;
+    const detail = [...breakdown, coverage, assumed && dict.apiEstimateAssumed(assumed), priceBasis(dict)]
+      .filter(Boolean).join(" · ");
+    return { value, amounts, coverage, detail, usd: summed[0][2], cny: summed[1][2] };
+  }
+
   function renderRequestsKpis(report, dict) {
     const grid = $("req-kpi-grid");
     if (!grid) return;
@@ -8371,13 +9396,13 @@
     const tpsStr = s ? formatTpsNum(s.tps) : null;
     const tpsPrec = s?.tps_precision || "none";
     const tpsBadge = speedBadgeInfoForMode(mode, tpsPrec, dict);
-    const tpsApprox = !isDecodeMode && tpsStr && tpsPrec === "estimated" ? "≈" : "";
+    const tpsApprox = speedApprox(tpsPrec, isDecodeMode);
     const sliceTag = activeSliceTagLabel(dict);
 
     const speedTipParts = [];
     if (isDecodeMode) {
       if (tpsStr) {
-        speedTipParts.push(dict.reqSpeedTipDecode(tpsStr, s?.decode_speed_samples ?? s?.speed_samples ?? 0));
+        speedTipParts.push(dict.reqSpeedTipDecode(`${tpsApprox}${tpsStr}`, s?.decode_speed_samples ?? s?.speed_samples ?? 0));
       }
       if (s?.e2e_tps != null && (s.e2e_speed_samples || 0) > 0) {
         speedTipParts.push(dict.reqSpeedTipE2e(formatTpsNum(s.e2e_tps), s.e2e_speed_samples));
@@ -8387,7 +9412,7 @@
         speedTipParts.push(dict.reqSpeedTipE2e(tpsStr, s?.e2e_speed_samples ?? s?.speed_samples ?? 0));
       }
       if (s?.decode_tps != null && (s.decode_speed_samples || 0) > 0) {
-        speedTipParts.push(dict.reqSpeedTipDecode(formatTpsNum(s.decode_tps), s.decode_speed_samples));
+        speedTipParts.push(dict.reqSpeedTipDecode(`${speedApprox(s.decode_precision, true)}${formatTpsNum(s.decode_tps)}`, s.decode_speed_samples));
       }
     }
     const recentStr = s?.recent_tps != null ? formatTpsNum(s.recent_tps) : null;
@@ -8428,13 +9453,26 @@
     if (s?.estimated_ttft_p50_ms != null && s.estimated_ttft_samples > 0) {
       ttftTipParts.push(`${dict.reqPrecEstimated}: ≈${formatSecFromMs(s.estimated_ttft_p50_ms)} (${s.estimated_ttft_samples})`);
     }
-    const ttftTitle = ttftTipParts.join(" · ");
+    const ttftSamples = dict.reqTtftSamples(s?.ttft_samples || 0);
+    const ttftSub = ttftP95Str ? `${ttftSamples} · ${dict.reqTtftP95(`${ttftApprox}${ttftP95Str}`)}` : ttftSamples;
+    const ttftTitle = [ttftSub, ...ttftTipParts].join(" · ");
 
     const latP50Str = s ? formatSecFromMs(s.latency_p50_ms) : null;
     const latApprox = latP50Str && s?.latency_precision === "estimated" ? "≈" : "";
     const hitRateStr =
       s?.cache_hit_rate != null ? `${s.cache_hit_rate.toFixed(1)}%` : "—";
-    const outputTitle = thinkTip || "";
+    const outputTitle = [thinkTip, `${dict.reqKpiHitRate} ${hitRateStr}`].filter(Boolean).join(" · ");
+    const outputRate = formatTpsNum(s?.decode_tps);
+    const outputApprox = speedApprox(s?.decode_precision, true);
+    const outputRateTip = [
+      dict.reqOutputRateBasis,
+      dict.reqOutputRateSummary,
+      dict.reqSpeedSamples(s?.decode_speed_samples || 0),
+    ].join(" · ");
+    const cycleRows = report?.quota_cycles || [];
+    const scopePartial = cycleRows.some((row) => quotaUsageIsPartial(row)
+      || (state.reqScope === "all" && row.status !== "ready"));
+    const api = formatApiEstimate(s?.api_estimate, s?.total_requests, dict, scopePartial);
 
     grid.innerHTML = `
       <div class="req-kpi-card kpi-hero" title="${escapeHtml(speedTitle)}">
@@ -8458,7 +9496,7 @@
         <div class="req-kpi-main">
           <span class="req-kpi-num">${ttftStr ? `${ttftApprox}${escapeHtml(ttftStr)}` : "—"}</span>
         </div>
-        <div class="req-kpi-sub"><span class="req-kpi-sub-text">${ttftP95Str ? escapeHtml(dict.reqTtftP95(`${ttftApprox}${ttftP95Str}`)) : escapeHtml(dict.reqSpeedSamples(s?.ttft_samples || 0))}</span></div>
+        <div class="req-kpi-sub"><span class="req-kpi-sub-text">${escapeHtml(ttftSub)}</span></div>
       </div>
 
       <div class="req-kpi-card kpi-wide">
@@ -8466,20 +9504,26 @@
           <span class="req-kpi-label">${escapeHtml(dict.reqKpiRequests)}</span>
           <span class="req-wide-val">${escapeHtml(String(s?.total_requests ?? 0))}</span>
         </div>
-        <span class="req-wide-sep" aria-hidden="true"></span>
         <div class="req-wide-stat">
           <span class="req-kpi-label">${escapeHtml(dict.reqKpiLatencyP50)}</span>
           <span class="req-wide-val">${escapeHtml(latP50Str ? `${latApprox}${latP50Str}` : "—")}</span>
         </div>
-        <span class="req-wide-sep" aria-hidden="true"></span>
         <div class="req-wide-stat"${outputTitle ? ` title="${escapeHtml(outputTitle)}"` : ""}>
           <span class="req-kpi-label">${escapeHtml(dict.reqKpiOutput)}</span>
           <span class="req-wide-val">${escapeHtml(formatTokens(s?.total_output_tokens || 0))}</span>
         </div>
-        <span class="req-wide-sep" aria-hidden="true"></span>
+        <div class="req-wide-stat req-output-rate-summary" title="${escapeHtml(outputRateTip)}">
+          <span class="req-kpi-label">${escapeHtml(dict.reqColSpeedDecode)}</span>
+          <span class="req-wide-val">${outputRate ? `${outputApprox}${escapeHtml(outputRate)}<span class="req-unit-sub">tok/s</span>` : "—"}</span>
+        </div>
         <div class="req-wide-stat">
           <span class="req-kpi-label">${escapeHtml(dict.reqKpiHitRate)}</span>
           <span class="req-wide-val">${escapeHtml(hitRateStr)}</span>
+        </div>
+        <div class="req-wide-stat req-api-summary" title="${escapeHtml(api.detail)}">
+          <span class="req-kpi-label">${escapeHtml(dict.apiEstimate)}</span>
+          <span class="req-wide-val">${escapeHtml(api.value)}</span>
+          ${api.coverage ? `<span class="api-estimate-coverage">${escapeHtml(api.coverage)}</span>` : ""}
         </div>
       </div>
     `;
@@ -8581,7 +9625,7 @@
         const y = svgH - padBot - h;
         const isExact =
           metric === "tps"
-            ? mode === "decode" || b.tps_precision === "exact" || b.tps_precision === "mixed"
+            ? b.tps_precision === "exact" || b.tps_precision === "mixed"
             : b.ttft_precision === "exact" || b.ttft_precision === "mixed";
         const fill =
           metric === "tps"
@@ -8649,7 +9693,7 @@
         const ttftTxt = formatSecFromMs(b.ttft_p50_ms);
         const parts = [b.label];
         if (tpsTxt) {
-          parts.push(`${mode !== "decode" && b.tps_precision === "estimated" ? "≈" : ""}${tpsTxt} tok/s`);
+          parts.push(`${speedApprox(b.tps_precision, mode === "decode")}${tpsTxt} tok/s`);
         }
         if (ttftTxt) {
           parts.push(`TTFT ${b.ttft_precision === "estimated" ? "≈" : ""}${ttftTxt}`);
@@ -8693,47 +9737,99 @@
     });
   }
 
-  function buildRequestRowHtml(r, dict, speedMode) {
-    const mode = speedMode || state.reqSpeedMode || "e2e";
-    const isDecodeMode = mode === "decode";
+  function requestTimingGap(row, dict, metric) {
+    if (metric !== "ttft" && !(row.output_tokens || row.reasoning_tokens)) return dict.reqSpeedNoOutput;
+    if (row.timing_gap === "missing_timing" || row.latency_ms == null) return dict.reqTimingUnavailable;
+    if (metric !== "e2e") {
+      if (row.timing_gap === "buffered_tool_call") return dict.reqTimingToolOnly;
+      if (row.timing_gap === "non_streaming_flush") return dict.reqTimingSingleFlush;
+      if (metric === "decode" && row.timing_gap === "buffered_thinking") return dict.reqTimingThinking;
+    }
+    if (metric === "ttft") return dict.reqTimingNoFirstOutput;
+    if (metric === "decode" && row.decode_ms == null) {
+      if (row.ttft_ms == null) return dict.reqTimingNoFirstOutput;
+      if (row.model_calls === 1 && row.ttft_ms > 0 && row.latency_ms > row.ttft_ms) return dict.reqSpeedBelowQuality;
+      return dict.reqTimingNoDecode;
+    }
+    return dict.reqSpeedBelowQuality;
+  }
+
+  function requestTimingDetail(label, description, cls = "") {
+    const tip = escapeHtml(description);
+    return `<button type="button" class="req-timing-detail ${cls}" aria-label="${tip}" data-req-timing-tip="${tip}">${escapeHtml(label)}</button>`;
+  }
+
+  function bindRequestTimingDetails() {
+    const tip = document.createElement("div");
+    tip.className = "req-timing-tooltip hidden";
+    tip.setAttribute("aria-hidden", "true");
+    document.body.append(tip);
+    const selector = "[data-req-timing-tip]";
+    const hide = () => tip.classList.add("hidden");
+    const show = (event) => {
+      const button = event.target.closest(selector);
+      if (!button) return;
+      tip.textContent = button.dataset.reqTimingTip;
+      tip.classList.remove("hidden");
+      const rect = button.getBoundingClientRect();
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - tip.offsetWidth - 8));
+      const top = rect.bottom + 6 + tip.offsetHeight <= window.innerHeight
+        ? rect.bottom + 6
+        : Math.max(8, rect.top - tip.offsetHeight - 6);
+      tip.style.left = `${left}px`;
+      tip.style.top = `${top}px`;
+    };
+    const leave = (event) => {
+      const button = event.target.closest(selector);
+      if (button && button !== event.relatedTarget?.closest?.(selector)) hide();
+    };
+    document.addEventListener("mouseover", show);
+    document.addEventListener("mouseout", leave);
+    document.addEventListener("focusin", show);
+    document.addEventListener("focusout", leave);
+    document.addEventListener("click", (event) => {
+      if (event.target.closest(selector)) show(event);
+      else hide();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || tip.classList.contains("hidden")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      hide();
+    }, true);
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+  }
+
+  function buildRequestRowHtml(r, dict) {
     const genOut = (r.output_tokens || 0) + (r.reasoning_tokens || 0);
-    const tpsStr = formatTpsNum(r.tps);
+    const decodeStr = formatTpsNum(r.decode_tps);
+    const e2eStr = formatTpsNum(r.e2e_tps);
+    const shortTps = r.short_e2e_tps;
+    const shortTpsStr = formatTpsNum(shortTps);
     const ttftStr = formatSecFromMs(r.ttft_ms);
     const latStr = formatSecFromMs(r.latency_ms);
     const decStr = formatSecFromMs(r.decode_ms);
     const isTimingEst = r.timing_precision === "estimated";
-    const tpsPrec = r.tps_precision || (r.tps != null ? r.timing_precision : "none");
-    const isSpeedEst = !isDecodeMode && tpsPrec === "estimated";
     const timingApproxSpan = isTimingEst ? `<span class="req-approx">≈</span>` : "";
-    const speedApproxSpan = isSpeedEst ? `<span class="req-approx">≈</span>` : "";
+    const decodeApprox = r.decode_precision === "estimated" ? `<span class="req-approx">≈</span>` : "";
     const hitStr = r.cache_hit_rate != null ? `${r.cache_hit_rate.toFixed(1)}%` : "—";
+    const api = formatApiEstimate(r.api_estimate, 1, dict);
+    const effort = r.model.match(/^(.+) \((Minimal|Low|Medium|High|XHigh|Max|Thinking)\)$/i);
 
-    const altDecodeStr = r.decode_tps != null ? formatTpsNum(r.decode_tps) : null;
-    const altE2eStr = r.e2e_tps != null ? formatTpsNum(r.e2e_tps) : null;
     let rowTip = dict.reqRowTipNone;
-    if (isDecodeMode) {
-      if (tpsStr) {
-        rowTip = dict.reqRowTipDecodeExact(latStr || "—", ttftStr || "—", decStr || "—", altE2eStr);
-      } else if (r.timing_precision === "exact" || r.timing_precision === "estimated") {
-        rowTip = dict.reqRowTipDecodeSkipped(altE2eStr ? `${isTimingEst ? "≈" : ""}${altE2eStr}` : null);
-      }
-    } else if (r.timing_precision === "exact") {
-      rowTip = dict.reqRowTipE2eNative(latStr || "—", ttftStr, decStr, altDecodeStr);
+    if (r.timing_precision === "exact") {
+      rowTip = dict.reqRowTipE2eNative(latStr || "—", ttftStr, decStr, decodeStr);
     } else if (r.timing_precision === "estimated") {
       rowTip = dict.reqRowTipEst(latStr || "—", ttftStr, r.model_calls || 1);
     }
-
-    const speedCls = isDecodeMode
-      ? r.tps != null && r.tps >= 120
-        ? "fast"
-        : r.tps != null && r.tps >= 60
-          ? ""
-          : "accent"
-      : r.tps != null && r.tps >= 90
-        ? "fast"
-        : r.tps != null && r.tps >= 45
-          ? ""
-          : "accent";
+    const decodeTip = decodeStr
+      ? decodeApprox
+        ? dict.reqRowTipDecodeEstimated(latStr || "—", ttftStr || "—", decStr || "—")
+        : dict.reqRowTipDecodeExact(latStr || "—", ttftStr || "—", decStr || "—", e2eStr)
+      : "";
+    const decodeCls = r.decode_tps >= 120 ? "fast" : r.decode_tps >= 60 ? "" : "accent";
+    const e2eCls = r.e2e_tps >= 90 ? "fast" : r.e2e_tps >= 45 ? "" : "accent";
     const outTip =
       r.reasoning_tokens > 0
         ? formatThinkingShareTip(r.output_tokens, r.reasoning_tokens, dict) ||
@@ -8746,22 +9842,30 @@
         <td>
           <div class="req-cell-model" title="${escapeHtml(`${formatSourceShortTag(r.source)} · ${r.model}`)}">
             <img class="share-mini-icon" src="${providerIconPath(r.source)}" width="13" height="13" alt="" />
-            <span class="req-cell-model-text">${escapeHtml(r.model)}</span>
+            <span class="req-cell-model-text">${escapeHtml(effort?.[1] || usageModelLabel(r.model))}${effort ? `<span class="req-model-effort"> · ${escapeHtml(effort[2])}</span>` : ""}</span>
           </div>
         </td>
         <td class="num" title="${escapeHtml(outTip)}">${escapeHtml(formatTokens(genOut))}</td>
-        <td class="num" title="${escapeHtml(rowTip)}">${
-          tpsStr
-            ? `<span class="req-speed-val ${speedCls}">${speedApproxSpan}${escapeHtml(tpsStr)}</span><span class="req-unit-sub">tok/s</span>`
-            : `<span class="req-cell-muted">—</span>`
+        <td class="num req-output-rate-col"${decodeTip ? ` title="${escapeHtml(decodeTip)}"` : ""}>${
+          decodeStr
+            ? `<span class="req-speed-val ${decodeCls}">${decodeApprox}${escapeHtml(decodeStr)}</span><span class="req-unit-sub">tok/s</span>`
+            : requestTimingDetail("—", requestTimingGap(r, dict, "decode"))
         }</td>
-        <td class="num" title="${escapeHtml(rowTip)}">${
-          ttftStr ? `${timingApproxSpan}${escapeHtml(ttftStr)}` : `<span class="req-cell-muted">—</span>`
+        <td class="num req-e2e-rate-col"${e2eStr ? ` title="${escapeHtml(rowTip)}"` : ""}>${
+          e2eStr
+            ? `<span class="req-speed-val ${e2eCls}">${timingApproxSpan}${escapeHtml(e2eStr)}</span><span class="req-unit-sub">tok/s</span>`
+            : shortTpsStr
+              ? `${requestTimingDetail(`${isTimingEst ? "≈" : ""}${shortTpsStr}`, dict.reqShortSample(shortTps.toFixed(1)), "req-short-speed")}<span class="req-unit-sub">tok/s</span>`
+              : requestTimingDetail("—", requestTimingGap(r, dict, "e2e"))
         }</td>
-        <td class="num" title="${escapeHtml(rowTip)}">${
+        <td class="num req-ttft-col" title="${ttftStr ? escapeHtml(rowTip) : ""}">${
+          ttftStr ? `${timingApproxSpan}${escapeHtml(ttftStr)}` : requestTimingDetail("—", requestTimingGap(r, dict, "ttft"))
+        }</td>
+        <td class="num req-duration-col" title="${escapeHtml(rowTip)}">${
           latStr ? `${timingApproxSpan}${escapeHtml(latStr)}` : `<span class="req-cell-muted">—</span>`
         }</td>
-        <td class="num ${r.cache_hit_rate == null ? "req-cell-muted" : ""}">${escapeHtml(hitStr)}</td>
+        <td class="num req-cache-column ${r.cache_hit_rate == null ? "req-cell-muted" : ""}">${escapeHtml(hitStr)}</td>
+        <td class="num api-estimate-column">${requestTimingDetail(api.value, `${api.detail} · ${dict.reqKpiHitRate} ${hitStr}`, "req-api-estimate")}</td>
       </tr>
     `;
   }
@@ -8844,8 +9948,8 @@
           const ttftP50 = formatSecFromMs(m.ttft_p50_ms);
           const ttftP95 = formatSecFromMs(m.ttft_p95_ms);
           const latP50 = formatSecFromMs(m.latency_p50_ms);
-          const isModelSpeedEst = !isDecodeMode && m.tps_precision === "estimated";
-          const tpsApprox = tpsStr && isModelSpeedEst ? `<span class="req-approx">≈</span>` : "";
+          const approx = speedApprox(m.tps_precision, isDecodeMode);
+          const tpsApprox = tpsStr && approx ? `<span class="req-approx">${approx}</span>` : "";
           const ttftApprox = ttftP50 && m.ttft_precision === "estimated" ? `<span class="req-approx">≈</span>` : "";
           const latApprox = latP50 && m.latency_precision === "estimated" ? `<span class="req-approx">≈</span>` : "";
           const decodeSamples = m.decode_samples ?? m.exact_speed_samples ?? m.speed_samples ?? 0;
@@ -8865,7 +9969,7 @@
                   : "accent";
           const speedTipParts = [];
           if (isDecodeMode) {
-            if (tpsStr) speedTipParts.push(dict.reqSpeedTipDecode(tpsStr, decodeSamples));
+            if (tpsStr) speedTipParts.push(dict.reqSpeedTipDecode(`${approx}${tpsStr}`, decodeSamples));
             if (isLowSample) speedTipParts.push(dict.reqLowSampleTip(decodeSamples));
             if (m.e2e_tps != null && (m.e2e_samples || 0) > 0) {
               speedTipParts.push(dict.reqSpeedTipE2e(formatTpsNum(m.e2e_tps), m.e2e_samples));
@@ -8876,30 +9980,32 @@
               speedTipParts.push(dict.reqSpeedTipE2e(`${tpsApprox ? "≈" : ""}${tpsStr}`, e2eN));
             }
             if (m.decode_tps != null && (m.decode_samples || 0) > 0) {
-              speedTipParts.push(dict.reqSpeedTipDecode(formatTpsNum(m.decode_tps), m.decode_samples));
+              speedTipParts.push(dict.reqSpeedTipDecode(`${speedApprox(m.decode_precision, true)}${formatTpsNum(m.decode_tps)}`, m.decode_samples));
             }
           }
           const mThinkTip = formatThinkingShareTip(m.visible_output_tokens, m.reasoning_tokens, dict);
           if (mThinkTip) speedTipParts.push(mThinkTip);
           const speedTitle = speedTipParts.join(" · ");
+          const api = formatApiEstimate(m.api_estimate, m.requests, dict);
           const sampleSuffix = isLowSample ? `<span class="req-sample-sub">(${decodeSamples})</span>` : "";
           return `
             <tr class="req-model-row-clickable" data-pick-model="${escapeHtml(m.model)}" data-pick-provider="${escapeHtml(m.provider || "")}" data-pick-source="${escapeHtml(m.source || "")}" style="cursor:pointer">
               <td>
                 <div class="req-cell-model" title="${escapeHtml(`${formatSourceShortTag(m.source)} · ${m.model}`)}">
                   <img class="share-mini-icon" src="${providerIconPath(m.source)}" width="13" height="13" alt="" />
-                  <span class="req-cell-model-text">${escapeHtml(m.model)}</span>
+                  <span class="req-cell-model-text">${escapeHtml(usageModelLabel(m.model))}</span>
                 </div>
               </td>
               <td class="num">${escapeHtml(String(m.requests))}</td>
               <td class="num"${mThinkTip ? ` title="${escapeHtml(mThinkTip)}"` : ""}>${escapeHtml(formatTokens(m.output_tokens))}</td>
+              <td class="num api-estimate-column" title="${escapeHtml(api.detail)}">${escapeHtml(api.value)}</td>
               <td class="num"${speedTitle ? ` title="${escapeHtml(speedTitle)}"` : ""}>${
                 tpsStr
                   ? `<span class="req-speed-val ${speedCls}">${tpsApprox}${escapeHtml(tpsStr)}</span><span class="req-unit-sub">tok/s</span>${sampleSuffix}`
                   : `<span class="req-cell-muted">—</span>`
               }</td>
               <td class="num">${ttftP50 ? `${ttftApprox}${escapeHtml(ttftP50)}` : `<span class="req-cell-muted">—</span>`}</td>
-              <td class="num">${ttftP95 ? `${ttftApprox}${escapeHtml(ttftP95)}` : `<span class="req-cell-muted">—</span>`}</td>
+              <td class="num req-ttft-p95-column">${ttftP95 ? `${ttftApprox}${escapeHtml(ttftP95)}` : `<span class="req-cell-muted">—</span>`}</td>
               <td class="num">${latP50 ? `${latApprox}${escapeHtml(latP50)}` : `<span class="req-cell-muted">—</span>`}</td>
             </tr>
           `;
@@ -8917,9 +10023,10 @@
                 <th>${escapeHtml(dict.reqColModel)}</th>
                 <th class="num">${escapeHtml(dict.reqColReqs)}</th>
                 <th class="num">${escapeHtml(dict.reqColOutput)}</th>
+                <th class="num api-estimate-column" title="${escapeHtml(priceBasis(dict))}">${escapeHtml(dict.apiEstimate)}</th>
                 <th class="num">${escapeHtml(speedColLabel)}</th>
                 <th class="num">${escapeHtml(dict.reqColTtftP50)}</th>
-                <th class="num">${escapeHtml(dict.reqColTtftP95)}</th>
+                <th class="num req-ttft-p95-column">${escapeHtml(dict.reqColTtftP95)}</th>
                 <th class="num">${escapeHtml(dict.reqColLatP50)}</th>
               </tr>
             </thead>
@@ -8979,15 +10086,15 @@
 
     const sortArrow = (col) =>
       state.reqSortBy === col ? (state.reqSortDir === "asc" ? " ↑" : " ↓") : "";
-    const sortHeader = (col, label, isNum) => `
+    const sortHeader = (col, label, isNum, hint) => `
       <th class="${isNum ? "num" : ""}">
-        <button type="button" class="req-sort-btn ${state.reqSortBy === col ? "active" : ""}" data-req-sort="${col}">
+        <button type="button" class="req-sort-btn ${state.reqSortBy === col ? "active" : ""}" data-req-sort="${col}"${hint ? ` title="${escapeHtml(hint)}"` : ""}>
           ${escapeHtml(label)}${sortArrow(col)}
         </button>
       </th>
     `;
 
-    const bodyHtml = rows.map((r) => buildRequestRowHtml(r, dict, mode)).join("");
+    const bodyHtml = rows.map((r) => buildRequestRowHtml(r, dict)).join("");
     const totalRows = Number(state.reqTotalRows || rows.length);
     const nextBatchN = Math.min(state.reqPageSize, Math.max(1, totalRows - rows.length));
 
@@ -8996,16 +10103,18 @@
       ${headHtml}
       ${modeHintHtml}
       <div class="req-table-scroll" id="req-table-scroll">
-        <table class="req-table">
+        <table class="req-table req-table-logs">
           <thead>
             <tr>
               ${sortHeader("time", dict.reqColTime, false)}
               <th>${escapeHtml(dict.reqColModel)}</th>
               ${sortHeader("output", dict.reqColOutput, true)}
-              ${sortHeader("speed", speedColLabel, true)}
+              ${sortHeader("decode_speed", dict.reqColSpeedDecode, true, dict.reqOutputRateBasis)}
+              ${sortHeader("e2e_speed", dict.reqColSpeedE2e, true, dict.reqLegendE2e)}
               ${sortHeader("ttft", dict.reqColTtft, true)}
               ${sortHeader("latency", dict.reqColLatency, true)}
-              <th class="num">${escapeHtml(dict.reqColHitRate)}</th>
+              <th class="num req-cache-column">${escapeHtml(dict.reqColHitRate)}</th>
+              <th class="num api-estimate-column" title="${escapeHtml(priceBasis(dict))}">${escapeHtml(dict.apiEstimate)}</th>
             </tr>
           </thead>
           <tbody>${bodyHtml}</tbody>
@@ -9101,7 +10210,7 @@
       `<option value="all">${escapeHtml(dict.reqAllModels)}</option>`,
       ...entries.map(
         ([name, cnt]) =>
-          `<option value="${escapeHtml(name)}">${escapeHtml(`${name} (${cnt})`)}</option>`
+          `<option value="${escapeHtml(name)}">${escapeHtml(`${usageModelLabel(name)} (${cnt})`)}</option>`
       ),
     ];
     // Preserve current selection truthfully while a range/scope switch fetch is in flight;
@@ -9115,6 +10224,50 @@
       sel.dataset.optsHtml = nextHtml;
     }
     sel.value = state.reqModel;
+  }
+
+  function renderRequestsCycleScope(report, dict) {
+    const panel = $("req-cycle-scope");
+    panel.hidden = state.reqRange !== "quota_cycle";
+    if (panel.hidden) return;
+    const rows = report?.quota_cycles || [];
+    const entry = rows.find((row) => row.provider === state.reqScope);
+    let html;
+    if (state.reqScope === "all" && rows.length) {
+      const included = requestCycleCoverage(report);
+      const excluded = rows.filter((row) => !included.includes(row))
+        .map((row) => quotaCycleSourceLabel(row.provider, dict)).join(" · ");
+      const boundaries = included.map((row) => `${quotaCycleSourceLabel(row.provider, dict)} · ${quotaCycleSelectionLabel(row, dict)} · ${quotaCycleBoundary(row, dict, true)}`);
+      html = `${boundaries.length ? `<details class="req-cycle-details"><summary>${escapeHtml(dict.quotaCycleCombined)}</summary>
+        <div class="req-cycle-boundaries">${boundaries.map((line) => `<div>${escapeHtml(line)}</div>`).join("")}</div></details>` : ""}
+        ${excluded ? `<span>${escapeHtml(dict.quotaCycleExcluded(excluded))}</span>` : ""}`;
+    } else if (entry) {
+      const unavailable = {
+        unavailable: dict.quotaCycleUnavailable,
+        pending: dict.quotaCyclePending,
+        outside_history: dict.quotaCycleNoHistory,
+        account_changed: dict.quotaCycleBeforeAccount,
+      }[entry.status];
+      html = renderQuotaCycleControls(entry, dict)
+        + (unavailable ? `<span>${escapeHtml(unavailable)}</span>` : "")
+        + (quotaUsageIsPartial(entry) ? renderQuotaCycleNotes({ entry }, dict) : "");
+    } else {
+      html = `<span>${escapeHtml(state.reqLoading && !report ? dict.quotaCycleLoad : dict.quotaCycleUnavailable)}</span>`;
+    }
+    if (panel.dataset.contents !== html) {
+      const open = panel.querySelector("details")?.open;
+      panel.innerHTML = html;
+      panel.dataset.contents = html;
+      if (open && panel.querySelector("details")) panel.querySelector("details").open = true;
+    }
+  }
+
+  function resetRequestCycleSlice() {
+    state.reqReport = null;
+    applyRowSliceFromReport(null);
+    state.reqBucketKey = null;
+    state.reqBucketLabel = "";
+    state.reqPage = 0;
   }
 
   function renderRequestsView(immediateThumbs = false) {
@@ -9146,6 +10299,7 @@
     });
 
     syncReqModelOptions(state.reqReport, dict);
+    renderRequestsCycleScope(state.reqReport, dict);
     renderRequestsKpis(state.reqReport, dict);
     renderRequestsTrend(state.reqReport, dict);
     renderRequestsTable(state.reqReport, dict);
@@ -9156,6 +10310,13 @@
     const prevView = state.activeView;
     if (prevView !== nextView) {
       state.uiError = null;
+    }
+    if (prevView === "models" && nextView !== "models") {
+      closePriceMenu();
+      clearTimeout(state.leaderTimer);
+      state.leaderSeq += 1;
+      state.leaderLoading = "";
+      state.leaderData = null;
     }
     state.activeView = nextView;
     if (
@@ -9202,7 +10363,6 @@
       syncOverviewThumbs(true);
     } else if (nextView === "models" && prevView !== "models" && state.view) {
       renderModelsView(state.view, { forceAnimate: true });
-      loadModelSpeedBadges(false);
     } else if (nextView === "share") {
       renderShareView(true);
       if (state.shareRange === "90d" || state.shareRange === "180d") {
@@ -9374,8 +10534,22 @@
       });
   }
 
-  function setTokenRange(nextRange, sourcePillsEl, isLeader = false) {
-    if (!nextRange || nextRange === state.tokenRange) return;
+  function setTokenRange(nextRange, sourcePillsEl) {
+    if (!nextRange) return;
+    if (nextRange === "quota_cycle") {
+      if (state.quotaCycleMode) return;
+      state.quotaCycleMode = true;
+      state.selectedBarIdx = null;
+      renderAnalyticsCard();
+      if (state.view) renderHeroRibbon(state.view);
+      return;
+    }
+    const leavingCycle = state.quotaCycleMode;
+    if (leavingCycle) {
+      state.quotaCycleMode = false;
+      clearTimeout(state.quotaCycleTimer);
+    }
+    if (!leavingCycle && nextRange === state.tokenRange) return;
     const curActive = sourcePillsEl?.querySelector(".range-btn.active");
     if (curActive) {
       const rect = {
@@ -9384,11 +10558,7 @@
         width: curActive.offsetWidth,
         height: curActive.offsetHeight,
       };
-      if (isLeader) {
-        state.prevLeaderRangeThumbRect = rect;
-      } else {
-        state.prevRangeThumbRect = rect;
-      }
+      state.prevRangeThumbRect = rect;
     }
     state.tokenRange = nextRange;
     state.selectedBarIdx = null;
@@ -9403,7 +10573,6 @@
       renderAnalyticsCard();
       renderModelsView(state.view);
     }
-    loadModelSpeedBadges(false);
   }
 
   function scanLocalTokens(explicitProvider, options = {}) {
@@ -9523,14 +10692,17 @@
 
   function handleSelectProvider(providerId) {
     if (!PROVIDERS.includes(providerId)) return Promise.resolve();
-    if (state.view && getActiveProvider(state.view) === providerId) return Promise.resolve();
+    if (state.view && getActiveProvider(state.view) === providerId) {
+      if (state.activeView === "models") selectLeaderScope("current");
+      return Promise.resolve();
+    }
 
     const seq = ++state.providerSwitchSeq;
     const prevProvider = state.view ? getActiveProvider(state.view) : null;
     state.pendingProviderTarget = providerId;
     state.uiError = null;
     state.tokenError = null;
-    state.tokenSource = "all";
+    if (state.tokenScope === "current") state.tokenSource = "all";
     state.selectedBarIdx = null;
     const targetBtn = $(`prov-${providerId}`);
     if (targetBtn && typeof targetBtn.scrollIntoView === "function") {
@@ -9609,7 +10781,11 @@
     if (state.activeView === "requests") {
       loadRequestMetrics(true);
     } else if (state.activeView === "models") {
-      loadModelSpeedBadges(true);
+      void loadLeaderboard(true);
+    }
+    if (localLogsOnly()) {
+      if (state.quotaCycleMode) void loadQuotaCycleUsage(true);
+      return;
     }
     try {
       await invoke("refresh_quota", { provider: activePid, force: true });
@@ -9629,7 +10805,11 @@
     if (state.activeView === "requests") {
       loadRequestMetrics(true);
     } else if (state.activeView === "models") {
-      loadModelSpeedBadges(true);
+      void loadLeaderboard(true);
+    }
+    if (localLogsOnly()) {
+      if (state.quotaCycleMode) void loadQuotaCycleUsage(true);
+      return;
     }
     try {
       await invoke("refresh_all_quotas", { force: true });
@@ -9666,6 +10846,44 @@
   }
 
   function wireEvents() {
+    document.addEventListener("click", (event) => {
+      const toggle = event.target.closest("[data-price-menu-toggle]");
+      const menu = $("price-menu");
+      if (toggle) {
+        if (!menu.hidden) return closePriceMenu(true);
+        menu.hidden = false;
+        renderPriceStatus();
+        $("price-menu-all").focus({ preventScroll: true });
+        return;
+      }
+      if (!menu.contains(event.target)) closePriceMenu();
+      const button = event.target.closest("[data-refresh-prices]");
+      if (button) void checkModelPrices(button.dataset.refreshPrices || null);
+    });
+    window.addEventListener("resize", () => closePriceMenu());
+    document.addEventListener("focusin", (event) => {
+      if (!event.target.closest("#price-menu, [data-price-menu-toggle]")) closePriceMenu();
+    });
+    $("price-all-models").addEventListener("click", () => {
+      closePriceMenu();
+      state.leaderVendorsOpen = true;
+      state.leaderScope = "all";
+      renderModelsView(state.view);
+      const card = $("leaderboard-card");
+      card.querySelector('[data-leader-scope="all"]')?.focus({ preventScroll: true });
+      const stack = card.querySelector(".scroll-stack");
+      if (stack) stack.scrollTop = 0;
+    });
+    $("price-menu").addEventListener("keydown", (event) => {
+      if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+      const buttons = Array.from($("price-menu").querySelectorAll("button:not(:disabled)"));
+      if (!buttons.length) return;
+      event.preventDefault();
+      const i = buttons.indexOf(document.activeElement);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+        : (i + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+      buttons[next].focus();
+    });
     document.querySelectorAll("#pill-nav .nav-pill").forEach((btn) => {
       btn.addEventListener("click", () => switchView(btn.dataset.view));
     });
@@ -9835,6 +11053,7 @@
         state.reqBucketKey = null;
         state.reqBucketLabel = "";
         state.reqPage = 0;
+        if (state.reqRange === "quota_cycle") resetRequestCycleSlice();
         renderRequestsView(false);
         loadRequestMetrics(false);
       });
@@ -9844,6 +11063,7 @@
       btn.addEventListener("click", () => {
         const nextRange = btn.dataset.reqRange;
         if (!nextRange || nextRange === state.reqRange) return;
+        if (nextRange === "quota_cycle" || state.reqRange === "quota_cycle") resetRequestCycleSlice();
         state.reqRange = nextRange;
         state.reqBucketKey = null;
         state.reqBucketLabel = "";
@@ -9851,6 +11071,42 @@
         renderRequestsView(false);
         loadRequestMetrics(false);
       });
+    });
+
+    const requestCyclePanel = $("req-cycle-scope");
+    const selectRequestWindow = (option) => {
+      if (!option) return;
+      state.quotaCycleChoices.set(state.reqScope, { group: option.group, group_name: option.name, slot: option.slot });
+      state.reqModel = "all";
+      state.reqSource = null;
+      resetRequestCycleSlice();
+      loadRequestMetrics(false);
+    };
+    requestCyclePanel.addEventListener("change", (event) => {
+      if (!event.target.matches("[data-cycle-group]")) return;
+      const cycle = state.reqReport?.quota_cycles?.find((row) => row.provider === state.reqScope);
+      const groupOptions = cycle?.options.filter((option) => option.group === Number(event.target.value)) || [];
+      selectRequestWindow(groupOptions.sort((a, b) => (b.duration_ms || 0) - (a.duration_ms || 0))[0]);
+    });
+    requestCyclePanel.addEventListener("click", async (event) => {
+      const slot = event.target.closest("[data-cycle-slot]");
+      if (slot) {
+        const cycle = state.reqReport?.quota_cycles?.find((row) => row.provider === state.reqScope);
+        const option = cycle?.options.find((item) => item.group === cycle.selected?.group && item.slot === slot.dataset.cycleSlot);
+        if (option?.slot !== cycle?.selected?.slot) selectRequestWindow(option);
+      }
+      const refresh = event.target.closest("[data-cycle-refresh]");
+      if (refresh) {
+        refresh.disabled = true;
+        try {
+          await invoke("refresh_quota", { provider: refresh.dataset.cycleRefresh, force: true });
+          if (state.reqRange === "quota_cycle") await loadRequestMetrics(true);
+        } catch (_) {
+          refresh.title = t().quotaCycleFetchError;
+        } finally {
+          refresh.disabled = false;
+        }
+      }
     });
 
     document.querySelectorAll("#req-mode-seg .share-seg-btn").forEach((btn) => {
@@ -10054,8 +11310,8 @@
     if (refreshSelect) {
       refreshSelect.addEventListener("change", async (e) => {
         const val = String(e.target.value || "random:balanced");
-        if (val === "manual") {
-          await saveSettingsPatch({ refresh_mode: "manual" });
+        if (val === "manual" || val === "local") {
+          await saveSettingsPatch({ refresh_mode: val });
         } else if (val.startsWith("fixed:")) {
           const mins = Number(val.slice(6));
           await saveSettingsPatch({
@@ -10198,7 +11454,7 @@
         const visible = getVisibleProviders(state.view);
         const uninstalled = visible.filter((pid) => {
           const pState = getProviderState(state.view, pid);
-          return !pState?.detected_path && !isLocalTokenOnlyMode(pState?.snapshot);
+          return !localLogsOnly() && !pState?.detected_path && !isLocalTokenOnlyMode(pState?.snapshot);
         });
         if (!uninstalled.length || visible.length <= uninstalled.length) return;
         uninstalled.forEach((pid) => hidden.add(pid));
@@ -10439,6 +11695,11 @@
         return;
       }
       if (e.key === "Escape") {
+        if (!$("price-menu").hidden) {
+          e.preventDefault();
+          closePriceMenu(true);
+          return;
+        }
         if (state.retentionModalOpen) {
           closeRetentionGuideModal();
           return;
@@ -10481,6 +11742,7 @@
     }
     applyStaticStrings();
     wireEvents();
+    bindRequestTimingDetails();
 
     const handleSystemThemeChange = () => {
       if (state.themePref !== "system") return;
@@ -10542,6 +11804,8 @@
         renderUpdateSection(state.view);
       }
     });
+    await listen("price-catalog-status", (event) => applyPriceStatus(event?.payload));
+    invoke("get_price_catalog_status").then(applyPriceStatus).catch(() => {});
 
     await listen("heatmap-scan-progress", (event) => {
       if (!event?.payload || !state.heatmapScanning) return;
@@ -10557,7 +11821,9 @@
         stopShareAnimLoop();
       } else {
         if (state.view) renderStatusbar(state.view);
-        if (state.activeView === "share") {
+        if (state.activeView === "models" && state.view) {
+          renderModelsView(state.view);
+        } else if (state.activeView === "share") {
           syncShareAnimLoop();
         } else if (
           state.activeView === "requests" &&
@@ -10583,15 +11849,16 @@
     if (!state.receivedLiveStateEvent) {
       state.view = initial;
     }
-    const initialProvider = getActiveProvider(state.view || initial);
+    const initialTokenProvider = getActiveTokenProviderArg();
+    const initialRevision = state.priceStatus?.revision;
 
     // Instant disk-cache hydration (~1ms) so cold restarts open straight into real charts
     try {
       const cachedTokens = await invoke("get_cached_token_usage", {
-        provider: initialProvider,
+        provider: initialTokenProvider,
       });
-      if (cachedTokens) {
-        state.tokenCache.set(initialProvider, cachedTokens);
+      if (cachedTokens && initialRevision === state.priceStatus?.revision) {
+        state.tokenCache.set(initialTokenProvider, cachedTokens);
         state.tokenReport = cachedTokens;
       }
     } catch (_) {
@@ -10599,7 +11866,7 @@
     }
 
     // Kick off live offline token rescan in background without blocking window reveal
-    scanLocalTokens(initialProvider, {
+    scanLocalTokens(initialTokenProvider, {
       skipInitialRender: true,
       skipDiskCacheLookup: true,
       immediateSkeleton: !state.tokenReport,
@@ -10621,6 +11888,10 @@
         syncPillNavThumb(true);
         if (state.activeView === "overview") {
           syncOverviewThumbs(true);
+        } else if (state.activeView === "models") {
+          const pills = document.querySelector(".leader-range-pills");
+          if (pills) syncHorizontalThumb(pills, pills.querySelector(".range-btn.active"),
+            pills.querySelector(".seg-thumb"), null, true);
         } else if (state.activeView === "share") {
           syncShareThumbs(true);
         } else if (state.activeView === "requests") {
@@ -10640,12 +11911,13 @@
 
     await invoke("show_main_window", { initial: true });
 
+    const warmRevision = state.priceStatus?.revision;
     // Pre-warm other providers' cached token JSON from disk in the background so tab switches are instant
     for (const pid of [...PROVIDERS, "all"]) {
-      if (pid === initialProvider || state.tokenCache.has(pid)) continue;
+      if (pid === initialTokenProvider || state.tokenCache.has(pid)) continue;
       invoke("get_cached_token_usage", { provider: pid })
         .then((cached) => {
-          if (cached && !state.tokenCache.has(pid)) {
+          if (cached && warmRevision === state.priceStatus?.revision && !state.tokenCache.has(pid)) {
             state.tokenCache.set(pid, cached);
             if (
               pid === "all" &&
@@ -10664,7 +11936,7 @@
     invoke("get_cached_heatmap_usage")
       .then((rawCached) => {
         const cached = unwrapCachedHeatmap(rawCached);
-        if (cached && !state.heatmapReport) {
+        if (cached && warmRevision === state.priceStatus?.revision && !state.heatmapReport) {
           state.heatmapReport = cached.report;
           state.heatmapStale = cached.stale;
           applySmartShareRange(cached.report);

@@ -47,6 +47,14 @@ function startStaticServer(rootDir) {
  */
 function installMockTauriInitScript(mockOptions = {}) {
   const opts = mockOptions || {};
+  let priceChecks = 0;
+  const priceSources = opts.priceScope ? [
+    { id: "openai", name: "OpenAI", status: "ok", models: 24 },
+    { id: "google", name: "Google Gemini API", status: "ok", models: 6 },
+    { id: "qoder", name: "Qoder", status: "unverified", models: 0 },
+  ] : [];
+  let quotaCycleRefreshed = false;
+  let quotaCycleGate = null;
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const pad = (n) => String(n).padStart(2, "0");
@@ -63,6 +71,10 @@ function installMockTauriInitScript(mockOptions = {}) {
     total_tokens: input + cached + output + reasoning,
     requests,
     sessions,
+    ...(opts.requestTimingGaps ? {
+      turns: requests,
+      api_estimate: { input_nanos: 100_000_000, output_nanos: 200_000_000, priced_requests: requests },
+    } : {}),
   });
 
   const makeProviderSnapshot = (provider, plan, weeklyPct, fiveHourPct, groupName, models) => ({
@@ -120,7 +132,7 @@ function installMockTauriInitScript(mockOptions = {}) {
     },
     claude: {
       provider: "claude",
-      snapshot: makeProviderSnapshot("claude", "Max 5x", 64, 72, "Claude", ["claude-opus-4-6"]),
+      snapshot: makeProviderSnapshot("claude", opts.apiClaude ? "API Key" : "Max 5x", 64, 72, "Claude", ["claude-opus-4-6"]),
       refreshing: false,
       last_error: null,
       cooldown_remaining_secs: null,
@@ -378,11 +390,27 @@ function installMockTauriInitScript(mockOptions = {}) {
   };
 
   const makeRangeSummary = (mult, days = 7) => ({
-    totals: makeTotals(120_000 * mult, 980_000 * mult, 45_000 * mult, 12_000 * mult, 48 * mult, 6 * mult),
+    totals: {
+      ...makeTotals(120_000 * mult, 980_000 * mult, 45_000 * mult, 12_000 * mult, 48 * mult, 6 * mult),
+      ...(opts.leaderboardPricing ? {
+        turns: 48 * mult,
+        api_estimate: {
+          output_nanos: 1_500_000 * mult,
+          cny_nanos: [32_500_000 * mult, 0, 0, 0],
+          priced_requests: 47 * mult,
+        },
+      } : {}),
+    },
     antigravity: makeTotals(60_000 * mult, 520_000 * mult, 22_000 * mult, 6_000 * mult, 20 * mult, 2 * mult),
     gemini: makeTotals(0, 0, 0, 0, 0, 0),
     codex: makeTotals(30_000 * mult, 240_000 * mult, 12_000 * mult, 3_000 * mult, 14 * mult, 2 * mult),
-    claude: makeTotals(20_000 * mult, 160_000 * mult, 8_000 * mult, 2_000 * mult, 10 * mult, 1 * mult),
+    claude: {
+      ...makeTotals(20_000 * mult, 160_000 * mult, 8_000 * mult, 2_000 * mult, 10 * mult, 1 * mult),
+      ...(opts.leaderboardPricing ? {
+        turns: 10 * mult,
+        api_estimate: { output_nanos: 11_000_000 * mult, priced_requests: 10 * mult },
+      } : {}),
+    },
     grok: makeTotals(5_000 * mult, 30_000 * mult, 1_500 * mult, 500 * mult, 2 * mult, 1 * mult),
     kimi: makeTotals(3_000 * mult, 20_000 * mult, 1_000 * mult, 300 * mult, 1 * mult, 0),
     minimax: makeTotals(2_000 * mult, 10_000 * mult, 500 * mult, 200 * mult, 1 * mult, 0),
@@ -425,6 +453,63 @@ function installMockTauriInitScript(mockOptions = {}) {
     daily: makeCalendarDaily(days, 1),
   });
 
+  const makeScopedRange = (mult, days, providerFilter) => {
+    const range = makeRangeSummary(mult, days);
+    if (opts.vendorRanking) {
+      const all = [
+        // Two CLIs using the same price source. Only one request on the second row has a price.
+        ["antigravity", "Gemini 4 Neon", "google", 150000000, 1_000_000_001, 0],
+        ["gemini", "Gemini 4 Hydrogen", "google", 9000000, 2_000_000_000, 0, 1],
+        ["codex", "gpt-6.2-sol", "openai", 75000000, 8_100_000_000, 0],
+        ["claude", "claude-opus-5-5", "anthropic", 32000000, 1_000_000_002, 0],
+        ["qoder", "qwen3-coder-plus", "aliyun", 15000000, 0, 55_000_000_000],
+        ["trae", "doubao-seed-code", "volcengine", 16000000, 0, 27_500_000_000],
+        ["commandcode", "unpriced", null, 190000000, 0, 0, 0],
+      ];
+      const selected = all.filter(([src]) => providerFilter === "all" || src === providerFilter);
+      const models = selected.map(([source, model, price_source, tokens, usd, cny, priced_requests = 2]) => ({
+        source, model, totals: {
+          ...makeTotals(tokens - 100, 80, 20, 0, 2, 1), turns: 2,
+          api_estimate: { price_source, priced_requests, cache_read_nanos: usd, cny_nanos: [0, 0, cny, 0] },
+        },
+      }));
+      const sum = (get) => models.reduce((v, m) => v + get(m.totals), 0);
+      const totals = {
+        total_tokens: sum((m) => m.total_tokens), turns: sum((m) => m.turns),
+        api_estimate: {
+          cache_read_nanos: sum((m) => m.api_estimate.cache_read_nanos),
+          cny_nanos: [0, 0, sum((m) => m.api_estimate.cny_nanos[2]), 0],
+          priced_requests: sum((m) => m.api_estimate.priced_requests),
+        },
+      };
+      const vendor_totals = {};
+      for (const { totals: row } of models) {
+        const key = row.api_estimate.price_source || "missing";
+        const vendor = vendor_totals[key] ??= {
+          total_tokens: 0, turns: 0, api_estimate: { cache_read_nanos: 0, cny_nanos: [0, 0, 0, 0], priced_requests: 0 },
+        };
+        vendor.total_tokens += row.total_tokens;
+        vendor.turns += row.turns;
+        vendor.api_estimate.priced_requests += row.api_estimate.priced_requests;
+        vendor.api_estimate.cache_read_nanos += row.api_estimate.cache_read_nanos;
+        vendor.api_estimate.cny_nanos[2] += row.api_estimate.cny_nanos[2];
+      }
+      return { ...range, totals, models, vendor_totals };
+    }
+    if (opts.extraLeaderModels) {
+      for (let i = 0; i < 10; i++) range.models.push({
+        source: "codex", model: "gpt-test-" + i, totals: makeTotals(3, 2, 1, 0, 1, 1),
+      });
+    }
+    if (providerFilter === "all") return range;
+    return {
+      ...range,
+      totals: range[providerFilter],
+      models: range.models.filter(({ source }) => source === providerFilter
+        || (source === "gemini" && providerFilter === "antigravity")),
+    };
+  };
+
   const makeTokenReport = (providerFilter = "all") => ({
     provider_filter: providerFilter,
     scanned_at: nowIso,
@@ -440,9 +525,9 @@ function installMockTauriInitScript(mockOptions = {}) {
     qoder_sessions: 4,
     trae_sessions: 3,
     commandcode_sessions: 2,
-    today: makeRangeSummary(1, 1),
-    last_7d: makeRangeSummary(5, 7),
-    last_30d: makeRangeSummary(18, 30),
+    today: makeScopedRange(1, 1, providerFilter),
+    last_7d: makeScopedRange(5, 7, providerFilter),
+    last_30d: makeScopedRange(18, 30, providerFilter),
   });
 
   const makeHeatmapReport = () => {
@@ -538,6 +623,7 @@ function installMockTauriInitScript(mockOptions = {}) {
     const input = isSlow ? 850 : 120;
     const cached = isSlow ? 150 : 980;
     const timingPrecision = provider === "antigravity" || isBufferedTool ? "exact" : "estimated";
+    const hasDecode = timingPrecision === "exact" || opts.estimatedOutputSpeed;
     return {
       request_id: `req-${String(1000 - idx).padStart(4, "0")}`,
       provider: isBufferedTool ? "antigravity" : provider,
@@ -551,14 +637,46 @@ function installMockTauriInitScript(mockOptions = {}) {
       total_tokens: input + cached + gen,
       latency_ms: latencyMs,
       ttft_ms: ttft,
-      decode_ms: timingPrecision === "exact" ? decodeMs : null,
-      decode_tps: timingPrecision === "exact" ? decodeTps : null,
+      decode_ms: hasDecode ? decodeMs : null,
+      decode_tps: hasDecode ? decodeTps : null,
+      decode_precision: hasDecode && decodeTps != null ? timingPrecision : "none",
       e2e_tps: e2eTps,
+      timing_gap: isBufferedTool ? "buffered_tool_call" : "unknown",
       timing_precision: timingPrecision,
       model_calls: 1,
       cache_hit_rate: (cached / (input + cached)) * 100,
     };
   });
+  if (mockOptions.requestTimingGaps) {
+    allReqRows[1].api_estimate = {
+      input_nanos: 600_000,
+      cache_read_nanos: 400_000,
+      output_nanos: 23_000_000,
+      priced_requests: 1,
+      assumed_model_requests: 1,
+    };
+    Object.assign(allReqRows[2], {
+      output_tokens: 31,
+      reasoning_tokens: 0,
+      latency_ms: 2249,
+      ttft_ms: null,
+      decode_ms: null,
+      decode_tps: null,
+      decode_precision: "none",
+      e2e_tps: null,
+      short_e2e_tps: 31 / 2.249,
+    });
+    Object.assign(allReqRows[3], {
+      latency_ms: null,
+      ttft_ms: null,
+      decode_ms: null,
+      decode_tps: null,
+      decode_precision: "none",
+      e2e_tps: null,
+      timing_gap: "missing_timing",
+      timing_precision: "none",
+    });
+  }
 
   const buildRequestMetricsReport = (query = {}, cached = false) => {
     const provider = query.provider || "all";
@@ -568,13 +686,31 @@ function installMockTauriInitScript(mockOptions = {}) {
     const bucketKey = query.bucket_key || null;
     const preset = query.preset || null;
     const pageSize = query.page_size != null ? query.page_size : 50;
+    const quotaCycles = query.range === "quota_cycle" ? (query.quota_selections || []).map((selection) => {
+      const { provider: source, slot } = selection;
+      if (!["antigravity", "codex"].includes(source)) return { provider: source, status: "unavailable", options: [] };
+      const options = [
+        { group: 0, slot: "weekly", name: source, duration_ms: 7 * 86_400_000 },
+        ...(source === "antigravity" ? [{ group: 0, slot: "five_hour", name: source, duration_ms: 18_000_000 }] : []),
+      ];
+      const selected = options.find((window) => window.slot === slot) || options[0];
+      const start = hourNowStart - (slot === "five_hour" ? 15 * 60_000 : 86_400_000);
+      return {
+        provider: source, options, selected, status: "ready", covered_start_ms: start, start_ms: start,
+        history_partial: !!query.quota_all_groups && !!opts.leaderPartial,
+        through_ms: nowMs + 3_600_000,
+        cycle: { kind: "anchored", end_ms: nowMs + (opts.leaderReset ? -1 : 86_400_000), inferred_start: true },
+      };
+    }) : undefined;
+    const inQuotaWindow = (row) => !quotaCycles || quotaCycles.some((cycle) =>
+      cycle.status === "ready" && cycle.provider === row.provider && row.ts_ms >= cycle.covered_start_ms);
 
     const projectRow = (r) => {
       const tps = speedMode === "decode" ? r.decode_tps : r.e2e_tps;
       const tps_precision =
         speedMode === "decode"
           ? r.decode_tps != null
-            ? "exact"
+            ? r.decode_precision
             : "none"
           : r.e2e_tps != null
             ? r.timing_precision
@@ -586,6 +722,7 @@ function installMockTauriInitScript(mockOptions = {}) {
       .filter((r) => {
         if (hidden.has(r.provider)) return false;
         if (provider !== "all" && r.provider !== provider) return false;
+        if (!inQuotaWindow(r)) return false;
         if (modelFilter && r.model !== modelFilter) return false;
         return true;
       })
@@ -600,19 +737,22 @@ function installMockTauriInitScript(mockOptions = {}) {
       const decodeItems = items.filter((r) => r.decode_tps != null);
       const e2eItems = items.filter((r) => r.e2e_tps != null);
       const decodeTps = decodeItems.length
-        ? decodeItems.reduce((a, r) => a + r.decode_tps, 0) / decodeItems.length
+        ? 1000 * decodeItems.reduce((sum, r) => sum + r.output_tokens + r.reasoning_tokens, 0)
+          / decodeItems.reduce((sum, r) => sum + r.decode_ms, 0)
         : null;
       const e2eTps = e2eItems.length
         ? e2eItems.reduce((a, r) => a + r.e2e_tps, 0) / e2eItems.length
         : null;
       const activeItems = speedMode === "decode" ? decodeItems : e2eItems;
+      const decodeExact = decodeItems.filter((r) => r.decode_precision === "exact").length;
+      const decodeEstimated = decodeItems.length - decodeExact;
       const exactN =
         speedMode === "decode"
-          ? decodeItems.length
+          ? decodeExact
           : e2eItems.filter((r) => r.timing_precision === "exact").length;
       const estN =
         speedMode === "decode"
-          ? 0
+          ? decodeEstimated
           : e2eItems.filter((r) => r.timing_precision === "estimated").length;
       const tpsPrecision =
         exactN > 0 && estN > 0
@@ -645,6 +785,12 @@ function installMockTauriInitScript(mockOptions = {}) {
       return {
         speed_mode: speedMode,
         total_requests: items.length,
+        ...(opts.requestTimingGaps ? {
+          api_estimate: {
+            output_nanos: items.reduce((sum, r) => sum + (r.api_estimate ? 24_000_000 : 0), 0),
+            priced_requests: items.filter((r) => r.api_estimate).length,
+          },
+        } : {}),
         timed_requests: items.length,
         speed_samples: activeItems.length,
         exact_speed_samples: exactN,
@@ -654,6 +800,7 @@ function installMockTauriInitScript(mockOptions = {}) {
         exact_tps: decodeTps,
         estimated_tps: e2eTps,
         decode_tps: decodeTps,
+        decode_precision: decodeExact && decodeEstimated ? "mixed" : decodeExact ? "exact" : decodeEstimated ? "estimated" : "none",
         decode_speed_samples: decodeItems.length,
         e2e_tps: e2eTps,
         e2e_speed_samples: e2eItems.length,
@@ -715,6 +862,18 @@ function installMockTauriInitScript(mockOptions = {}) {
     }
 
     const totalRows = filtered.length;
+    const rateSort = query.sort_by;
+    if (rateSort === "decode_speed" || rateSort === "e2e_speed") {
+      const ascending = query.sort_dir === "asc";
+      const getSpeed = rateSort === "decode_speed"
+        ? (r) => [r.decode_tps == null ? 2 : 0, r.decode_tps ?? 0]
+        : (r) => r.e2e_tps != null ? [0, r.e2e_tps] : r.short_e2e_tps != null ? [1, r.short_e2e_tps] : [2, 0];
+      filtered = [...filtered].sort((a, b) => {
+        const [aTier, aRate] = getSpeed(a);
+        const [bTier, bRate] = getSpeed(b);
+        return aTier - bTier || (ascending ? aRate - bRate : bRate - aRate) || b.ts_ms - a.ts_ms;
+      });
+    }
     let slice = filtered;
     if (query.cursor_ts_ms != null && query.cursor_request_id) {
       slice = filtered.filter(
@@ -735,7 +894,9 @@ function installMockTauriInitScript(mockOptions = {}) {
     for (const raw of allReqRows) {
       if (hidden.has(raw.provider)) continue;
       if (provider !== "all" && raw.provider !== provider) continue;
+      if (!inQuotaWindow(raw)) continue;
       const r = projectRow(raw);
+      if (query.quota_all_groups && r.source === "antigravity") r.model = "gemini-4-neon";
       const mk = `${r.source}|${r.model}`;
       if (!modelsMap.has(mk)) {
         modelsMap.set(mk, []);
@@ -750,6 +911,10 @@ function installMockTauriInitScript(mockOptions = {}) {
         source: first.source,
         model: first.model,
         requests: s.total_requests,
+        input_tokens: items.reduce((sum, r) => sum + r.input_tokens, 0),
+        cached_input_tokens: items.reduce((sum, r) => sum + r.cached_input_tokens, 0),
+        total_tokens: items.reduce((sum, r) => sum + r.total_tokens, 0),
+        api_estimate: s.api_estimate,
         output_tokens: s.total_output_tokens,
         visible_output_tokens: s.visible_output_tokens,
         reasoning_tokens: s.reasoning_tokens,
@@ -759,6 +924,7 @@ function installMockTauriInitScript(mockOptions = {}) {
         tps: s.tps,
         estimated_tps: s.e2e_tps,
         decode_tps: s.decode_tps,
+        decode_precision: s.decode_precision,
         decode_samples: s.decode_speed_samples,
         e2e_tps: s.e2e_tps,
         e2e_samples: s.e2e_speed_samples,
@@ -794,6 +960,7 @@ function installMockTauriInitScript(mockOptions = {}) {
       next_cursor_ts_ms: hasMore && last ? last.ts_ms : null,
       next_cursor_request_id: hasMore && last ? last.request_id : null,
       rows,
+      quota_cycles: quotaCycles,
     };
   };
 
@@ -807,7 +974,10 @@ function installMockTauriInitScript(mockOptions = {}) {
 
   const getAppState = () => ({
     active_provider: settings.active_provider,
-    providers,
+    providers: settings.refresh_mode === "local"
+      ? Object.fromEntries(Object.entries(providers).map(([id, provider]) =>
+        [id, { ...provider, detected_path: null }]))
+      : providers,
     snapshot: providers[settings.active_provider]?.snapshot || null,
     settings: { ...settings, hidden_providers: [...settings.hidden_providers] },
     resolved_language: settings.language === "en" ? "en" : "zh",
@@ -844,6 +1014,12 @@ function installMockTauriInitScript(mockOptions = {}) {
     return next;
   };
 
+  window.__VIBEBAR_E2E_PAUSE_CYCLE_QUERY__ = () => {
+    quotaCycleGate = new Promise((resolve) => {
+      window.__VIBEBAR_E2E_RESUME_CYCLE_QUERY__ = resolve;
+    });
+  };
+
   window.__TAURI__ = {
     core: {
       invoke: async (cmd, args = {}) => {
@@ -870,16 +1046,75 @@ function installMockTauriInitScript(mockOptions = {}) {
             return launchAtLogin;
           case "get_cached_token_usage":
           case "get_local_token_usage":
+            window.tokenUsageCalls ??= [];
+            window.tokenUsageCalls.push([cmd, args.provider]);
             return makeTokenReport(args.provider || "all");
           case "get_token_usage_range": {
+            if (opts.failLeaderRefresh && args.force) throw new Error("temporary index failure");
             const days = Number(args.days) || 180;
             return {
               provider_filter: args.provider || "all",
               days,
               scanned_at: nowIso,
               scan_duration_ms: 16,
-              summary: makeRangeSummary(82, days),
+              summary: makeScopedRange(({ 1: 1, 7: 5, 30: 18 })[days] || 82, days, args.provider || "all"),
             };
+          }
+          case "get_quota_cycle_usage": {
+            if (quotaCycleGate) await quotaCycleGate;
+            const day = 86_400_000;
+            const hour = day / 24;
+            const rows = (args.selections || []).map(({ provider, group, slot }) => {
+              if (!opts.quotaCycles || !["antigravity", "kimi", "claude", "codex"].includes(provider)) {
+                return { provider, status: "unavailable", options: [] };
+              }
+              if (provider === "claude") {
+                return { provider, status: "unavailable", options: [], cycle: { kind: "reset_only", end_ms: nowMs + day } };
+              }
+              const options = provider === "kimi"
+                ? [{ group: 0, name: "Kimi Code", slot: "five_hour", duration_ms: 5 * hour }]
+                : [
+                  { group: 0, name: "Gemini Models", slot: "weekly", duration_ms: 7 * day },
+                  { group: 0, name: "Gemini Models", slot: "five_hour", duration_ms: 5 * hour },
+                  { group: 1, name: "Claude and GPT models", slot: "weekly", duration_ms: 7 * day },
+                ];
+              const selected = options.find((o) => o.group === (group ?? 0) && o.slot === slot)
+                || options.find((o) => o.group === (group ?? 0));
+              const short = selected.slot === "five_hour";
+              const rolled = provider === "kimi";
+              const ended = provider === "codex" || (selected.group === 1 && !quotaCycleRefreshed);
+              const summary = makeRangeSummary(short ? 1 : 4, short ? 1 : 7);
+              summary.totals.turns = 12;
+              summary.totals.api_estimate = {
+                output_nanos: short ? 1_234_500_000 : 11_234_500_000,
+                cny_nanos: [240_000_000, 0, 0, 0],
+                priced_requests: 11,
+              };
+              const start = nowMs - (short ? 5 * hour : 3 * day);
+              return {
+                provider, selected, options, status: ended ? "ended" : "ready", summary,
+                start_ms: start, covered_start_ms: start, through_ms: ended ? nowMs - day : nowMs,
+                cycle: rolled ? { kind: "rolling", duration_ms: 5 * hour } : {
+                  kind: "anchored", end_ms: ended ? nowMs - day : nowMs + day,
+                  precision_ms: 60_000, inferred_start: true,
+                },
+                hourly: short ? [{ start_ms: nowMs - hour, totals: summary.totals }] : [],
+              };
+            });
+            const active = rows.filter((row) => row.status === "ready");
+            if (rows.length < 2 || !active.length) return { rows, combined: null };
+            const combined = makeRangeSummary(5, 3);
+            combined.models = [
+              { ...combined.models[0], totals: active[0].summary.totals },
+              { model: "kimi-k2.5", source: "kimi", totals: active.at(-1).summary.totals },
+            ];
+            combined.totals.turns = active.reduce((count, row) => count + row.summary.totals.turns, 0);
+            combined.totals.api_estimate = {
+              output_nanos: active.reduce((sum, row) => sum + row.summary.totals.api_estimate.output_nanos, 0),
+              cny_nanos: [active.length * 240_000_000, 0, 0, 0],
+              priced_requests: active.length * 11,
+            };
+            return { rows, combined };
           }
           case "get_cached_heatmap_usage":
           case "get_heatmap_token_usage":
@@ -957,6 +1192,29 @@ function installMockTauriInitScript(mockOptions = {}) {
             return buildRequestMetricsReport(args.query || {}, true);
           case "get_request_metrics":
             return buildRequestMetricsReport(args.query || {}, false);
+          case "get_price_catalog_status":
+            return { state: "ready", revision: 0, edition: "2026-12-12", sources: priceSources };
+          case "refresh_price_catalog": {
+            if (opts.priceScope) {
+              const scope = args.source;
+              const reference = scope === "qoder";
+              const added = scope === "openai" ? ["gpt-6.3-astra"] : [];
+              if (added.length) priceChecks++;
+              if (!scope) priceSources[1].status = "parse_failed";
+              return {
+                state: !scope ? "partial" : reference ? "reference" : added.length ? "updated" : "current",
+                scope, sources: priceSources, revision: priceChecks, edition: "2026-12-12", checked_at: nowIso,
+                changes: { added, changed: 0, verified: reference ? 0 : 1, failed: scope ? 0 : 1, reference: reference || !scope ? 1 : 0 },
+              };
+            }
+            const state = opts.priceRefresh ? ["unpublished", "failed", "updated"][priceChecks++] : "current";
+            const updated = state === "updated";
+            return {
+              state, revision: updated ? 1 : 0, edition: "2026-12-12",
+              checked_at: nowIso, model_count: updated ? 193 : 0,
+              sources: updated ? [{ name: "Google Gemini API", status: "ok", last_success_at: nowIso }] : [],
+            };
+          }
           case "get_update_status":
             return {
               current_version: "0.1.15",
@@ -970,6 +1228,8 @@ function installMockTauriInitScript(mockOptions = {}) {
               install_block_reason: null,
             };
           case "refresh_quota":
+            if (opts.quotaCycles && args.provider === "antigravity") quotaCycleRefreshed = true;
+            return getAppState();
           case "refresh_all_quotas":
             return getAppState();
           case "get_tray_hover_preview":
@@ -1112,6 +1372,548 @@ describe("VibeBar UI Headless Chromium E2E", () => {
     );
   }
 
+  it("keeps local analytics and hidden-source totals without requesting a CLI in local mode", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 900, height: 600 }, {
+      language: "en", hiddenProviders: ["grok", "kimi"],
+    });
+    try {
+      await page.click("#nav-settings");
+      await page.selectOption("#opt-refresh-policy", "local");
+      await page.waitForFunction(() => window.__VIBEBAR_E2E_LOG__.some(
+        ({ cmd, args }) => cmd === "update_settings" && args.settings?.refresh_mode === "local"));
+      assert.match(await page.textContent("#help-refresh"), /No agent launches/);
+      await page.click("#nav-overview");
+      const start = await page.evaluate(() => window.__VIBEBAR_E2E_LOG__.length);
+      await page.click("#btn-refresh");
+      await page.click("#btn-refresh-all");
+      await page.click("#nav-requests");
+      await page.waitForFunction(() => window.__VIBEBAR_E2E_LOG__.some(({ cmd }) => cmd === "get_request_metrics"));
+      const calls = await page.evaluate((i) => window.__VIBEBAR_E2E_LOG__.slice(i), start);
+      assert.ok(calls.some(({ cmd }) => cmd === "get_local_token_usage"));
+      assert.ok(!calls.some(({ cmd }) => ["refresh_quota", "refresh_all_quotas"].includes(cmd)));
+      const query = calls.find(({ cmd }) => cmd === "get_request_metrics").args.query;
+      assert.deepEqual(query.hidden_providers, []);
+      await page.click("#nav-settings");
+      assert.equal(await page.inputValue("#opt-refresh-policy"), "local");
+      assert.equal(await page.textContent("#cli-paths-summary"), "Local logs only");
+      assert.equal(await page.locator("#btn-hide-uninstalled").getAttribute("data-action"), "show-all");
+      await page.selectOption("#opt-refresh-policy", "manual");
+      await page.click("#nav-overview");
+      await page.click("#btn-refresh");
+      await page.waitForFunction(() => window.__VIBEBAR_E2E_LOG__.some(({ cmd }) => cmd === "refresh_quota"));
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("checks model prices from the leaderboard and settings without hiding the last good catalog", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 840, height: 584 }, {
+      language: "en",
+      priceRefresh: true,
+    });
+    try {
+      await page.click("#nav-models");
+      await page.getByRole("button", { name: "Check model and price updates" }).click();
+      await page.waitForFunction(() => document.querySelector("[data-price-feedback]")?.textContent === "Online price list has not been published");
+      await assertNoHorizontalOverflow(page, "price refresh at narrow width");
+      await page.click("#nav-settings");
+      await page.click("#tab-settings-clis");
+      await page.locator("#btn-check-prices").click();
+      await page.waitForFunction(() => document.querySelector("#price-settings-status")?.textContent.includes("Kept the previous prices"));
+      await page.locator("#btn-check-prices").click();
+      await page.waitForFunction(() => document.querySelector("#price-settings-status")?.textContent.includes("193 model prices"));
+      await page.locator("#lbl-price-sources").click();
+      assert.match(await page.locator("#price-source-list").textContent(), /Google Gemini API\s*Checked/);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("updates one pricing source or all providers, preserving reference and partial results", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 840, height: 584 }, {
+      language: "zh", priceScope: true,
+    });
+    try {
+      await page.click("#nav-models");
+      const toggle = page.locator("[data-price-menu-toggle]");
+      const menu = page.locator("#price-menu");
+      await toggle.click();
+      await menu.waitFor();
+      assert.equal(await menu.locator(".price-menu-item").count(), 3);
+      await page.keyboard.press("ArrowDown");
+      assert.ok(await page.locator("#price-all-models").evaluate((n) => n === document.activeElement));
+      await page.keyboard.press("ArrowDown");
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.refreshPrices), "openai");
+      await page.keyboard.press("Escape");
+      assert.equal(await menu.isVisible(), false);
+      assert.ok(await toggle.evaluate((n) => n === document.activeElement));
+      await toggle.click();
+      const scans = await page.evaluate(() => window.tokenUsageCalls?.length || 0);
+      await menu.locator('[data-refresh-prices="openai"]').click();
+      await page.waitForFunction(() => document.querySelector("[data-price-feedback]")?.textContent.includes("新增 1 个模型"));
+      assert.equal(await menu.isVisible(), true);
+      assert.match(await menu.locator("footer").textContent(), /新增 1 个模型/);
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.refreshPrices), "openai");
+      await page.keyboard.press("ArrowDown");
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.refreshPrices), "google");
+      await page.keyboard.press("Escape");
+      assert.match(await page.locator("[data-price-feedback]").textContent(), /OpenAI/);
+      assert.equal(await page.locator("[data-price-feedback]").getAttribute("title"), "gpt-6.3-astra");
+      await page.waitForFunction((n) => window.tokenUsageCalls.length > n, scans);
+      await page.click(".price-refresh-icon");
+      await page.waitForFunction(() => document.querySelector("[data-price-feedback]")?.textContent.includes("1 家未完全核对"));
+      await assertNoHorizontalOverflow(page, "provider price picker");
+      await page.click("#nav-settings");
+      await page.click("#tab-settings-clis");
+      await page.locator("#lbl-price-sources").click();
+      assert.match(await page.locator("#price-source-list").textContent(), /未能识别价格/);
+      assert.match(await page.locator("#price-settings-status").textContent(), /每 3 小时/);
+      await page.locator('#price-source-list [data-refresh-prices="qoder"]').click();
+      await page.waitForFunction(() => document.querySelector("#price-settings-status")?.textContent.includes("暂无可换算"));
+      await page.locator('#price-source-list [data-refresh-prices="google"]').click();
+      await page.waitForFunction(() => document.querySelector("#price-settings-status")?.textContent.includes("Google Gemini API"));
+      await page.locator("#btn-check-prices").click();
+      await page.waitForFunction(() => document.querySelector("#price-settings-status")?.textContent.includes("1 家未完全核对"));
+      const calls = await page.evaluate(() => window.__VIBEBAR_E2E_LOG__
+        .filter((e) => e.cmd === "refresh_price_catalog").map((e) => e.args.source));
+      assert.deepEqual(calls, ["openai", null, "qoder", "google", null]);
+      await page.setViewportSize({ width: 720, height: 584 });
+      await assertNoHorizontalOverflow(page, "pricing source list");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("ranks every model in the selected scope with independent active cycles and no API accounts", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 720, height: 584 }, {
+      activeProvider: "codex", language: "zh", apiClaude: true, requestTimingGaps: true,
+      extraLeaderModels: true, priceScope: true, leaderPartial: true,
+    });
+    try {
+      const card = page.locator("#leaderboard-card");
+      const range = (key) => card.locator(`[data-range="${key}"]`);
+      const scope = (key) => card.locator(`[data-leader-scope="${key}"]`);
+      await page.click("#nav-models");
+      await card.locator(".model-leader-row").first().waitFor();
+      assert.equal(await card.locator(".model-leader-row").count(), 11);
+      assert.doesNotMatch(await card.textContent(), /Gemini|claude-opus/i);
+      await scope("all").click();
+      await page.waitForFunction(() => document.querySelectorAll("#leaderboard-card .model-leader-row").length === 16);
+      await range("quota_cycle").click();
+      await card.locator(".leader-period").waitFor();
+      assert.match(await card.textContent(), /各自周期/);
+      await card.locator('[data-leader-sort="cost"]').click();
+      assert.match(await card.textContent(), /Gemini/);
+      assert.match(await card.locator(".hatched-bar-val").first().textContent(), /≥\$/);
+      assert.match(await card.locator(".leaderboard-estimate").textContent(), /≥\$/);
+      assert.match(await card.textContent(), /gpt-5.4-codex/);
+      assert.doesNotMatch(await card.textContent(), /claude-opus|gpt-test|NaN/);
+      assert.ok(await card.locator(".model-speed-badge").count());
+      assert.match(await card.locator(".leaderboard-estimate").textContent(), /\$/);
+      const last = await page.evaluate(() => window.__VIBEBAR_E2E_LOG__
+        .filter(({ cmd, args }) => cmd === "get_request_metrics" && args.query.quota_all_groups).at(-1).args.query);
+      assert.equal(last.range, "quota_cycle");
+      assert.equal(last.provider, "all");
+      assert.ok(!last.quota_selections.some(({ provider }) => provider === "claude"));
+      await page.click("#prov-claude");
+      await card.locator(".inline-state-box").waitFor();
+      assert.equal(await scope("current").getAttribute("aria-pressed"), "true");
+      assert.equal(await card.locator(".leaderboard-estimate, .model-leader-row").count(), 0);
+      assert.match(await card.textContent(), /API 用量/);
+      await range("today").click();
+      await card.locator(".model-leader-row").first().waitFor();
+      assert.match(await card.textContent(), /claude-opus/);
+      await page.setViewportSize({ width: 1394, height: 730 });
+      await page.setViewportSize({ width: 720, height: 584 });
+      await page.waitForFunction(() => {
+        const active = document.querySelector(".leader-range-pills .range-btn.active").getBoundingClientRect();
+        const pill = document.querySelector(".leader-range-pills .seg-thumb").getBoundingClientRect();
+        return Math.abs(active.x - pill.x) < 2 && Math.abs(active.width - pill.width) < 2;
+      });
+      await card.locator("[data-price-menu-toggle]").click();
+      const rect = await page.locator("#price-menu").boundingBox();
+      assert.ok(rect.x >= 0 && rect.x + rect.width <= 720 && rect.y + rect.height <= 584);
+      await card.locator("h2").click();
+      assert.equal(await page.locator("#price-menu").isVisible(), false);
+      await assertNoHorizontalOverflow(page, "models in a narrow window");
+      await page.click("#nav-overview");
+      assert.equal(await page.locator("#analytics-card [data-range].active").getAttribute("data-range"), "last_7d");
+      assert.equal(await page.locator("#analytics-card [data-scope].active").getAttribute("data-scope"), "all");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("opens all models from prices and ranks usage and vendor estimates without mixing currencies", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 720, height: 584 }, {
+      activeProvider: "codex", language: "zh", priceScope: true, vendorRanking: true,
+    });
+    try {
+      const card = page.locator("#leaderboard-card");
+      const sort = (key) => card.locator(`[data-leader-sort="${key}"]`);
+      const models = card.locator(".model-leader-row");
+      const modelNames = () => models.locator(".model-name-mono").allTextContents();
+      await page.click("#nav-models");
+      await card.locator('[data-range="last_30d"]').click();
+      await card.locator("[data-price-menu-toggle]").click();
+      await page.click("#price-all-models");
+      await card.locator(".leader-vendors").waitFor();
+      assert.equal(await page.locator("#price-menu").isVisible(), false);
+      assert.equal(await card.locator('[data-leader-scope="all"]').getAttribute("aria-pressed"), "true");
+      assert.equal(await card.locator(".range-btn.active").getAttribute("data-range"), "last_30d");
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.leaderScope), "all");
+      assert.equal((await modelNames())[0], "unpriced");
+      const vendor = card.locator(".leader-vendors tbody tr").filter({ hasText: "Google" });
+      assert.equal(await vendor.count(), 1);
+      assert.match(await vendor.textContent(), /≥\$3\.0000/);
+      const total = await card.locator(".leaderboard-estimate").textContent();
+      const rangeCalls = () => page.evaluate(() => window.__VIBEBAR_E2E_LOG__.filter((e) => e.cmd === "get_token_usage_range").length);
+      const calls = await rangeCalls();
+      await sort("cost").click();
+      assert.deepEqual(await card.locator(".leader-unit").evaluateAll((els) => els.map((el) => el.dataset.leaderUnit)),
+        ["usd", "cny", "missing"]);
+      assert.deepEqual(await modelNames(), ["gpt-6.2-sol", "Gemini 4 Hydrogen", "claude-opus-5-5",
+        "Gemini 4 Neon", "qwen3-coder-plus", "doubao-seed-code", "unpriced"]);
+      assert.deepEqual(await models.locator(".hatched-bar-val").allTextContents(),
+        ["$8.1000", "≥$2.0000", "$1.0000", "$1.0000", "¥55.0000", "¥27.5000", "—"]);
+      assert.equal(await models.nth(0).locator(".hatched-fill").evaluate((el) => el.style.width), "100%");
+      assert.equal(await models.nth(4).locator(".hatched-fill").evaluate((el) => el.style.width), "100%");
+      assert.equal(await models.nth(5).locator(".hatched-fill").evaluate((el) => el.style.width), "50%");
+      assert.equal(await models.last().locator(".hatched-fill").count(), 0);
+      assert.equal(await card.locator(".leaderboard-estimate").textContent(), total);
+      assert.equal(await rangeCalls(), calls);
+      assert.equal(await page.evaluate(() => window.__VIBEBAR_E2E_LOG__.some((e) => e.cmd === "refresh_price_catalog")), false);
+      await assertNoHorizontalOverflow(page, "all models and estimates");
+      await card.locator("[data-leader-vendors]").click();
+      assert.equal(await card.locator(".leader-vendors").count(), 0);
+      await card.locator('[data-leader-scope="current"]').click();
+      await page.waitForFunction(() => document.querySelectorAll("#leaderboard-card .model-leader-row").length === 1);
+      assert.equal(await sort("cost").getAttribute("aria-pressed"), "true");
+      await page.reload();
+      await page.click("#nav-models");
+      await sort("cost").waitFor();
+      assert.equal(await sort("cost").getAttribute("aria-pressed"), "true");
+      await sort("tokens").click();
+      assert.match(await models.first().locator(".hatched-bar-val").textContent(), /万/);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("keeps same-scope rankings on transient failure and discards results crossing a reset", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 900, height: 584 }, {
+      activeProvider: "codex", language: "zh", failLeaderRefresh: true, leaderReset: true,
+    });
+    try {
+      await page.click("#nav-models");
+      const card = page.locator("#leaderboard-card");
+      const rows = card.locator(".model-leader-row");
+      await rows.first().waitFor();
+      const amount = await card.locator(".hatched-bar-val").first().textContent();
+      await page.click("#btn-refresh");
+      await card.locator(".leader-stale").waitFor();
+      assert.equal(await card.locator(".hatched-bar-val").first().textContent(), amount);
+      await card.locator('[data-range="quota_cycle"]').click();
+      await card.locator(".inline-state-box").waitFor();
+      assert.equal(await rows.count(), 0);
+      assert.equal(await card.locator(".leader-stale, .leaderboard-estimate").count(), 0);
+      const cycles = await page.evaluate(() => window.__VIBEBAR_E2E_LOG__
+        .filter(({ cmd, args }) => cmd === "get_request_metrics" && args.query.quota_all_groups));
+      assert.equal(cycles.length, 2);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("shows the full model-ranking estimate for each range and CLI scope", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 900, height: 584 }, {
+      leaderboardPricing: true,
+      language: "en",
+    });
+    try {
+      await page.click("#nav-models");
+      const card = page.locator("#leaderboard-card");
+      assert.equal(await card.locator('[data-leader-scope="current"]').getAttribute("aria-pressed"), "true");
+      await card.locator('[data-leader-scope="all"]').click();
+      const estimate = card.locator(".leaderboard-estimate");
+      const amount = estimate.locator("strong");
+      await amount.first().waitFor();
+      assert.deepEqual(await amount.allTextContents(), ["≥$0.0075", "≥¥0.1625"]);
+      assert.match(await estimate.textContent(), /5 unpriced/);
+      assert.equal(await card.locator(".scroll-stack .leaderboard-estimate").count(), 0);
+      for (const [range, expected] of [
+        ["today", "≥$0.0015|≥¥0.0325"],
+        ["last_30d", "≥$0.0270|≥¥0.5850"],
+        ["last_180d", "≥$0.1230|≥¥2.6650"],
+      ]) {
+        await card.locator(`.range-btn[data-range="${range}"]`).click();
+        await page.waitForFunction((value) =>
+          Array.from(document.querySelectorAll(".leaderboard-estimate strong"), (node) => node.textContent).join("|") === value,
+        expected);
+      }
+      await assertNoHorizontalOverflow(page, "model ranking estimate");
+
+      await page.click("#nav-overview");
+      await page.click("#prov-claude");
+      await page.click('#analytics-card [data-scope="current"]');
+      await page.click("#nav-models");
+      await card.locator('.range-btn[data-range="last_7d"]').click();
+      await page.waitForFunction(() => document.querySelector(".leaderboard-estimate strong")?.textContent === "$0.0550");
+      assert.equal(await estimate.locator(".api-estimate-coverage").count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("shares the calendar analytics layout with combined and individual quota cycles", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 900, height: 584 }, {
+      quotaCycles: true, requestTimingGaps: true, language: "en",
+    });
+    try {
+      const card = page.locator("#analytics-card");
+      const sourcePills = card.locator(".source-tabs .source-pill");
+      const miniPills = card.locator("#analytics-mini-pills .mini-pill-lbl");
+      await card.locator('[data-range="last_7d"].active').waitFor();
+      await miniPills.first().waitFor();
+      const sources = await sourcePills.allTextContents();
+      const metrics = await miniPills.allTextContents();
+      await card.locator('[data-range="quota_cycle"]').click();
+      const estimate = card.locator(".chart-subbar .analytics-api-values strong");
+      await estimate.first().waitFor();
+      assert.deepEqual(await sourcePills.allTextContents(), sources);
+      assert.deepEqual(await miniPills.allTextContents(), metrics);
+      assert.deepEqual(await estimate.allTextContents(), ["≥$12.4690", "≥¥0.4800"]);
+      assert.equal(await card.locator(".mini-pill-card").count(), 4);
+      assert.ok(await card.locator(".chart-stage .bar-hit").count() > 0);
+      assert.equal(await page.getByText("Current cycles combined", { exact: true }).count(), 1);
+      assert.match(await card.locator(".cycle-local-note").textContent(), /No usable current cycle: .*Codex.*Claude/);
+
+      const heroTokens = page.locator(".kpi-item")
+        .filter({ hasText: "Current cycles combined" }).locator(".kpi-val");
+      const rollover = await page.evaluate(async () => {
+        const before = window.__VIBEBAR_E2E_LOG__.filter(({ cmd }) => cmd === "get_quota_cycle_usage").length;
+        const view = await window.__TAURI__.core.invoke("get_state");
+        const snapshot = view.providers.antigravity.snapshot;
+        window.__VIBEBAR_E2E_PAUSE_CYCLE_QUERY__();
+        window.__VIBEBAR_E2E_EMIT_PROVIDER_PATCH__("antigravity", {
+          snapshot: { ...snapshot, fetched_at: new Date(Date.parse(snapshot.fetched_at) + 5000).toISOString() },
+        });
+        return before;
+      });
+      await page.waitForFunction((before) =>
+        window.__VIBEBAR_E2E_LOG__.filter(({ cmd }) => cmd === "get_quota_cycle_usage").length > before, rollover);
+      assert.equal(await heroTokens.textContent(), await card.locator(".chart-hero-total").textContent());
+      assert.match(await heroTokens.textContent(), /^≥[\d.]+/);
+      await page.evaluate(() => window.__VIBEBAR_E2E_RESUME_CYCLE_QUERY__());
+
+      await card.locator('[data-chart-mode="models"]').click();
+      assert.equal(await card.locator(".chart-stage .bar-hit").count(), 2);
+      assert.equal(await card.locator(".mini-pill-card").count(), 4);
+      assert.deepEqual(await estimate.allTextContents(), ["≥$12.4690", "≥¥0.4800"]);
+      const details = card.locator(".cycle-details");
+      assert.equal(await details.getAttribute("open"), null);
+      await page.setViewportSize({ width: 720, height: 500 });
+      await assertNoHorizontalOverflow(page, "combined cycles at minimum width");
+      await details.locator("summary").scrollIntoViewIfNeeded();
+      assert.equal(await card.evaluate((el) =>
+        el.querySelector(".cycle-details summary").getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 1
+      ), true);
+      await page.setViewportSize({ width: 900, height: 584 });
+      await details.locator("summary").click();
+      const agy = card.locator('[data-cycle-source="antigravity"]');
+      const kimi = card.locator('[data-cycle-source="kimi"]');
+      await agy.waitFor();
+      assert.match(await agy.textContent(), /Gemini Models · Weekly/);
+      assert.match(await agy.textContent(), /≥\$11\.2345/);
+      assert.match(await kimi.textContent(), /Rolling window/);
+      assert.match(await card.locator('[data-cycle-source="claude"]').textContent(), /Next reset/);
+      assert.match(await card.locator('[data-cycle-source="codex"]').textContent(), /Last reported cycle/);
+      await assertNoHorizontalOverflow(page, "expanded cycle details at narrow width");
+      await kimi.click();
+      await card.locator(".cycle-controls-boundary").waitFor();
+      assert.match(await card.locator(".cycle-controls-boundary").textContent(), /Rolling window/);
+      await card.locator('[data-src="all"]').click();
+      await card.locator('[data-src="antigravity"]').click();
+      await card.locator('[data-cycle-slot="five_hour"]').click();
+      await page.waitForFunction(() => document.querySelector("#analytics-card .chart-subbar .analytics-api-estimate")?.textContent.includes("$1.2345"));
+      assert.match(await card.locator(".cycle-controls-boundary").textContent(), /Start inferred/);
+      assert.deepEqual(await card.locator(".chart-subbar .analytics-api-values strong").allTextContents(), ["≥$1.2345", "≥¥0.2400"]);
+      await card.locator('[data-src="all"]').click();
+      await page.waitForFunction(() => document.querySelector("#analytics-card .chart-subbar .analytics-api-estimate")?.textContent.includes("$12.4690"));
+      await details.locator("summary").click();
+      await agy.click();
+      await card.locator("[data-cycle-group]").selectOption("1");
+      await card.locator("[data-cycle-refresh]").waitFor();
+      assert.match(await card.locator(".cycle-controls-boundary").textContent(), /Last reported cycle/);
+      await card.locator("[data-cycle-refresh]").click();
+      await card.locator("[data-cycle-refresh]").waitFor({ state: "hidden" });
+      assert.match(await card.locator(".cycle-controls-boundary").textContent(), /Start inferred/);
+      await assertNoHorizontalOverflow(page, "quota cycle at narrow width");
+
+      await card.locator('[data-range="last_7d"]').click();
+      await card.locator('.range-btn.active[data-range="last_7d"]').waitFor();
+      await card.locator(".chart-subbar .analytics-api-estimate").waitFor();
+      assert.match(await card.locator(".chart-subbar .analytics-api-estimate").textContent(), /\$0\.3000/);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("shows streaming output and end-to-end rates alongside one another at narrow widths", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 900, height: 584 }, {
+      requestTimingGaps: true,
+      language: "en",
+    });
+    try {
+      await page.click("#nav-requests");
+      const rows = page.locator(".req-table-logs tbody tr");
+      const rates = rows.first().locator(".req-speed-val");
+      const summary = page.locator(".req-output-rate-summary");
+      await rates.first().waitFor();
+      assert.deepEqual(await rates.allTextContents(), ["52", "50"]);
+      const summaryValue = await summary.locator(".req-wide-val").textContent();
+      assert.match(summaryValue, /^\d+tok\/s$/);
+      assert.match(await summary.getAttribute("title"), /after the first token.*usable samples/);
+      const decode = rows.nth(1).locator(".req-output-rate-col").getByRole("button");
+      assert.equal(await decode.textContent(), "—");
+      assert.match(await decode.getAttribute("aria-label"), /Buffered tool call/);
+
+      await page.click("#req-mode-decode");
+      await page.waitForSelector('#req-mode-decode.active[aria-checked="true"]');
+      assert.deepEqual(await rates.allTextContents(), ["52", "50"]);
+      assert.equal(await summary.locator(".req-wide-val").textContent(), summaryValue);
+
+      await page.locator('[data-req-sort="decode_speed"]').click();
+      await page.waitForFunction(() => document.querySelector(".req-table-logs tbody .req-output-rate-col .req-speed-val")?.textContent === "148");
+      await page.locator('[data-req-sort="e2e_speed"]').click();
+      await page.waitForFunction(() => document.querySelector(".req-table-logs tbody .req-e2e-rate-col .req-speed-val")?.textContent === "190");
+
+      await page.setViewportSize({ width: 720, height: 500 });
+      await assertNoHorizontalOverflow(page, "dual request rates at minimum width");
+      assert.equal(await page.locator("#req-table-scroll").evaluate((el) => el.scrollWidth > el.clientWidth + 1), false);
+      assert.equal(await summary.isVisible(), true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("explains timing gaps and shows neutral short-output speed only in end-to-end detail", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 900, height: 584 }, {
+      requestTimingGaps: true,
+      language: "en",
+    });
+    try {
+      await page.waitForSelector(".analytics-api-estimate");
+      assert.match(await page.locator(".analytics-api-estimate").textContent(), /\$0\.3000/);
+      await page.click("#nav-models");
+      await page.waitForSelector(".leader-api-estimate");
+      assert.match(await page.locator(".leader-api-estimate").first().textContent(), /API est\. \$0\.3000/);
+      await page.click("#nav-requests");
+      const rows = page.locator(".req-table tbody tr");
+      const shortSpeed = rows.nth(2).locator(".req-short-speed");
+      await shortSpeed.waitFor();
+      assert.equal(await shortSpeed.textContent(), "≈14");
+      assert.equal(await rows.nth(2).locator(".req-speed-val").count(), 0);
+      assert.match(await shortSpeed.getAttribute("aria-label"), /13\.8 tok\/s/);
+      const toolTtft = rows.nth(1).locator(".req-ttft-col").getByRole("button");
+      assert.equal(await toolTtft.textContent(), "—");
+      await toolTtft.focus();
+      const tip = page.locator(".req-timing-tooltip");
+      await tip.waitFor({ state: "visible" });
+      assert.match(await tip.textContent(), /Buffered tool call.*total duration/);
+      await page.keyboard.press("Escape");
+      await tip.waitFor({ state: "hidden" });
+      assert.match(await rows.nth(3).locator(".req-output-rate-col").getByRole("button").getAttribute("aria-label"), /no usable request timing/);
+      const ttftKpi = page.locator(".req-kpi-card").nth(1);
+      assert.match(await ttftKpi.textContent(), /\d+ TTFT samples/);
+      assert.match(await page.locator(".req-api-summary").textContent(), /≥\$0\.0240.*74 unpriced/s);
+      assert.equal(await rows.nth(1).locator(".req-api-estimate").textContent(), "$0.0240");
+      assert.match(await rows.nth(1).locator(".req-api-estimate").getAttribute("aria-label"), /Output incl\. thinking \$0\.0230/);
+      assert.match(await rows.nth(1).locator(".req-api-estimate").getAttribute("aria-label"), /1 estimated with default model rates/);
+      assert.equal(await rows.nth(2).locator(".req-api-estimate").textContent(), "—");
+      assert.match(await rows.nth(1).locator(".req-model-effort").textContent(), /XHigh/);
+      await assertNoHorizontalOverflow(page, "request timing details");
+      const tableOverflow = await page.locator("#req-table-scroll").evaluate((node) =>
+        node.scrollWidth > node.clientWidth + 1
+      );
+      assert.equal(tableOverflow, false);
+
+      await page.click("#req-mode-decode");
+      const decodeSpeed = rows.nth(2).locator(".req-output-rate-col").getByRole("button", {
+        name: "The CLI log has no usable first-token marker.",
+      });
+      await decodeSpeed.waitFor();
+      assert.equal(await decodeSpeed.textContent(), "—");
+      assert.equal(await rows.nth(2).locator(".req-e2e-rate-col .req-short-speed").textContent(), "≈14");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("calculates estimated output speed in request details and keeps the same panels for the quota cycle", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 900, height: 584 }, {
+      estimatedOutputSpeed: true,
+      requestTimingGaps: true,
+      language: "en",
+    });
+    try {
+      await page.click("#nav-requests");
+      const outputRate = page.locator(".req-output-rate-summary .req-wide-val");
+      const firstSpeed = page.locator(".req-table-logs tbody .req-output-rate-col .req-speed-val").first();
+      for (const provider of ["codex", "claude"]) {
+        await page.locator(`[data-req-scope="${provider}"]`).click();
+        await page.waitForFunction((id) => {
+          const row = document.querySelector(".req-table-logs tbody tr .req-cell-model");
+          return row?.title?.toLowerCase().includes(id)
+            && document.querySelector(".req-output-rate-summary .req-wide-val")?.textContent.startsWith("≈");
+        }, provider);
+        await firstSpeed.waitFor();
+        assert.match(await firstSpeed.textContent(), /^≈\d+/);
+        assert.match(await outputRate.textContent(), /^≈\d+tok\/s$/);
+        assert.match(await firstSpeed.locator("..").getAttribute("title"), /total duration.*TTFT/);
+      }
+
+      await page.locator('[data-req-scope="antigravity"]').click();
+      await page.locator('[data-req-range="quota_cycle"]').click();
+      await page.locator('#req-cycle-scope [data-cycle-slot="five_hour"]').waitFor();
+      assert.equal(await page.locator("#req-kpi-grid").isVisible(), true);
+      assert.equal(await page.locator("#req-trend-card").isVisible(), true);
+      assert.equal(await page.locator(".req-table-logs thead").isVisible(), true);
+      const cycleWindow = await page.locator("#req-cycle-scope .cycle-controls-boundary").textContent();
+      assert.match(cycleWindow, /Next reset/);
+      await page.locator('[data-req-sort="decode_speed"]').click();
+      await page.locator('#req-cycle-scope [data-cycle-slot="five_hour"]').click();
+      await page.locator('#req-cycle-scope [data-cycle-slot="five_hour"][aria-pressed="true"]').waitFor();
+      assert.equal(await page.evaluate(() => window.__VIBEBAR_E2E_LOG__.some(({ cmd, args }) =>
+        cmd === "get_request_metrics" && args.query.range === "quota_cycle" && args.query.quota_selections[0].slot === "five_hour")), true);
+      await page.locator('[data-req-scope="all"]').click();
+      await page.locator("#req-cycle-scope summary").waitFor();
+      assert.match(await page.locator("#req-cycle-scope summary").textContent(), /Current cycles combined/);
+      await page.setViewportSize({ width: 720, height: 500 });
+      await assertNoHorizontalOverflow(page, "request quota cycle at minimum width");
+      assert.equal(await page.locator("#req-range-cycle").evaluate((button) => {
+        const bounds = button.getBoundingClientRect();
+        const controls = button.closest(".req-controls-left").getBoundingClientRect();
+        return bounds.right <= controls.right + 1;
+      }), true);
+      await page.locator('[data-req-range="7d"]').click();
+      await page.locator("#req-cycle-scope").waitFor({ state: "hidden" });
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
   it("renders main workspace, nav order, models speed badges, requests drilldown, share, settings & dark mode cleanly", async () => {
     const { context, page, errors } = await openPage("index.html");
     try {
@@ -1169,13 +1971,13 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       const bufferedE2eCheck = await page.evaluate(() => {
         const row = document.querySelectorAll(".req-table tbody tr")[1];
         if (!row) return null;
-        const cells = row.querySelectorAll("td");
-        const speedEl = cells[3]?.querySelector(".req-speed-val");
+        const speedEl = row.querySelector(".req-e2e-rate-col .req-speed-val");
+        const duration = row.querySelector(".req-duration-col");
         return {
           speedText: speedEl?.textContent || "",
-          ttftText: (cells[4]?.textContent || "").trim(),
-          latText: (cells[5]?.textContent || "").trim(),
-          latHasApprox: !!cells[5]?.querySelector(".req-approx"),
+          ttftText: (row.querySelector(".req-ttft-col")?.textContent || "").trim(),
+          latText: (duration?.textContent || "").trim(),
+          latHasApprox: !!duration?.querySelector(".req-approx"),
         };
       });
       assert.ok(bufferedE2eCheck, "Expected buffered tool-call row at index 1");
@@ -1190,7 +1992,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       await page.waitForSelector('#req-mode-decode.active[aria-checked="true"]');
       await page.waitForFunction(() => {
         const row = document.querySelectorAll(".req-table tbody tr")[1];
-        return row && (row.querySelectorAll("td")[3]?.textContent || "").trim() === "—";
+        return row && (row.querySelector(".req-output-rate-col")?.textContent || "").trim() === "—";
       });
       // Switch to Claude in Decode mode -> shows 1-click "Switch to End-to-End" hint bar and recovers smoothly
       await page.click('.share-seg-btn[data-req-scope="claude"]');
@@ -1926,6 +2728,32 @@ describe("VibeBar UI Headless Chromium E2E", () => {
     }
   });
 
+  it("loads all providers at startup and keeps the source filter independent of provider quotas", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 720, height: 440 }, {
+      activeProvider: "antigravity",
+      hiddenProviders: [],
+    });
+    try {
+      await page.waitForSelector('.scope-link-btn[data-scope="all"].active');
+      await page.waitForSelector('.source-pill[data-src="codex"]');
+      await page.waitForFunction(() => window.tokenUsageCalls?.some(([cmd]) => cmd === "get_local_token_usage"));
+      const calls = await page.evaluate(() => window.tokenUsageCalls);
+      assert.deepEqual(calls.slice(0, 2), [["get_cached_token_usage", "all"], ["get_local_token_usage", "all"]]);
+      await page.click('.source-pill[data-src="codex"]');
+      await page.click("#prov-claude");
+      await page.waitForSelector('.source-pill[data-src="codex"].active');
+      await page.click('.scope-link-btn[data-scope="current"]');
+      await page.waitForFunction(() => window.tokenUsageCalls.some(([cmd, provider]) =>
+        cmd === "get_local_token_usage" && provider === "claude"));
+      await page.waitForSelector('.scope-link-btn[data-scope="current"].active');
+      assert.equal(await page.locator('.source-pill[data-src="codex"]').count(), 0);
+      await assertNoHorizontalOverflow(page, "token scope selection");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
   it("guides users on >30D CLI session retention only when older data is absent and CLI is capped", async () => {
     const { context, page, errors } = await openPage(
       "index.html",
@@ -1939,6 +2767,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
     );
     try {
       await page.waitForSelector("#view-overview:not(.hidden)");
+      await page.click('.scope-link-btn[data-scope="current"]');
       // Switch Overview to 180D on Claude (0 tokens >30D + default 30d cap -> shows inline hint!)
       await page.click('#analytics-card .range-btn[data-range="last_180d"]');
       await page.waitForSelector("#analytics-card .analytics-retention-bar");
