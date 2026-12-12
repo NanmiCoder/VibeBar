@@ -1,0 +1,3860 @@
+{
+  "schema": 1,
+  "revision": 1797050267,
+  "checked_at": "2026-12-12T04:37:47.811620Z",
+  "sources": [
+    {
+      "name": "OpenAI",
+      "status": "ok",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 24
+    },
+    {
+      "name": "Anthropic",
+      "status": "ok",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 21
+    },
+    {
+      "name": "Google Gemini API",
+      "status": "ok",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 6
+    },
+    {
+      "name": "Grok API",
+      "status": "ok",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 7
+    },
+    {
+      "name": "Kimi API",
+      "status": "ok",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 3
+    },
+    {
+      "name": "MiniMax API",
+      "status": "ok",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 2
+    },
+    {
+      "name": "Alibaba Cloud Model Studio",
+      "status": "ok",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 17
+    },
+    {
+      "name": "Volcano Engine Ark",
+      "status": "ok",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 9
+    },
+    {
+      "name": "Tencent Cloud TokenHub",
+      "status": "ok",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 5
+    },
+    {
+      "name": "DeepSeek API",
+      "status": "ok",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 2
+    },
+    {
+      "name": "Z.AI API",
+      "status": "ok",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 10
+    },
+    {
+      "name": "Command Code",
+      "status": "ok",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 105
+    },
+    {
+      "name": "Qoder",
+      "status": "unverified",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 0
+    },
+    {
+      "name": "CodeBuddy",
+      "status": "unverified",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 0
+    },
+    {
+      "name": "TRAE",
+      "status": "unverified",
+      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "models": 0
+    }
+  ],
+  "prices": {
+    "aliyun:qwen-flash-2025-07-28": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 256000,
+            "input": 50,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 400
+          },
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 250,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 2000
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen3-vl-plus": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 32000,
+            "input": 200,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 1600
+          },
+          {
+            "max_prompt_tokens": 128000,
+            "input": 300,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 2400
+          },
+          {
+            "max_prompt_tokens": 256000,
+            "input": 600,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 4800
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen3.5-flash-2026-02-23": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 100,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 400
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen3.6-flash-2026-04-16": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 256000,
+            "input": 250,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 1500
+          },
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 1000,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 4000
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen3.7-flash-2026-07-15": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 32000,
+            "input": 30,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 130
+          },
+          {
+            "max_prompt_tokens": 256000,
+            "input": 100,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 400
+          },
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 200,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 800
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen3.7-max": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 2500,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 7500
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen3.7-max-2026-05-17": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 2500,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 7500
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen3.7-max-2026-05-20": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 2500,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 7500
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen3.7-max-2026-06-08": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 2500,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 7500
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen3.7-max-preview": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 2500,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 7500
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen3.8-2.4t-a95b": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 2000,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 6000
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen3.8-27b": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 500,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 3000
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen3.8-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 150,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 470
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen3.8-max": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 2000,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 6000
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen3.8-max-0902": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 2000,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 6000
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen4-35b-a3b": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 60,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 360
+          }
+        ]
+      }
+    ],
+    "aliyun:qwen4-max": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1000000,
+            "input": 1500,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 4500
+          }
+        ]
+      }
+    ],
+    "claude-fable-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 10000,
+            "cache_read": 1000,
+            "cache_write": 12500,
+            "output": 50000
+          }
+        ]
+      }
+    ],
+    "claude-fable-5-1": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 10000,
+            "cache_read": 250,
+            "cache_write": 12500,
+            "output": 50000
+          }
+        ]
+      }
+    ],
+    "claude-fable-5-2": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 8000,
+            "cache_read": 200,
+            "cache_write": 10000,
+            "output": 40000
+          }
+        ]
+      }
+    ],
+    "claude-haiku-4-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1000,
+            "cache_read": 100,
+            "cache_write": 1250,
+            "output": 5000
+          }
+        ]
+      }
+    ],
+    "claude-haiku-5-5": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 100000,
+            "input": 100,
+            "cache_read": 10,
+            "cache_write": 125,
+            "output": 500
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 500,
+            "cache_read": 50,
+            "cache_write": 625,
+            "output": 2500
+          }
+        ]
+      }
+    ],
+    "claude-mythos-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 10000,
+            "cache_read": 1000,
+            "cache_write": 12500,
+            "output": 50000
+          }
+        ]
+      }
+    ],
+    "claude-mythos-5-1": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 10000,
+            "cache_read": 250,
+            "cache_write": 12500,
+            "output": 50000
+          }
+        ]
+      }
+    ],
+    "claude-mythos-5-2": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 8000,
+            "cache_read": 200,
+            "cache_write": 10000,
+            "output": 40000
+          }
+        ]
+      }
+    ],
+    "claude-opus-4": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 15000,
+            "cache_read": 1500,
+            "cache_write": 18750,
+            "output": 75000
+          }
+        ]
+      }
+    ],
+    "claude-opus-4-1": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 15000,
+            "cache_read": 1500,
+            "cache_write": 18750,
+            "output": 75000
+          }
+        ]
+      }
+    ],
+    "claude-opus-4-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": 6250,
+            "output": 25000
+          }
+        ]
+      }
+    ],
+    "claude-opus-4-6": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": 6250,
+            "output": 25000
+          }
+        ]
+      }
+    ],
+    "claude-opus-4-7": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": 6250,
+            "output": 25000
+          }
+        ]
+      }
+    ],
+    "claude-opus-4-8": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": 6250,
+            "output": 25000
+          }
+        ]
+      }
+    ],
+    "claude-opus-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": 6250,
+            "output": 25000
+          }
+        ]
+      }
+    ],
+    "claude-opus-5-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 200,
+            "cache_write": 5000,
+            "output": 20000
+          }
+        ]
+      }
+    ],
+    "claude-sonnet-4": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 3000,
+            "cache_read": 300,
+            "cache_write": 3750,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "claude-sonnet-4-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 3000,
+            "cache_read": 300,
+            "cache_write": 3750,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "claude-sonnet-4-6": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 3000,
+            "cache_read": 300,
+            "cache_write": 3750,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "claude-sonnet-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 200,
+            "cache_write": 2500,
+            "output": 10000
+          }
+        ]
+      }
+    ],
+    "claude-sonnet-5-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 100,
+            "cache_write": 2500,
+            "output": 10000
+          }
+        ]
+      }
+    ],
+    "commandcode:claude-fable-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 10000,
+            "cache_read": 1000,
+            "cache_write": 12500,
+            "output": 50000
+          }
+        ]
+      }
+    ],
+    "commandcode:claude-fable-5-1": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 10000,
+            "cache_read": 250,
+            "cache_write": 12500,
+            "output": 50000
+          }
+        ]
+      }
+    ],
+    "commandcode:claude-fable-5-2": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 8000,
+            "cache_read": 200,
+            "cache_write": 10000,
+            "output": 40000
+          }
+        ]
+      }
+    ],
+    "commandcode:claude-haiku-4-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1000,
+            "cache_read": 100,
+            "cache_write": 1250,
+            "output": 5000
+          }
+        ]
+      }
+    ],
+    "commandcode:claude-haiku-5-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 100000,
+            "input": 100,
+            "cache_read": 10,
+            "cache_write": 125,
+            "output": 500
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 500,
+            "cache_read": 50,
+            "cache_write": 625,
+            "output": 2500
+          }
+        ]
+      }
+    ],
+    "commandcode:claude-opus-4-6": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": 6250,
+            "output": 25000
+          }
+        ]
+      }
+    ],
+    "commandcode:claude-opus-4-7": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": 6250,
+            "output": 25000
+          }
+        ]
+      }
+    ],
+    "commandcode:claude-opus-4-8": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": 6250,
+            "output": 25000
+          }
+        ]
+      }
+    ],
+    "commandcode:claude-opus-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": 6250,
+            "output": 25000
+          }
+        ]
+      }
+    ],
+    "commandcode:claude-opus-5-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 200,
+            "cache_write": 5000,
+            "output": 20000
+          }
+        ]
+      }
+    ],
+    "commandcode:claude-sonnet-4-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 3000,
+            "cache_read": 300,
+            "cache_write": 3750,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "commandcode:claude-sonnet-4-6": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 3000,
+            "cache_read": 300,
+            "cache_write": 3750,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "commandcode:claude-sonnet-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 200,
+            "cache_write": 2500,
+            "output": 10000
+          }
+        ]
+      }
+    ],
+    "commandcode:claude-sonnet-5-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 100,
+            "cache_write": 2500,
+            "output": 10000
+          }
+        ]
+      }
+    ],
+    "commandcode:deepseek-v4-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 150,
+            "cache_read": 3,
+            "cache_write": null,
+            "output": 600
+          }
+        ]
+      }
+    ],
+    "commandcode:deepseek-v4-flash-fast": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 280,
+            "cache_read": 70,
+            "cache_write": null,
+            "output": 560
+          }
+        ]
+      }
+    ],
+    "commandcode:deepseek-v4-flash-vision-exp": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 150,
+            "cache_read": 3,
+            "cache_write": null,
+            "output": 600
+          }
+        ]
+      }
+    ],
+    "commandcode:deepseek-v4-pro": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 660,
+            "cache_read": 22,
+            "cache_write": null,
+            "output": 1980
+          }
+        ]
+      }
+    ],
+    "commandcode:deepseek-v4.1-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 150,
+            "cache_read": 3,
+            "cache_write": null,
+            "output": 600
+          }
+        ]
+      }
+    ],
+    "commandcode:deepseek-v4.1-flash-fast": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 160,
+            "cache_read": 16,
+            "cache_write": null,
+            "output": 580
+          }
+        ]
+      }
+    ],
+    "commandcode:deepseek-v4.1-flash-ultrafast": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1200,
+            "cache_read": 24,
+            "cache_write": null,
+            "output": 4800
+          }
+        ]
+      }
+    ],
+    "commandcode:ergo-1.0": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1000,
+            "cache_read": 30,
+            "cache_write": null,
+            "output": 3000
+          }
+        ]
+      }
+    ],
+    "commandcode:fugu-ultra": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": null,
+            "output": 30000
+          }
+        ]
+      }
+    ],
+    "commandcode:gemini-3.1-flash-lite": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 250,
+            "cache_read": 30,
+            "cache_write": null,
+            "output": 1500
+          }
+        ]
+      }
+    ],
+    "commandcode:gemini-3.5-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1500,
+            "cache_read": 150,
+            "cache_write": null,
+            "output": 9000
+          }
+        ]
+      }
+    ],
+    "commandcode:gemini-3.5-flash-lite": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 300,
+            "cache_read": 30,
+            "cache_write": null,
+            "output": 2500
+          }
+        ]
+      }
+    ],
+    "commandcode:gemini-3.6-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1500,
+            "cache_read": 150,
+            "cache_write": null,
+            "output": 7500
+          }
+        ]
+      }
+    ],
+    "commandcode:gemini-3.8-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1500,
+            "cache_read": 150,
+            "cache_write": null,
+            "output": 7500
+          }
+        ]
+      }
+    ],
+    "commandcode:gemini-4-argon": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 100,
+            "cache_write": null,
+            "output": 10000
+          }
+        ]
+      }
+    ],
+    "commandcode:gemini-4-carbon": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 100,
+            "cache_write": null,
+            "output": 10000
+          }
+        ]
+      }
+    ],
+    "commandcode:gemini-4-neon": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 3000,
+            "cache_read": 150,
+            "cache_write": null,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "commandcode:glm-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1000,
+            "cache_read": 200,
+            "cache_write": null,
+            "output": 3200
+          }
+        ]
+      }
+    ],
+    "commandcode:glm-5.1": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1400,
+            "cache_read": 260,
+            "cache_write": null,
+            "output": 4400
+          }
+        ]
+      }
+    ],
+    "commandcode:glm-5.2": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1400,
+            "cache_read": 260,
+            "cache_write": null,
+            "output": 4400
+          }
+        ]
+      }
+    ],
+    "commandcode:glm-5.2-fast": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 3000,
+            "cache_read": 500,
+            "cache_write": null,
+            "output": 10250
+          }
+        ]
+      }
+    ],
+    "commandcode:glm-5.3": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1400,
+            "cache_read": 260,
+            "cache_write": null,
+            "output": 4400
+          }
+        ]
+      }
+    ],
+    "commandcode:glm-5.3-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 150,
+            "cache_read": 30,
+            "cache_write": null,
+            "output": 500
+          }
+        ]
+      }
+    ],
+    "commandcode:glm-5.3-flashx": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 370,
+            "cache_read": 75,
+            "cache_write": null,
+            "output": 1250
+          }
+        ]
+      }
+    ],
+    "commandcode:glm-5.4": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1400,
+            "cache_read": 260,
+            "cache_write": null,
+            "output": 4400
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-5.3-codex": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 500,
+            "cache_write": 0,
+            "output": 8000
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-5.4": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2500,
+            "cache_read": 250,
+            "cache_write": 0,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-5.4-mini": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 750,
+            "cache_read": 75,
+            "cache_write": 0,
+            "output": 4500
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-5.5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": 0,
+            "output": 30000
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-5.6-luna": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 200,
+            "cache_read": 20,
+            "cache_write": 250,
+            "output": 1200
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 400,
+            "cache_read": 40,
+            "cache_write": 500,
+            "output": 1800
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-5.6-sol": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": 6250,
+            "output": 30000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 10000,
+            "cache_read": 1000,
+            "cache_write": 12500,
+            "output": 45000
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-5.6-terra": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 2000,
+            "cache_read": 200,
+            "cache_write": 2500,
+            "output": 12000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 400,
+            "cache_write": 5000,
+            "output": 18000
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-6-astra": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 10000,
+            "cache_read": 1000,
+            "cache_write": 12500,
+            "output": 50000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 20000,
+            "cache_read": 2000,
+            "cache_write": 25000,
+            "output": 75000
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-6-luna": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 100,
+            "cache_read": 10,
+            "cache_write": 125,
+            "output": 500
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 200,
+            "cache_read": 20,
+            "cache_write": 250,
+            "output": 750
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-6-sol": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 2000,
+            "cache_read": 200,
+            "cache_write": 2500,
+            "output": 10000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 400,
+            "cache_write": 5000,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-6.1-sol": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 2000,
+            "cache_read": 100,
+            "cache_write": 2500,
+            "output": 10000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 200,
+            "cache_write": 5000,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-6.1-terra": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 1000,
+            "cache_read": 50,
+            "cache_write": 1250,
+            "output": 5000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 100,
+            "cache_write": 2500,
+            "output": 7500
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-6.2-astra": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 8000,
+            "cache_read": 400,
+            "cache_write": 10000,
+            "output": 40000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 16000,
+            "cache_read": 800,
+            "cache_write": 20000,
+            "output": 60000
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-6.2-sol": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 2000,
+            "cache_read": 100,
+            "cache_write": 2500,
+            "output": 10000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 200,
+            "cache_write": 5000,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "commandcode:gpt-6.3-astra": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 8000,
+            "cache_read": 400,
+            "cache_write": 10000,
+            "output": 40000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 16000,
+            "cache_read": 800,
+            "cache_write": 20000,
+            "output": 60000
+          }
+        ]
+      }
+    ],
+    "commandcode:grok-4.5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 500,
+            "cache_write": null,
+            "output": 6000
+          }
+        ]
+      }
+    ],
+    "commandcode:grok-4.6": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 200000,
+            "input": 2000,
+            "cache_read": 500,
+            "cache_write": null,
+            "output": 6000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 1000,
+            "cache_write": null,
+            "output": 12000
+          }
+        ]
+      }
+    ],
+    "commandcode:grok-4.7": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 200000,
+            "input": 2000,
+            "cache_read": 500,
+            "cache_write": null,
+            "output": 6000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 1000,
+            "cache_write": null,
+            "output": 12000
+          }
+        ]
+      }
+    ],
+    "commandcode:inkling": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1000,
+            "cache_read": 170,
+            "cache_write": null,
+            "output": 4050
+          }
+        ]
+      }
+    ],
+    "commandcode:inkling-2-mini": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 75,
+            "cache_read": 15,
+            "cache_write": null,
+            "output": 300
+          }
+        ]
+      }
+    ],
+    "commandcode:inkling-2-small": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 300,
+            "cache_read": 30,
+            "cache_write": null,
+            "output": 1000
+          }
+        ]
+      }
+    ],
+    "commandcode:inkling-small": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 500,
+            "cache_read": 100,
+            "cache_write": null,
+            "output": 1200
+          }
+        ]
+      }
+    ],
+    "commandcode:kimi-k2.5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 600,
+            "cache_read": 100,
+            "cache_write": null,
+            "output": 3000
+          }
+        ]
+      }
+    ],
+    "commandcode:kimi-k2.6": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 950,
+            "cache_read": 160,
+            "cache_write": null,
+            "output": 4000
+          }
+        ]
+      }
+    ],
+    "commandcode:kimi-k2.7-code": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 950,
+            "cache_read": 190,
+            "cache_write": null,
+            "output": 4000
+          }
+        ]
+      }
+    ],
+    "commandcode:kimi-k2.7-code-highspeed": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1900,
+            "cache_read": 380,
+            "cache_write": null,
+            "output": 8000
+          }
+        ]
+      }
+    ],
+    "commandcode:kimi-k3": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 3000,
+            "cache_read": 300,
+            "cache_write": null,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "commandcode:kimi-k3.1-pro": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 200,
+            "cache_write": null,
+            "output": 10000
+          }
+        ]
+      }
+    ],
+    "commandcode:ling-3.1-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 300,
+            "cache_read": 60,
+            "cache_write": null,
+            "output": 900
+          }
+        ]
+      }
+    ],
+    "commandcode:ling-3.1-flash-1019": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 300,
+            "cache_read": 60,
+            "cache_write": null,
+            "output": 900
+          }
+        ]
+      }
+    ],
+    "commandcode:longcat-2.0": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 300,
+            "cache_read": 6,
+            "cache_write": null,
+            "output": 1200
+          }
+        ]
+      }
+    ],
+    "commandcode:mimo-v2.6-pro-ultraspeed": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 4350,
+            "cache_read": 36,
+            "cache_write": null,
+            "output": 8700
+          }
+        ]
+      }
+    ],
+    "commandcode:minimax-m2.5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 300,
+            "cache_read": 30,
+            "cache_write": null,
+            "output": 1200
+          }
+        ]
+      }
+    ],
+    "commandcode:minimax-m2.7": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 300,
+            "cache_read": 60,
+            "cache_write": null,
+            "output": 1200
+          }
+        ]
+      }
+    ],
+    "commandcode:minimax-m3": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 512000,
+            "input": 300,
+            "cache_read": 60,
+            "cache_write": null,
+            "output": 1200
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 300,
+            "cache_read": 60,
+            "cache_write": null,
+            "output": 1200
+          }
+        ]
+      }
+    ],
+    "commandcode:minimax-m3.1-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 150,
+            "cache_read": 15,
+            "cache_write": null,
+            "output": 600
+          }
+        ]
+      }
+    ],
+    "commandcode:minimax-m4": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 800,
+            "cache_read": 50,
+            "cache_write": null,
+            "output": 3100
+          }
+        ]
+      }
+    ],
+    "commandcode:mistral-large-4": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1360,
+            "cache_read": 140,
+            "cache_write": null,
+            "output": 4180
+          }
+        ]
+      }
+    ],
+    "commandcode:muse-ember": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 100,
+            "cache_read": 4,
+            "cache_write": null,
+            "output": 500
+          }
+        ]
+      }
+    ],
+    "commandcode:muse-ember-1.1": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 70,
+            "cache_read": 2,
+            "cache_write": null,
+            "output": 350
+          }
+        ]
+      }
+    ],
+    "commandcode:muse-spark-1.1": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1250,
+            "cache_read": 150,
+            "cache_write": null,
+            "output": 4250
+          }
+        ]
+      }
+    ],
+    "commandcode:muse-spark-1.2": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1250,
+            "cache_read": 150,
+            "cache_write": null,
+            "output": 4250
+          }
+        ]
+      }
+    ],
+    "commandcode:muse-spark-1.2-contributor": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 100,
+            "cache_read": 2,
+            "cache_write": null,
+            "output": 200
+          }
+        ]
+      }
+    ],
+    "commandcode:muse-spark-1.3": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1250,
+            "cache_read": 150,
+            "cache_write": null,
+            "output": 4250
+          }
+        ]
+      }
+    ],
+    "commandcode:muse-spark-1.3-contributor": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 100,
+            "cache_read": 2,
+            "cache_write": null,
+            "output": 200
+          }
+        ]
+      }
+    ],
+    "commandcode:muse-spark-open": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1250,
+            "cache_read": 150,
+            "cache_write": null,
+            "output": 4250
+          }
+        ]
+      }
+    ],
+    "commandcode:muse-wonder-1.0": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 200,
+            "cache_write": null,
+            "output": 20000
+          }
+        ]
+      }
+    ],
+    "commandcode:nemotron-3-ultra": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 600,
+            "cache_read": 120,
+            "cache_write": null,
+            "output": 2400
+          }
+        ]
+      }
+    ],
+    "commandcode:nemotron-3.5-super-vl": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 200,
+            "cache_read": 40,
+            "cache_write": null,
+            "output": 500
+          }
+        ]
+      }
+    ],
+    "commandcode:ornith-1.5-122b": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 160,
+            "cache_read": 20,
+            "cache_write": null,
+            "output": 640
+          }
+        ]
+      }
+    ],
+    "commandcode:qwen-3.6-max": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1300,
+            "cache_read": 260,
+            "cache_write": 1630,
+            "output": 7800
+          }
+        ]
+      }
+    ],
+    "commandcode:qwen-3.6-plus": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 256000,
+            "input": 500,
+            "cache_read": 100,
+            "cache_write": null,
+            "output": 3000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 200,
+            "cache_write": null,
+            "output": 6000
+          }
+        ]
+      }
+    ],
+    "commandcode:qwen-3.7-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 32000,
+            "input": 30,
+            "cache_read": 6,
+            "cache_write": 38,
+            "output": 130
+          },
+          {
+            "max_prompt_tokens": 256000,
+            "input": 100,
+            "cache_read": 20,
+            "cache_write": 125,
+            "output": 400
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 200,
+            "cache_read": 40,
+            "cache_write": 250,
+            "output": 800
+          }
+        ]
+      }
+    ],
+    "commandcode:qwen-3.7-max": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2500,
+            "cache_read": 500,
+            "cache_write": 3130,
+            "output": 7500
+          }
+        ]
+      }
+    ],
+    "commandcode:qwen-3.7-plus": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 256000,
+            "input": 400,
+            "cache_read": 80,
+            "cache_write": 500,
+            "output": 1600
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 1200,
+            "cache_read": 240,
+            "cache_write": 1500,
+            "output": 4800
+          }
+        ]
+      }
+    ],
+    "commandcode:qwen-3.8-27b": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 400,
+            "cache_read": 40,
+            "cache_write": null,
+            "output": 3000
+          }
+        ]
+      }
+    ],
+    "commandcode:qwen-3.8-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 160,
+            "cache_read": 16,
+            "cache_write": null,
+            "output": 470
+          }
+        ]
+      }
+    ],
+    "commandcode:qwen-3.8-max": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 250,
+            "cache_write": 2500,
+            "output": 6000
+          }
+        ]
+      }
+    ],
+    "commandcode:qwen-3.8-max-0902": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 250,
+            "cache_write": null,
+            "output": 6000
+          }
+        ]
+      }
+    ],
+    "commandcode:qwen-3.8-max-prime": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 500,
+            "cache_write": 5000,
+            "output": 12000
+          }
+        ]
+      }
+    ],
+    "commandcode:qwen-3.8-omni-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 150,
+            "cache_read": 16,
+            "cache_write": null,
+            "output": 470
+          }
+        ]
+      }
+    ],
+    "commandcode:qwen-4-max": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1500,
+            "cache_read": 75,
+            "cache_write": 1875,
+            "output": 4500
+          }
+        ]
+      }
+    ],
+    "commandcode:step-3.5-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 90,
+            "cache_read": 20,
+            "cache_write": null,
+            "output": 300
+          }
+        ]
+      }
+    ],
+    "commandcode:step-3.7-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 200,
+            "cache_read": 40,
+            "cache_write": null,
+            "output": 1150
+          }
+        ]
+      }
+    ],
+    "commandcode:step-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1000,
+            "cache_read": 100,
+            "cache_write": null,
+            "output": 2700
+          }
+        ]
+      }
+    ],
+    "commandcode:subq-savant-1.4": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 100,
+            "cache_read": 10,
+            "cache_write": null,
+            "output": 500
+          }
+        ]
+      }
+    ],
+    "deepseek-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 300,
+            "cache_read": 6,
+            "cache_write": null,
+            "output": 1200
+          }
+        ]
+      }
+    ],
+    "deepseek-v4-pro": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1320,
+            "cache_read": 44,
+            "cache_write": null,
+            "output": 3960
+          }
+        ]
+      }
+    ],
+    "gemini-3.6-flash": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 750,
+            "cache_read": 75,
+            "cache_write": null,
+            "output": 3750
+          }
+        ]
+      }
+    ],
+    "gemini-3.8-flash": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 750,
+            "cache_read": 75,
+            "cache_write": null,
+            "output": 3750
+          }
+        ]
+      }
+    ],
+    "gemini-4-argon": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 200,
+            "cache_write": 4000,
+            "output": 20000
+          }
+        ]
+      }
+    ],
+    "gemini-4-carbon": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 200,
+            "cache_write": 4000,
+            "output": 20000
+          }
+        ]
+      }
+    ],
+    "gemini-4-hydrogen": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1500,
+            "cache_read": 75,
+            "cache_write": 1500,
+            "output": 7500
+          }
+        ]
+      }
+    ],
+    "gemini-4-neon": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 3000,
+            "cache_read": 150,
+            "cache_write": 3000,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "glm-4.6": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 600,
+            "cache_read": 110,
+            "cache_write": null,
+            "output": 2200
+          }
+        ]
+      }
+    ],
+    "glm-4.7": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 600,
+            "cache_read": 110,
+            "cache_write": null,
+            "output": 2200
+          }
+        ]
+      }
+    ],
+    "glm-5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1000,
+            "cache_read": 200,
+            "cache_write": null,
+            "output": 3200
+          }
+        ]
+      }
+    ],
+    "glm-5.1": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1400,
+            "cache_read": 260,
+            "cache_write": null,
+            "output": 4400
+          }
+        ]
+      }
+    ],
+    "glm-5.2": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1400,
+            "cache_read": 260,
+            "cache_write": null,
+            "output": 4400
+          }
+        ]
+      }
+    ],
+    "glm-5.3": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1400,
+            "cache_read": 260,
+            "cache_write": null,
+            "output": 4400
+          }
+        ]
+      }
+    ],
+    "glm-5.3-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 150,
+            "cache_read": 30,
+            "cache_write": null,
+            "output": 500
+          }
+        ]
+      }
+    ],
+    "glm-5.3-flashx": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 370,
+            "cache_read": 75,
+            "cache_write": null,
+            "output": 1250
+          }
+        ]
+      }
+    ],
+    "glm-5.3-flashx-legal": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 370,
+            "cache_read": 75,
+            "cache_write": null,
+            "output": 1250
+          }
+        ]
+      }
+    ],
+    "glm-5.4": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1400,
+            "cache_read": 260,
+            "cache_write": null,
+            "output": 4400
+          }
+        ]
+      }
+    ],
+    "gpt-4.1": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 500,
+            "cache_write": null,
+            "output": 8000
+          }
+        ]
+      }
+    ],
+    "gpt-4.1-mini": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 400,
+            "cache_read": 100,
+            "cache_write": null,
+            "output": 1600
+          }
+        ]
+      }
+    ],
+    "gpt-4o": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2500,
+            "cache_read": 1250,
+            "cache_write": null,
+            "output": 10000
+          }
+        ]
+      }
+    ],
+    "gpt-4o-mini": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 150,
+            "cache_read": 75,
+            "cache_write": null,
+            "output": 600
+          }
+        ]
+      }
+    ],
+    "gpt-5.1": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1250,
+            "cache_read": 125,
+            "cache_write": null,
+            "output": 10000
+          }
+        ]
+      }
+    ],
+    "gpt-5.2": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1750,
+            "cache_read": 175,
+            "cache_write": null,
+            "output": 14000
+          }
+        ]
+      }
+    ],
+    "gpt-5.2-pro": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 21000,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 168000
+          }
+        ]
+      }
+    ],
+    "gpt-5.4": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 271999,
+            "input": 2500,
+            "cache_read": 250,
+            "cache_write": null,
+            "output": 15000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": null,
+            "output": 22500
+          }
+        ]
+      }
+    ],
+    "gpt-5.4-mini": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 750,
+            "cache_read": 75,
+            "cache_write": null,
+            "output": 4500
+          }
+        ]
+      }
+    ],
+    "gpt-5.4-nano": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 200,
+            "cache_read": 20,
+            "cache_write": null,
+            "output": 1250
+          }
+        ]
+      }
+    ],
+    "gpt-5.4-pro": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 271999,
+            "input": 30000,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 180000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 60000,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 270000
+          }
+        ]
+      }
+    ],
+    "gpt-5.5": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 271999,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": null,
+            "output": 30000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 10000,
+            "cache_read": 1000,
+            "cache_write": null,
+            "output": 45000
+          }
+        ]
+      }
+    ],
+    "gpt-5.5-pro": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 271999,
+            "input": 30000,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 180000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 60000,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 270000
+          }
+        ]
+      }
+    ],
+    "gpt-5.6-luna": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 200,
+            "cache_read": 20,
+            "cache_write": 250,
+            "output": 1200
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 400,
+            "cache_read": 40,
+            "cache_write": 500,
+            "output": 1800
+          }
+        ]
+      }
+    ],
+    "gpt-5.6-sol": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 5000,
+            "cache_read": 500,
+            "cache_write": 6250,
+            "output": 30000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 10000,
+            "cache_read": 1000,
+            "cache_write": 12500,
+            "output": 45000
+          }
+        ]
+      }
+    ],
+    "gpt-5.6-terra": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 2000,
+            "cache_read": 200,
+            "cache_write": 2500,
+            "output": 12000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 400,
+            "cache_write": 5000,
+            "output": 18000
+          }
+        ]
+      }
+    ],
+    "gpt-6-astra": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 10000,
+            "cache_read": 1000,
+            "cache_write": 12500,
+            "output": 50000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 20000,
+            "cache_read": 2000,
+            "cache_write": 25000,
+            "output": 75000
+          }
+        ]
+      }
+    ],
+    "gpt-6-luna": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 100,
+            "cache_read": 10,
+            "cache_write": 125,
+            "output": 500
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 200,
+            "cache_read": 20,
+            "cache_write": 250,
+            "output": 750
+          }
+        ]
+      }
+    ],
+    "gpt-6-sol": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 2000,
+            "cache_read": 200,
+            "cache_write": 2500,
+            "output": 10000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 400,
+            "cache_write": 5000,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "gpt-6.1-sol": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 2000,
+            "cache_read": 100,
+            "cache_write": 2500,
+            "output": 10000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 200,
+            "cache_write": 5000,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "gpt-6.1-terra": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 1000,
+            "cache_read": 50,
+            "cache_write": 1250,
+            "output": 5000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 2000,
+            "cache_read": 100,
+            "cache_write": 2500,
+            "output": 7500
+          }
+        ]
+      }
+    ],
+    "gpt-6.2-astra": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 8000,
+            "cache_read": 400,
+            "cache_write": 10000,
+            "output": 40000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 16000,
+            "cache_read": 800,
+            "cache_write": 20000,
+            "output": 60000
+          }
+        ]
+      }
+    ],
+    "gpt-6.2-sol": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 2000,
+            "cache_read": 100,
+            "cache_write": 2500,
+            "output": 10000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 200,
+            "cache_write": 5000,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "gpt-6.3-astra": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 272000,
+            "input": 8000,
+            "cache_read": 400,
+            "cache_write": 10000,
+            "output": 40000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 16000,
+            "cache_read": 800,
+            "cache_write": 20000,
+            "output": 60000
+          }
+        ]
+      }
+    ],
+    "grok-4.20-0309-non-reasoning": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 199999,
+            "input": 1250,
+            "cache_read": 200,
+            "cache_write": null,
+            "output": 2500
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 2500,
+            "cache_read": 400,
+            "cache_write": null,
+            "output": 5000
+          }
+        ]
+      }
+    ],
+    "grok-4.20-0309-reasoning": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 199999,
+            "input": 1250,
+            "cache_read": 200,
+            "cache_write": null,
+            "output": 2500
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 2500,
+            "cache_read": 400,
+            "cache_write": null,
+            "output": 5000
+          }
+        ]
+      }
+    ],
+    "grok-4.20-multi-agent-0309": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 199999,
+            "input": 1250,
+            "cache_read": 200,
+            "cache_write": null,
+            "output": 2500
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 2500,
+            "cache_read": 400,
+            "cache_write": null,
+            "output": 5000
+          }
+        ]
+      }
+    ],
+    "grok-4.3": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 199999,
+            "input": 1250,
+            "cache_read": 200,
+            "cache_write": null,
+            "output": 2500
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 2500,
+            "cache_read": 400,
+            "cache_write": null,
+            "output": 5000
+          }
+        ]
+      }
+    ],
+    "grok-4.5": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 199999,
+            "input": 2000,
+            "cache_read": 300,
+            "cache_write": null,
+            "output": 6000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 600,
+            "cache_write": null,
+            "output": 12000
+          }
+        ]
+      }
+    ],
+    "grok-4.6": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 199999,
+            "input": 2000,
+            "cache_read": 500,
+            "cache_write": null,
+            "output": 6000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 1000,
+            "cache_write": null,
+            "output": 12000
+          }
+        ]
+      }
+    ],
+    "grok-4.7": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": 199999,
+            "input": 2000,
+            "cache_read": 500,
+            "cache_write": null,
+            "output": 6000
+          },
+          {
+            "max_prompt_tokens": null,
+            "input": 4000,
+            "cache_read": 1000,
+            "cache_write": null,
+            "output": 12000
+          }
+        ]
+      }
+    ],
+    "kimi-k3": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 20000,
+            "cache_read": 2000,
+            "cache_write": 20000,
+            "output": 100000
+          }
+        ]
+      }
+    ],
+    "kimi-k3.1-pro": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 13000,
+            "cache_read": 1300,
+            "cache_write": 13000,
+            "output": 68000
+          }
+        ]
+      }
+    ],
+    "kimi-k3.1-pro-highspeed": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 26000,
+            "cache_read": 1300,
+            "cache_write": 26000,
+            "output": 136000
+          }
+        ]
+      }
+    ],
+    "minimax-m3.1-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 150,
+            "cache_read": 15,
+            "cache_write": null,
+            "output": 600
+          }
+        ]
+      }
+    ],
+    "minimax-m4": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 800,
+            "cache_read": 50,
+            "cache_write": null,
+            "output": 3100
+          }
+        ]
+      }
+    ],
+    "tencent:hy-role": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 2400,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 9600
+          }
+        ]
+      }
+    ],
+    "tencent:hy3": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1000,
+            "cache_read": 250,
+            "cache_write": null,
+            "output": 4000
+          }
+        ]
+      }
+    ],
+    "tencent:hy4": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 6000,
+            "cache_read": 300,
+            "cache_write": null,
+            "output": 18000
+          }
+        ]
+      }
+    ],
+    "tencent:hy4-flash": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 500,
+            "cache_read": 20,
+            "cache_write": null,
+            "output": 2000
+          }
+        ]
+      }
+    ],
+    "tencent:hy4-preview": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 6000,
+            "cache_read": 300,
+            "cache_write": null,
+            "output": 18000
+          }
+        ]
+      }
+    ],
+    "volcengine:doubao-seed-2.0-lite": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": 32000,
+            "input": 600,
+            "cache_read": 120,
+            "cache_write": null,
+            "output": 3600
+          },
+          {
+            "max_prompt_tokens": 128000,
+            "input": 900,
+            "cache_read": 180,
+            "cache_write": null,
+            "output": 5400
+          },
+          {
+            "max_prompt_tokens": 256000,
+            "input": 1800,
+            "cache_read": 360,
+            "cache_write": null,
+            "output": 10800
+          }
+        ]
+      }
+    ],
+    "volcengine:doubao-seed-2.0-mini": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": 32000,
+            "input": 200,
+            "cache_read": 40,
+            "cache_write": null,
+            "output": 2000
+          },
+          {
+            "max_prompt_tokens": 128000,
+            "input": 400,
+            "cache_read": 80,
+            "cache_write": null,
+            "output": 4000
+          },
+          {
+            "max_prompt_tokens": 256000,
+            "input": 800,
+            "cache_read": 160,
+            "cache_write": null,
+            "output": 8000
+          }
+        ]
+      }
+    ],
+    "volcengine:doubao-seed-2.0-pro": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": 32000,
+            "input": 3200,
+            "cache_read": 640,
+            "cache_write": null,
+            "output": 16000
+          },
+          {
+            "max_prompt_tokens": 128000,
+            "input": 4800,
+            "cache_read": 960,
+            "cache_write": null,
+            "output": 24000
+          },
+          {
+            "max_prompt_tokens": 256000,
+            "input": 9600,
+            "cache_read": 1920,
+            "cache_write": null,
+            "output": 48000
+          }
+        ]
+      }
+    ],
+    "volcengine:doubao-seed-2.1-lite": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1024000,
+            "input": 800,
+            "cache_read": 160,
+            "cache_write": null,
+            "output": 2700
+          }
+        ]
+      }
+    ],
+    "volcengine:doubao-seed-2.1-pro": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1024000,
+            "input": 6000,
+            "cache_read": 1200,
+            "cache_write": null,
+            "output": 30000
+          }
+        ]
+      }
+    ],
+    "volcengine:doubao-seed-2.1-turbo": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": 256000,
+            "input": 3000,
+            "cache_read": 600,
+            "cache_write": null,
+            "output": 15000
+          }
+        ]
+      }
+    ],
+    "volcengine:doubao-seed-character": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": 32000,
+            "input": 800,
+            "cache_read": 160,
+            "cache_write": null,
+            "output": 2000
+          },
+          {
+            "max_prompt_tokens": 128000,
+            "input": 1200,
+            "cache_read": 160,
+            "cache_write": null,
+            "output": 6000
+          }
+        ]
+      }
+    ],
+    "volcengine:doubao-seed-evolving": [
+      {
+        "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1024000,
+            "input": 6000,
+            "cache_read": 1200,
+            "cache_write": null,
+            "output": 30000
+          }
+        ]
+      }
+    ],
+    "volcengine:doubao-seed-translation": [
+      {
+        "observed_from": "2026-12-12",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1200,
+            "cache_read": null,
+            "cache_write": null,
+            "output": 3600
+          }
+        ]
+      }
+    ]
+  }
+}
