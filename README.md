@@ -90,6 +90,17 @@
 
 ---
 
+### Year in review · VibeBar Replay
+
+![VibeBar Replay showing the top three models with sample data](./assets/readme/replay.png)
+
+Choose **Year in review** in the sidebar, pick a year and sources, then select **Allow and generate replay**. Preview, scrub, hide the cost, and save a 36-second landscape or 19-second portrait video with music to Downloads. Keep the window visible during export. Once saved, click **Show in Finder** on macOS or **Show in File Explorer** on Windows to select the video. On Linux, click **Open containing folder**. Replay uses the system WebView's MP4 encoder when available, falls back to WebM, and offers preview only on systems without a supported encoder.
+
+- Totals use available local logs and retained summaries for the selected calendar year through today. Deleted history may be missing. Optional late-night activity (00:00–04:59 local time) and longest conversation by user message count use Codex and Claude Code logs only. The report excludes message text and file paths.
+- Select **Top models** to jump to the top three. Replay combines token counts for matching models across sources and divides the winner's count by the full annual total. Unidentified usage still counts toward that total. If no model is identifiable, the video ranks agents instead.
+- Replay abbreviates token counts in the selected language. Enable **Show exact token counts** under **Usage and pricing details** to check the underlying numbers. Rankings and cost calculations always use unrounded counts.
+- The total includes unpriced tokens. **Usage and pricing details** shows counts, coverage, model rates and subtotals. The estimate uses standard text rates from [OpenAI](https://developers.openai.com/api/docs/models/gpt-5.4) and [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) on the displayed price-list date. It excludes subscriptions and does not reconstruct a historical bill or extrapolate to unmatched models, unsupported sources or records without adequate per-request detail.
+
 ## How VibeBar Queries Each Provider
 
 VibeBar **never** sends HTTP requests to any AI provider and **never** reads your OS Keychain, API keys, or OAuth tokens. Live quota is queried strictly through each **unmodified official local CLI**, paired with **pure offline local log scanning** for token and cache-hit analytics:
