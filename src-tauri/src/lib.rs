@@ -2,6 +2,8 @@ mod alerts;
 mod autostart;
 mod claude_quota;
 mod cli_proxy;
+mod cli_guard;
+mod log_db;
 mod codebuddy_quota;
 mod codex_quota;
 mod commandcode_quota;
@@ -12,7 +14,9 @@ mod macos_window;
 mod minimax_quota;
 mod pty_quota;
 mod qoder_quota;
+mod quota_cycle;
 mod refresh_policy;
+mod api_pricing;
 mod request_metrics;
 mod retention_audit;
 mod storage;
@@ -32,7 +36,7 @@ use hover_preview::{
 };
 use pty_quota::QuotaSnapshot;
 use refresh_policy::{
-    MAX_GRADIENT_LEVEL, OVERDUE_WAKE_THRESHOLD_SECS, REFRESH_MODE_FIXED, REFRESH_MODE_MANUAL,
+    MAX_GRADIENT_LEVEL, OVERDUE_WAKE_THRESHOLD_SECS, REFRESH_MODE_FIXED, REFRESH_MODE_MANUAL, REFRESH_MODE_LOCAL,
     REFRESH_MODE_RANDOM,
 };
 use serde::Serialize;
@@ -58,7 +62,7 @@ use tauri::{
 use request_metrics::{RequestMetricsManager, RequestMetricsQuery, RequestMetricsReport};
 use token_index::TokenIndexManager;
 use token_usage::{HeatmapUsageReport, LocalTokenRangeReport, LocalTokenUsageReport, TokenTotals};
-use updater::{UpdateManager, UpdateStatusSnapshot, GITHUB_RELEASES_LATEST_URL};
+use updater::{PriceSync, PriceSyncStatus, UpdateManager, UpdateStatusSnapshot, GITHUB_RELEASES_LATEST_URL};
 
 const TRAY_ID: &str = "main-tray";
 const TOAST_WINDOW_LABEL: &str = "alert-toast";
@@ -102,6 +106,10 @@ pub struct AppStateSnapshot {
 
 #[derive(Default)]
 struct ProviderRuntimeState {
+    // Workers only hold Weak references. Replacing this token cancels the old
+    // run, including queued retries and the guard's unwind path (even A?B?A).
+    run: Arc<()>,
+    last_identity: Option<String>,
     snapshot: Option<QuotaSnapshot>,
     refreshing: bool,
     last_error: Option<String>,
@@ -121,6 +129,40 @@ struct AutoSweepTracker {
     any_transient_failed: bool,
     any_changed: bool,
     any_had_prev_snapshot: bool,
+}
+
+thread_local! {
+    static REFRESH_RUN: std::cell::RefCell<Option<std::sync::Weak<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Each refresh owns a short-lived worker thread. The adapter checks this again
+/// before every spawn, including retries and optional version probes.
+fn check_refresh_allowed() -> Result<(), String> {
+    if REFRESH_RUN.with(|slot| slot.borrow().as_ref().is_some_and(|run| run.strong_count() == 0)) {
+        return Err("Quota refresh superseded".into());
+    }
+    Ok(())
+}
+
+fn allows_refresh(mode: &str, manual: bool) -> bool {
+    mode != REFRESH_MODE_LOCAL && (mode != REFRESH_MODE_MANUAL || manual)
+}
+
+impl ProviderRuntimeState {
+    fn invalidate(&mut self, clear: bool) {
+        self.run = Arc::new(());
+        self.refreshing = false;
+        self.cooldown_until = None;
+        self.last_error = None;
+        self.last_live_fetch = None;
+        self.last_attempt_utc = None;
+        if clear {
+            self.last_live_fetch_utc = None;
+            self.snapshot = None;
+            self.last_identity = None;
+        }
+    }
 }
 
 /// Local-token-only CLI probes only verify local `--version` / log files (no network call),
@@ -435,6 +477,7 @@ async fn apply_app_theme_on_main_thread(app: &AppHandle, state: &AppStateHandle,
 }
 
 fn detect_provider_binary(provider: &str, settings: &AppSettings) -> Option<String> {
+    if settings.refresh_mode == REFRESH_MODE_LOCAL { return None; }
     let found = match provider {
         PROVIDER_ANTIGRAVITY => {
             pty_quota::find_agy_binary(settings.custom_agy_path.as_deref()).ok()
@@ -476,8 +519,33 @@ fn has_custom_provider_path(provider: &str, settings: &AppSettings) -> bool {
     provider_custom_path(settings, provider).is_some()
 }
 
+fn local_quota_snapshot(provider: &str) -> Option<QuotaSnapshot> {
+    let source = match provider {
+        PROVIDER_CODEBUDDY => codebuddy_quota::CODEBUDDY_LOCAL_SOURCE,
+        PROVIDER_QODER => qoder_quota::QODER_LOCAL_SOURCE,
+        PROVIDER_TRAE => trae_quota::TRAE_LOCAL_SOURCE,
+        PROVIDER_COMMANDCODE => commandcode_quota::COMMANDCODE_LOCAL_SOURCE,
+        _ => return None,
+    };
+    Some(QuotaSnapshot {
+        account_observed_since_ms: None,
+        provider: provider.into(),
+        source: source.into(),
+        agy_binary: String::new(),
+        cli_version: None,
+        account: None,
+        plan: Some("Local Tokens".into()),
+        fetched_at: Utc::now().to_rfc3339(),
+        cached: false,
+        groups: Vec::new(),
+    })
+}
+
 fn has_local_provider_logs(provider: &str) -> bool {
     match provider {
+        PROVIDER_CODEBUDDY => !codebuddy_quota::collect_codebuddy_jsonl_candidates(
+            &codebuddy_quota::default_codebuddy_projects_dirs(), std::time::UNIX_EPOCH,
+        ).is_empty(),
         PROVIDER_QODER => qoder_quota::has_local_qoder_logs(),
         PROVIDER_TRAE => trae_quota::has_local_trae_logs(),
         PROVIDER_COMMANDCODE => commandcode_quota::has_local_commandcode_logs(),
@@ -691,6 +759,9 @@ impl AppStateHandle {
                 .cloned()
                 .unwrap_or((None, false, None, None));
             let detected_path = detect_provider_binary(id, &settings);
+            let snapshot = if !is_networked_provider(id) && settings.refresh_mode == REFRESH_MODE_LOCAL {
+                local_quota_snapshot(id)
+            } else { snapshot };
             providers.insert(
                 id.to_string(),
                 ProviderQuotaState {
@@ -2273,6 +2344,9 @@ impl Drop for RefreshingResetGuard {
                 .providers
                 .entry(self.provider_id.to_string())
                 .or_default();
+            if check_refresh_allowed().is_err() {
+                return;
+            }
             entry.refreshing = false;
             entry.cooldown_until = None;
             if entry.last_error.is_none() {
@@ -2311,18 +2385,23 @@ fn fetch_provider_quota_once(
     provider_id: &str,
     custom_path: Option<&str>,
     timeout: Duration,
+    manual: bool,
 ) -> Result<QuotaSnapshot, String> {
+    check_refresh_allowed()?;
+    if !manual && !is_networked_provider(provider_id) {
+        return local_quota_snapshot(provider_id).ok_or_else(|| "Unknown local CLI".into());
+    }
     match provider_id {
         PROVIDER_CODEX => codex_quota::fetch_live_quota(custom_path, timeout),
         PROVIDER_CLAUDE => claude_quota::fetch_live_quota(custom_path, timeout),
         PROVIDER_GROK => grok_quota::fetch_grok_quota(custom_path, timeout),
-        PROVIDER_KIMI => kimi_quota::fetch_kimi_quota(custom_path, timeout),
+        PROVIDER_KIMI => kimi_quota::fetch_kimi_quota(custom_path, timeout, manual),
         PROVIDER_MINIMAX => minimax_quota::fetch_minimax_quota(custom_path, timeout),
         PROVIDER_CODEBUDDY => codebuddy_quota::fetch_codebuddy_quota(custom_path, timeout),
         PROVIDER_QODER => qoder_quota::fetch_qoder_quota(custom_path, timeout),
         PROVIDER_TRAE => trae_quota::fetch_trae_quota(custom_path, timeout),
         PROVIDER_COMMANDCODE => commandcode_quota::fetch_commandcode_quota(custom_path, timeout),
-        _ => pty_quota::fetch_live_quota(custom_path, timeout),
+        _ => pty_quota::fetch_live_quota(custom_path, timeout, manual),
     }
 }
 
@@ -2366,7 +2445,7 @@ where
         .iter()
         .copied()
         .filter(|&provider| {
-            if is_provider_hidden(settings, provider) {
+            if is_provider_hidden(settings, provider) || (!force && provider == PROVIDER_KIMI) {
                 return false;
             }
             if is_detected(provider) {
@@ -2382,6 +2461,23 @@ where
         .collect()
 }
 
+// Only explicit signed-out messages emitted by our adapters invalidate the cache.
+// A CLI timeout, missing binary, denied permission or unexpected output does not.
+fn confirmed_sign_out(provider: &str, message: &str) -> bool {
+    let prefix = match provider {
+        PROVIDER_ANTIGRAVITY => "`agy` is not signed in",
+        PROVIDER_CODEX => "Not logged in to Codex CLI",
+        PROVIDER_CLAUDE => "Not logged in to Claude Code CLI",
+        PROVIDER_KIMI => "Kimi Code CLI is not signed in",
+        PROVIDER_GROK => "Grok CLI is not logged in",
+        PROVIDER_MINIMAX => "MiniMax CLI (`mmx`) is not signed in",
+        _ => return false,
+    };
+    let message = message.trim_start();
+    message.starts_with(prefix)
+        || (provider == PROVIDER_ANTIGRAVITY && message.starts_with("agy is not signed in"))
+}
+
 /// Core per-provider single-flight refresh runner with anti-spam cooldown protection.
 /// Refreshing one provider never blocks or collides with another provider.
 fn trigger_refresh_provider(
@@ -2393,8 +2489,14 @@ fn trigger_refresh_provider(
     let provider_id = storage::normalize_provider(provider);
     let is_manual = origin == RefreshOrigin::Manual;
     let is_self_heal = origin == RefreshOrigin::SelfHeal;
-    let (custom_path, sweep_id) = {
+    let (custom_path, sweep_id, run) = {
         let mut guard = state.inner.0.lock().unwrap();
+        if !allows_refresh(&guard.settings.refresh_mode, is_manual)
+            || (provider_id == PROVIDER_KIMI && !is_manual)
+            || is_provider_hidden(&guard.settings, provider_id)
+        {
+            return;
+        }
         let custom_path = provider_custom_path(&guard.settings, provider_id).map(str::to_string);
         let sweep_id = if origin == RefreshOrigin::AutoSweep && guard.auto_sweep.active {
             Some(guard.auto_sweep.sweep_id)
@@ -2435,6 +2537,8 @@ fn trigger_refresh_provider(
                 }
             }
         }
+        entry.run = Arc::new(());
+        let run = Arc::downgrade(&entry.run);
         entry.refreshing = true;
         entry.last_error = None;
         entry.cooldown_until = None;
@@ -2461,19 +2565,21 @@ fn trigger_refresh_provider(
                 // deadline needed by other errored providers.
             }
         }
-        (custom_path, sweep_id)
+        (custom_path, sweep_id, run)
     };
 
     emit_state(&app, &state);
 
     thread::spawn(move || {
+        REFRESH_RUN.with(|slot| slot.replace(Some(run)));
+        if check_refresh_allowed().is_err() { return; }
         let mut reset_guard =
             RefreshingResetGuard::new(app.clone(), state.clone(), provider_id, sweep_id);
         let timeout = Duration::from_secs(QUERY_TIMEOUT_SECS);
         let res = if is_networked_provider(provider_id) {
             let initial_plan = cli_proxy::resolve_cli_proxy_plan();
             let first = cli_proxy::with_proxy_plan_override(initial_plan.clone(), || {
-                fetch_provider_quota_once(provider_id, custom_path.as_deref(), timeout)
+                fetch_provider_quota_once(provider_id, custom_path.as_deref(), timeout, is_manual)
             });
             match first {
                 Ok(snap) => Ok(snap),
@@ -2487,6 +2593,7 @@ fn trigger_refresh_provider(
                                 provider_id,
                                 custom_path.as_deref(),
                                 retry_timeout,
+                                is_manual,
                             )
                         }) {
                             Ok(snap) => Ok(snap),
@@ -2499,13 +2606,18 @@ fn trigger_refresh_provider(
                 Err(err) => Err(err),
             }
         } else {
-            fetch_provider_quota_once(provider_id, custom_path.as_deref(), timeout)
+            fetch_provider_quota_once(provider_id, custom_path.as_deref(), timeout, is_manual)
         };
 
+        // Same ordering as update_settings: serialize invalidation and disk
+        // commits without holding the UI state lock across filesystem I/O.
+        let io_guard = state.settings_io_lock.lock().unwrap();
+        let mut clear_cache = false;
         let mut snapshot_to_persist: Option<QuotaSnapshot> = None;
 
         let (alert_payload, should_notify_scheduler) = {
             let mut guard = state.inner.0.lock().unwrap();
+            if check_refresh_allowed().is_err() { return; }
             let prev_snapshot = guard
                 .providers
                 .get(provider_id)
@@ -2523,18 +2635,8 @@ fn trigger_refresh_provider(
             let payload = match res {
                 Ok(mut snapshot) => {
                     snapshot.provider = provider_id.to_string();
-                    // Headless `agy usage --json` omits account/plan metadata; preserve the
-                    // last known account/plan so UI badges stay populated across fast refreshes.
-                    if provider_id == PROVIDER_ANTIGRAVITY {
-                        if let Some(prev) = prev_snapshot.as_ref() {
-                            if snapshot.account.is_none() {
-                                snapshot.account = prev.account.clone();
-                            }
-                            if snapshot.plan.is_none() {
-                                snapshot.plan = prev.plan.clone();
-                            }
-                        }
-                    }
+                    let entry = guard.providers.get_mut(provider_id).unwrap();
+                    quota_cycle::observe_snapshot(prev_snapshot.as_ref(), &mut snapshot, &mut entry.last_identity);
                     let changed = prev_snapshot
                         .as_ref()
                         .map(|prev| refresh_policy::quota_usage_changed(prev, &snapshot));
@@ -2592,24 +2694,23 @@ fn trigger_refresh_provider(
                 }
                 Err(err) => {
                     let transient_err = cli_proxy::looks_like_transient_network_error(&err);
-                    let is_agy_signed_out = provider_id == PROVIDER_ANTIGRAVITY
-                        && !transient_err
-                        && err.to_ascii_lowercase().contains("not signed in");
+                    let signed_out = !transient_err && confirmed_sign_out(provider_id, &err);
+                    if signed_out {
+                        guard.alert_tracker.forget_provider(provider_id);
+                    }
                     let entry = guard
                         .providers
                         .entry(provider_id.to_string())
                         .or_default();
                     entry.refreshing = false;
                     entry.cooldown_until = None;
-                    if is_agy_signed_out {
-                        // Clear account/plan on cached Antigravity snapshot so signing into
-                        // a different account later never inherits the previous user's metadata.
-                        if let Some(ref mut snap) = entry.snapshot {
-                            snap.account = None;
-                            snap.plan = None;
-                        }
+                    if signed_out {
+                        entry.snapshot = None;
+                        entry.last_identity = None;
+                        entry.last_live_fetch_utc = None;
+                        clear_cache = true;
                     }
-                    entry.last_error = Some(err);
+                    entry.last_error = Some(updater::redact_error(&err));
                     if networked && in_auto_sweep {
                         guard.auto_sweep.any_failed = true;
                         if transient_err {
@@ -2641,16 +2742,19 @@ fn trigger_refresh_provider(
         };
 
         // Persist cache outside `state.inner.0` mutex so disk I/O never stalls UI/window events.
-        if let Some(snapshot) = snapshot_to_persist {
+        if clear_cache {
+            storage::clear_cached_snapshot_for(provider_id);
+        } else if let Some(snapshot) = snapshot_to_persist {
             storage::save_cached_snapshot_for(provider_id, &snapshot);
         }
 
+        drop(io_guard);
         reset_guard.disarm();
         if should_notify_scheduler {
             state.inner.1.notify_all();
         }
         emit_state(&app, &state);
-        if let Some(payload) = alert_payload {
+        if let Some(payload) = alert_payload.filter(|_| check_refresh_allowed().is_ok()) {
             dispatch_quota_alert(&app, &state, payload);
         }
     });
@@ -2660,6 +2764,7 @@ fn trigger_refresh_provider(
 fn trigger_refresh_all_detected(app: AppHandle, state: AppStateHandle, force: bool) -> usize {
     let (settings, has_cached_snapshot, has_last_error) = {
         let guard = state.inner.0.lock().unwrap();
+        if !allows_refresh(&guard.settings.refresh_mode, force) { return 0; }
         let cached_map = guard
             .providers
             .iter()
@@ -2770,7 +2875,7 @@ fn maybe_self_heal_errored_provider(app: &AppHandle, state: &AppStateHandle, pro
     let provider_id = storage::normalize_provider(provider);
     let settings_for_detect = {
         let guard = state.inner.0.lock().unwrap();
-        if guard.settings.refresh_mode == REFRESH_MODE_MANUAL
+        if !allows_refresh(&guard.settings.refresh_mode, false)
             || is_provider_hidden(&guard.settings, provider_id)
         {
             return;
@@ -2817,7 +2922,7 @@ fn maybe_bootstrap_local_only_provider(app: &AppHandle, state: &AppStateHandle, 
     }
     let settings = {
         let guard = state.inner.0.lock().unwrap();
-        if is_provider_hidden(&guard.settings, provider_id) {
+        if !allows_refresh(&guard.settings.refresh_mode, false) || is_provider_hidden(&guard.settings, provider_id) {
             return;
         }
         let Some(entry) = guard.providers.get(provider_id) else {
@@ -3509,7 +3614,7 @@ fn start_low_freq_scheduler(app: AppHandle, state: AppStateHandle) {
             let mode = guard.settings.refresh_mode.clone();
             let epoch = guard.schedule_epoch;
 
-            if mode == REFRESH_MODE_MANUAL {
+            if !allows_refresh(&mode, false) {
                 let changed =
                     guard.next_refresh_utc.take().is_some() || guard.refresh_gradient_level != 0;
                 guard.refresh_gradient_level = 0;
@@ -3833,6 +3938,12 @@ async fn update_settings(
     ) = {
         let _io_guard = state.settings_io_lock.lock().unwrap();
 
+        if update_custom_proxy.as_deref()
+            .or_else(|| settings.as_ref().and_then(|s| s.update_custom_proxy.as_deref()))
+            .is_some_and(updater::proxy_contains_auth)
+        {
+            return Err("Use a proxy address without credentials or query parameters.".into());
+        }
         let clean = if let Some(full) = settings {
             full.sanitize()
         } else {
@@ -3931,6 +4042,7 @@ async fn update_settings(
 
         storage::save_settings(&clean)?;
 
+        let mut invalidated = Vec::new();
         let pinned_val = clean.pinned;
         let hide_dock_icon_val = clean.hide_dock_icon;
         let (
@@ -3973,7 +4085,8 @@ async fn update_settings(
                     && (guard.settings.update_proxy_mode != clean.update_proxy_mode
                         || guard.settings.update_custom_proxy != clean.update_custom_proxy));
 
-            guard.settings = clean;
+            let previous = std::mem::replace(&mut guard.settings, clean);
+            let mode_changed = previous.refresh_mode != guard.settings.refresh_mode;
             for (provider_id, changed) in [
                 (PROVIDER_ANTIGRAVITY, agy_path_changed),
                 (PROVIDER_CODEX, codex_path_changed),
@@ -3986,17 +4099,20 @@ async fn update_settings(
                 (PROVIDER_TRAE, trae_path_changed),
                 (PROVIDER_COMMANDCODE, commandcode_path_changed),
             ] {
-                if let Some(entry) = guard.providers.get_mut(provider_id) {
-                    entry.cooldown_until = None;
+                let visibility_changed = is_provider_hidden(&previous, provider_id)
+                    != is_provider_hidden(&guard.settings, provider_id);
+                if changed || mode_changed || visibility_changed {
+                    if let Some(entry) = guard.providers.get_mut(provider_id) {
+                        entry.invalidate(changed);
+                    }
                     if changed {
-                        // Allow immediate manual refresh and clear stale path errors after changing a custom binary path.
-                        entry.last_live_fetch = None;
-                        entry.last_error = None;
-                        if !is_networked_provider(provider_id) {
-                            entry.snapshot = None;
-                        }
+                        invalidated.push(provider_id);
+                        guard.alert_tracker.forget_provider(provider_id);
                     }
                 }
+            }
+            if mode_changed || previous.hidden_providers != guard.settings.hidden_providers {
+                guard.auto_sweep = AutoSweepTracker::default();
             }
             if schedule_changed {
                 guard.idle_streak = 0;
@@ -4027,6 +4143,9 @@ async fn update_settings(
                 theme_epoch,
             )
         };
+        for provider in invalidated {
+            storage::clear_cached_snapshot_for(provider);
+        }
         (
             pinned_val,
             hide_dock_icon_val,
@@ -4086,7 +4205,40 @@ async fn update_settings(
 
 #[tauri::command]
 fn get_cached_token_usage(provider: Option<String>) -> Option<LocalTokenUsageReport> {
+    let version = api_pricing::current().cache_version();
     storage::load_cached_token_usage_for(provider.as_deref())
+        .filter(|report| report.pricing_version == version)
+}
+
+#[tauri::command]
+fn get_price_catalog_status(sync: State<'_, PriceSync>) -> PriceSyncStatus {
+    sync.snapshot()
+}
+
+async fn refresh_prices(
+    app: &AppHandle,
+    state: &AppStateHandle,
+    sync: &PriceSync,
+    source: Option<&str>,
+) -> Result<PriceSyncStatus, String> {
+    let (mode, proxy) = {
+        let guard = state.inner.0.lock().unwrap();
+        (
+            guard.settings.update_proxy_mode.clone(),
+            guard.settings.update_custom_proxy.clone(),
+        )
+    };
+    sync.refresh(app, &mode, proxy.as_deref(), source).await
+}
+
+#[tauri::command]
+async fn refresh_price_catalog(
+    app: AppHandle,
+    state: State<'_, AppStateHandle>,
+    sync: State<'_, PriceSync>,
+    source: Option<String>,
+) -> Result<PriceSyncStatus, String> {
+    refresh_prices(&app, state.inner(), sync.inner(), source.as_deref()).await
 }
 
 #[tauri::command]
@@ -4153,13 +4305,62 @@ async fn get_token_usage_range(
     .map_err(|e| format!("Token range scan task failed: {e}"))
 }
 
+fn quota_cycle_candidates(
+    state: &AppStateHandle,
+    selections: Vec<quota_cycle::QuotaCycleSelection>,
+) -> Result<request_metrics::QuotaSnapshots, String> {
+    let shared = state.inner.0.lock().map_err(|e| e.to_string())?;
+    let mut seen = std::collections::HashSet::new();
+    Ok(selections.into_iter()
+        .filter_map(|selection| {
+            if !ALL_PROVIDERS.contains(&selection.provider.as_str())
+                || !seen.insert(selection.provider.clone())
+            {
+                return None;
+            }
+            let snapshot = shared.providers.get(&selection.provider)
+                .and_then(|provider| provider.snapshot.clone());
+            Some((selection, snapshot))
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn get_quota_cycle_usage(
+    state: State<'_, AppStateHandle>,
+    metrics: State<'_, RequestMetricsManager>,
+    selections: Vec<quota_cycle::QuotaCycleSelection>,
+    force: Option<bool>,
+) -> Result<quota_cycle::QuotaCycleReport, String> {
+    let candidates = quota_cycle_candidates(state.inner(), selections)?;
+    let manager = metrics.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        manager.query_quota_cycles(candidates, force.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| format!("Quota cycle scan task failed: {error}"))?
+}
+
+fn prepare_request_metrics_query(
+    state: &AppStateHandle,
+    query: Option<RequestMetricsQuery>,
+) -> Result<RequestMetricsQuery, String> {
+    let mut req = query.unwrap_or_default();
+    if req.range.as_deref() == Some("quota_cycle") {
+        let selections = std::mem::take(&mut req.quota_selections);
+        req.set_quota_scope(quota_cycle_candidates(state, selections)?);
+    }
+    Ok(req)
+}
+
 #[tauri::command]
 async fn get_cached_request_metrics(
+    state: State<'_, AppStateHandle>,
     metrics: State<'_, RequestMetricsManager>,
     query: Option<RequestMetricsQuery>,
 ) -> Result<Option<RequestMetricsReport>, String> {
     let mgr = metrics.inner().clone();
-    let req = query.unwrap_or_default();
+    let req = prepare_request_metrics_query(state.inner(), query)?;
     tauri::async_runtime::spawn_blocking(move || mgr.query_cached(&req))
         .await
         .map_err(|e| format!("Cached request metrics read failed: {e}"))?
@@ -4167,11 +4368,12 @@ async fn get_cached_request_metrics(
 
 #[tauri::command]
 async fn get_request_metrics(
+    state: State<'_, AppStateHandle>,
     metrics: State<'_, RequestMetricsManager>,
     query: Option<RequestMetricsQuery>,
 ) -> Result<RequestMetricsReport, String> {
     let mgr = metrics.inner().clone();
-    let req = query.unwrap_or_default();
+    let req = prepare_request_metrics_query(state.inner(), query)?;
     tauri::async_runtime::spawn_blocking(move || mgr.query(&req))
         .await
         .map_err(|e| format!("Request metrics scan task failed: {e}"))?
@@ -4179,7 +4381,8 @@ async fn get_request_metrics(
 
 #[tauri::command]
 fn get_cached_heatmap_usage() -> Option<CachedHeatmapUsage> {
-    storage::load_cached_heatmap_usage()
+    let version = api_pricing::current().cache_version();
+    storage::load_cached_heatmap_usage().filter(|cached| cached.report.pricing_version == version)
 }
 
 #[tauri::command]
@@ -4380,6 +4583,22 @@ async fn copy_png_to_clipboard(png_base64: String) -> Result<(), String> {
     .map_err(|e| format!("Clipboard task failed: {e}"))?
 }
 
+fn write_unique_png(dir: &std::path::Path, stem: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    file.write_all(bytes).map_err(|e| e.to_string())?;
+    for index in 1..=999 {
+        let name = if index == 1 { format!("{stem}.png") } else { format!("{stem}-{index}.png") };
+        let target = dir.join(name);
+        match file.persist_noclobber(&target) {
+            Ok(_) => return Ok(target),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => file = error.file,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("No unused PNG filename available".into())
+}
+
 #[tauri::command]
 async fn save_share_png(png_base64: String, filename: String) -> Result<String, String> {
     let bytes = decode_and_validate_png(&png_base64)?;
@@ -4392,29 +4611,7 @@ async fn save_share_png(png_base64: String, filename: String) -> Result<String, 
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("Failed to access Downloads directory: {e}"))?;
 
-        let mut target = dir.join(format!("{stem}.png"));
-        if target.exists() {
-            for idx in 2..=999u32 {
-                let candidate = dir.join(format!("{stem}-{idx}.png"));
-                if !candidate.exists() {
-                    target = candidate;
-                    break;
-                }
-            }
-        }
-        let tmp = target.with_file_name(format!(
-            ".{}.{}.tmp",
-            target
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("share.png"),
-            std::process::id()
-        ));
-        std::fs::write(&tmp, &bytes).map_err(|e| format!("Failed to write PNG: {e}"))?;
-        if let Err(e) = std::fs::rename(&tmp, &target) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("Failed to finalize PNG file: {e}"));
-        }
+        let target = write_unique_png(&dir, &stem, &bytes)?;
         Ok(target.to_string_lossy().into_owned())
     })
     .await
@@ -4880,8 +5077,8 @@ pub fn run() {
         let kimi_detected = detect_provider_binary(PROVIDER_KIMI, &initial_settings).is_some();
         let minimax_detected =
             detect_provider_binary(PROVIDER_MINIMAX, &initial_settings).is_some();
-        let codebuddy_detected =
-            detect_provider_binary(PROVIDER_CODEBUDDY, &initial_settings).is_some();
+        let codebuddy_detected = detect_provider_binary(PROVIDER_CODEBUDDY, &initial_settings).is_some()
+            || has_local_provider_logs(PROVIDER_CODEBUDDY);
         let qoder_detected = detect_provider_binary(PROVIDER_QODER, &initial_settings).is_some()
             || qoder_quota::has_local_qoder_logs();
         let trae_detected = detect_provider_binary(PROVIDER_TRAE, &initial_settings).is_some()
@@ -4926,6 +5123,8 @@ pub fn run() {
         initial_providers.insert(
             provider_id.to_string(),
             ProviderRuntimeState {
+                run: Arc::new(()),
+                last_identity: cached.as_ref().and_then(|s| s.account.clone()),
                 snapshot: cached,
                 refreshing: false,
                 last_error: None,
@@ -4946,7 +5145,7 @@ pub fn run() {
         .filter(|(id, _)| !is_provider_hidden(&initial_settings, id))
         .any(|(_, p)| p.snapshot.is_some());
     let initial_auto_bootstrap =
-        !initial_has_any_cache && initial_settings.refresh_mode != REFRESH_MODE_MANUAL;
+        !initial_has_any_cache && allows_refresh(&initial_settings.refresh_mode, false);
     let initial_today_totals = storage::load_cached_token_usage_for(None).map(|report| {
         let today_ymd = report
             .today
@@ -4996,6 +5195,8 @@ pub fn run() {
     let request_metrics_setup = request_metrics.clone();
     let update_manager = UpdateManager::default();
     let update_manager_setup = update_manager.clone();
+    let price_sync = PriceSync::default();
+    let price_sync_setup = price_sync.clone();
 
     let state_for_single_instance = shared.clone();
     let state_for_run = shared.clone();
@@ -5016,7 +5217,9 @@ pub fn run() {
         .manage(token_index)
         .manage(request_metrics)
         .manage(update_manager)
+        .manage(price_sync)
         .setup(move |app| {
+            PriceSync::load(app.handle());
             // Standalone desktop app by default (visible in Dock / Taskbar), with optional
             // "Hide Dock / Taskbar Icon" menu-bar/tray-only mode.
             #[cfg(target_os = "macos")]
@@ -5259,6 +5462,16 @@ pub fn run() {
             start_low_freq_scheduler(app.handle().clone(), shared.clone());
             start_tray_token_watcher(app.handle().clone(), shared.clone(), token_index_setup.clone());
 
+            let price_app = app.handle().clone();
+            let price_state = shared.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                loop {
+                    let _ = refresh_prices(&price_app, &price_state, &price_sync_setup, None).await;
+                    tokio::time::sleep(Duration::from_secs(3 * 3600)).await;
+                }
+            });
+
             // Gentle background warmup for request-metrics SQLite index after initial launch settles
             // so opening the Requests tab for the first time responds immediately from warm cache.
             let warm_metrics = request_metrics_setup.clone();
@@ -5312,8 +5525,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_state,
             get_cached_token_usage,
+            get_price_catalog_status,
+            refresh_price_catalog,
             get_local_token_usage,
             get_token_usage_range,
+            get_quota_cycle_usage,
             refresh_quota,
             refresh_all_quotas,
             set_active_provider,
@@ -5369,6 +5585,7 @@ mod tests {
 
     fn make_snap(provider: &str, group_name: &str, five_h: Option<f64>, weekly: Option<f64>) -> QuotaSnapshot {
         QuotaSnapshot {
+            account_observed_since_ms: None,
             provider: provider.to_string(),
             source: format!("official-{provider}-cli"),
             agy_binary: format!("/bin/{provider}"),
@@ -5381,12 +5598,14 @@ mod tests {
                 name: group_name.to_string(),
                 models: vec![],
                 weekly: weekly.map(|rem| QuotaWindow {
+                    cycle: None,
                     remaining_percent: rem,
                     used_percent: 100.0 - rem,
                     status_text: "Refreshes in 2d".to_string(),
                     resets_in: Some("2d".to_string()),
                 }),
                 five_hour: five_h.map(|rem| QuotaWindow {
+                    cycle: None,
                     remaining_percent: rem,
                     used_percent: 100.0 - rem,
                     status_text: "Refreshes in 2h".to_string(),
@@ -5394,6 +5613,69 @@ mod tests {
                 }),
             }],
         }
+    }
+
+    #[test]
+    fn local_mode_and_superseded_workers_cannot_start_cli_probes() {
+        assert!(confirmed_sign_out("codex", "Not logged in to Codex CLI. Run login."));
+        assert!(!confirmed_sign_out("codex", "Could not detect login status"));
+        assert!(!confirmed_sign_out("codex", "Timeout while not signed in"));
+        assert!(!allows_refresh("local", false));
+        assert!(!allows_refresh("local", true));
+        assert!(!allows_refresh("manual", false));
+        assert!(allows_refresh("manual", true));
+        let settings = AppSettings {
+            refresh_mode: "local".into(),
+            ..AppSettings::default()
+        }.sanitize();
+        assert_eq!(settings.refresh_mode, REFRESH_MODE_LOCAL);
+        for provider in ALL_PROVIDERS {
+            assert!(detect_provider_binary(provider, &settings).is_none());
+        }
+        let mut entry = ProviderRuntimeState {
+            refreshing: true,
+            snapshot: Some(make_snap("codex", "pool", None, Some(80.0))),
+            ..Default::default()
+        };
+        REFRESH_RUN.with(|slot| slot.replace(Some(Arc::downgrade(&entry.run))));
+        assert!(check_refresh_allowed().is_ok());
+        entry.invalidate(false);
+        assert!(!entry.refreshing && entry.snapshot.is_some());
+        assert!(check_refresh_allowed().is_err());
+        REFRESH_RUN.with(|slot| slot.replace(None));
+        entry.invalidate(true);
+        assert!(entry.snapshot.is_none());
+    }
+
+    #[test]
+    fn concurrent_exports_never_overwrite_existing_png() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path();
+        std::fs::write(path.join("same.png"), b"original").unwrap();
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| write_unique_png(path, "same", b"first").unwrap());
+            let b = scope.spawn(|| write_unique_png(path, "same", b"second").unwrap());
+            let a = a.join().unwrap();
+            let b = b.join().unwrap();
+            assert_ne!(a, b);
+            assert_eq!(std::fs::read(a).unwrap(), b"first");
+            assert_eq!(std::fs::read(b).unwrap(), b"second");
+        });
+        assert_eq!(std::fs::read(path.join("same.png")).unwrap(), b"original");
+    }
+
+    #[test]
+    fn minimax_old_account_is_purged_and_tombstones_block_legacy_fallback() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("test.json");
+        let mut snap = make_snap("minimax", "old", None, Some(88.0));
+        snap.account = Some("synthetic-private".into());
+        std::fs::write(&path, serde_json::to_string(&snap).unwrap()).unwrap();
+        assert!(storage::load_cached_snapshot_from_paths("minimax", &[&path]).unwrap().account.is_none());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("synthetic-private"));
+        let empty = d.path().join("new.json");
+        std::fs::write(&empty, "null").unwrap();
+        assert!(storage::load_cached_snapshot_from_paths("minimax", &[&empty, &path]).is_none());
     }
 
     #[test]

@@ -1,12 +1,12 @@
 use crate::pty_quota::{QuotaGroup, QuotaSnapshot, QuotaWindow};
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -26,34 +26,14 @@ pub struct ProviderTokenRecord {
     pub model: String,
     pub input_tokens: u64,
     pub cached_input_tokens: u64,
+    pub cache_write_tokens: Option<u64>,
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
     pub total_tokens: u64,
     pub turns: u64,
 }
 
-fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .map(|m| (m.permissions().mode() & 0o111) != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(windows)]
-    {
-        matches!(
-            path.extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase())
-                .as_deref(),
-            Some("exe" | "cmd" | "bat" | "com")
-        )
-    }
-}
+use crate::cli_guard::is_executable_file;
 
 fn search_in_path(binary_names: &[&str]) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
@@ -273,62 +253,17 @@ fn parse_dotted_semver(text: &str) -> Option<Vec<u64>> {
     None
 }
 
-/// Parse matching `OpenAI.Codex_*` subkey paths from `reg query ...\Packages /f "OpenAI.Codex_" /k`.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn parse_windows_reg_matching_package_keys(output: &str) -> Vec<String> {
-    let mut keys = Vec::new();
-    for line in output.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        if !lower.starts_with("hkey_current_user\\") && !lower.starts_with("hkcu\\") {
-            continue;
-        }
-        let last_seg = trimmed.rsplit('\\').next().unwrap_or("");
-        if last_seg.to_ascii_lowercase().starts_with("openai.codex_")
-            && !keys.iter().any(|k: &String| k.eq_ignore_ascii_case(trimmed))
-        {
-            keys.push(trimmed.to_string());
-        }
-    }
-    keys
-}
-
-/// Parse the `PackageRootFolder` value from `reg query <subkey> /v PackageRootFolder`
-/// while preserving spaces in paths such as `C:\Program Files\WindowsApps\OpenAI.Codex_...`.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn parse_windows_reg_package_root_folder(output: &str) -> Option<PathBuf> {
-    for line in output.lines() {
-        let trimmed = line.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        if !lower.starts_with("packagerootfolder") {
-            continue;
-        }
-        for reg_type in ["REG_EXPAND_SZ", "REG_SZ"] {
-            if let Some(pos) = trimmed.find(reg_type) {
-                let value = trimmed[pos + reg_type.len()..].trim();
-                if !value.is_empty() {
-                    return Some(PathBuf::from(value));
-                }
-            }
-        }
-    }
-    None
-}
-
 /// Query current-user readable HKCU AppModel package registry for `OpenAI.Codex_*`
 /// `PackageRootFolder` paths so non-admin Windows users can resolve Tier 1 bundled
 /// `app\resources\codex.exe` without listing ACL-protected `C:\Program Files\WindowsApps`.
 #[cfg(windows)]
 fn query_hkcu_codex_package_root_dirs(bypass_cache: bool) -> Vec<PathBuf> {
-    use std::os::windows::process::CommandExt;
     use std::sync::{Mutex, OnceLock};
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
     const CACHE_TTL: Duration = Duration::from_secs(5);
     const PACKAGES_KEY: &str =
-        r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+        r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
     static CACHE: OnceLock<Mutex<Option<(Instant, Vec<PathBuf>)>>> = OnceLock::new();
 
     let lock = CACHE.get_or_init(|| Mutex::new(None));
@@ -343,30 +278,20 @@ fn query_hkcu_codex_package_root_dirs(bypass_cache: bool) -> Vec<PathBuf> {
     }
 
     let mut roots = Vec::new();
-    let list_out = Command::new("reg")
-        .args(["query", PACKAGES_KEY, "/f", "OpenAI.Codex_", "/k"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-
-    if let Ok(out) = list_out {
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            for subkey in parse_windows_reg_matching_package_keys(&text) {
-                let val_out = Command::new("reg")
-                    .args(["query", &subkey, "/v", "PackageRootFolder"])
-                    .stdin(Stdio::null())
-                    .stderr(Stdio::null())
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output();
-                if let Ok(vout) = val_out {
-                    if vout.status.success() {
-                        let vtext = String::from_utf8_lossy(&vout.stdout);
-                        if let Some(pkg_root) = parse_windows_reg_package_root_folder(&vtext) {
-                            push_unique_path(&mut roots, pkg_root);
-                        }
-                    }
+    // Read package paths directly in Unicode. Discovery must not launch a
+    // PATH-resolved helper or parse localized reg.exe output.
+    if let Ok(packages) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(PACKAGES_KEY) {
+        for name in packages.enum_keys().flatten() {
+            if !name.to_ascii_lowercase().starts_with("openai.codex_") {
+                continue;
+            }
+            if let Ok(dir) = packages
+                .open_subkey(name)
+                .and_then(|key| key.get_value::<std::ffi::OsString, _>("PackageRootFolder"))
+            {
+                let root = PathBuf::from(dir);
+                if root.is_absolute() {
+                    push_unique_path(&mut roots, root);
                 }
             }
         }
@@ -392,6 +317,7 @@ struct WindowsStoreSearchRoots {
     extra_windows_apps_roots: Vec<PathBuf>,
     /// Direct MSIX package root directories (e.g. from HKCU AppModel `PackageRootFolder`).
     package_root_dirs: Vec<PathBuf>,
+    discover_hkcu_packages: bool,
 }
 
 impl WindowsStoreSearchRoots {
@@ -407,6 +333,7 @@ impl WindowsStoreSearchRoots {
                 extra_packages_roots: Vec::new(),
                 extra_windows_apps_roots: Vec::new(),
                 package_root_dirs: Vec::new(),
+                discover_hkcu_packages: true,
             }
         }
         #[cfg(not(windows))]
@@ -416,8 +343,10 @@ impl WindowsStoreSearchRoots {
     }
 
     fn with_hkcu_package_roots(mut self, bypass_cache: bool) -> Self {
-        for dir in query_hkcu_codex_package_root_dirs(bypass_cache) {
-            push_unique_path(&mut self.package_root_dirs, dir);
+        if self.discover_hkcu_packages {
+            for dir in query_hkcu_codex_package_root_dirs(bypass_cache) {
+                push_unique_path(&mut self.package_root_dirs, dir);
+            }
         }
         self
     }
@@ -946,67 +875,6 @@ fn augmented_path_env(codex_path: &Path) -> String {
 
 /// RAII child guard ensuring the spawned `codex app-server` (and any child process tree)
 /// is terminated and reaped on timeout, error, or early drop.
-struct ChildGuard {
-    child: Child,
-    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
-    pid: u32,
-}
-
-impl ChildGuard {
-    fn new(child: Child) -> Self {
-        let pid = child.id();
-        Self { child, pid }
-    }
-
-    fn shutdown(mut self, stdin: Option<ChildStdin>) {
-        // Close stdin first to signal clean EOF to `codex app-server --stdio`.
-        drop(stdin);
-
-        let grace_deadline = Instant::now() + Duration::from_millis(300);
-        while Instant::now() < grace_deadline {
-            if let Ok(Some(_)) = self.child.try_wait() {
-                return;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-
-        self.force_kill();
-    }
-
-    fn force_kill(&mut self) {
-        #[cfg(windows)]
-        if self.pid > 0 {
-            use std::os::windows::process::CommandExt;
-            // Terminate the entire process tree (e.g. `cmd.exe /C codex.cmd` -> `node.exe` -> `codex.exe`).
-            let _ = Command::new("taskkill")
-                .args(["/PID", &self.pid.to_string(), "/T", "/F"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-        }
-        let _ = self.child.kill();
-        #[cfg(unix)]
-        if self.pid > 1 {
-            // Spawned with `process_group(0)` so signaling `-pid` also cleans up
-            // any grandchild spawned by a `#!/usr/bin/env node` wrapper script.
-            unsafe {
-                libc::kill(-(self.pid as i32), libc::SIGKILL);
-            }
-        }
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            self.force_kill();
-        }
-    }
-}
-
 fn build_codex_command(codex_path: &Path, sandbox_dir: &Path) -> Command {
     const ARGS: &[&str] = &["app-server", "--stdio"];
 
@@ -1023,7 +891,7 @@ fn build_codex_command(codex_path: &Path, sandbox_dir: &Path) -> Command {
             Some("cmd" | "bat")
         );
         let mut c = if is_batch {
-            let comspec = env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+            let comspec = crate::cli_guard::system_cmd();
             let mut inner = Command::new(comspec);
             let raw_cmd = crate::pty_quota::format_windows_cmd_c_raw_arg(
                 &codex_path.to_string_lossy(),
@@ -1203,12 +1071,22 @@ fn parse_rate_limit_window(
         .or_else(|| window.get("window_minutes"))
         .and_then(Value::as_u64);
 
-    let resets_in = window
+    let resets_at = window
         .get("resetsAt")
         .or_else(|| window.get("resets_at"))
         .and_then(Value::as_i64)
-        .filter(|&ts| ts > 0)
-        .map(|ts| format_resets_in(ts, now_utc));
+        .filter(|&ts| ts > 0);
+    let resets_in = resets_at.map(|ts| format_resets_in(ts, now_utc));
+    let cycle = resets_at.and_then(|end| {
+        let end_ms = end.checked_mul(1000)?;
+        let duration = window_mins.and_then(|mins| i64::try_from(mins).ok()?.checked_mul(60_000));
+        duration
+            .and_then(|duration| crate::quota_cycle::QuotaCycle::from_reset(end_ms, duration, 0))
+            .or(Some(crate::quota_cycle::QuotaCycle::ResetOnly {
+                end_ms,
+                precision_ms: 0,
+            }))
+    });
 
     let status_text = match (resets_in.as_deref(), credits_note) {
         (Some(r), Some(c)) => format!("Resets in {r} · {c}"),
@@ -1219,6 +1097,7 @@ fn parse_rate_limit_window(
 
     Some((
         QuotaWindow {
+            cycle,
             remaining_percent,
             used_percent,
             status_text,
@@ -1295,7 +1174,9 @@ fn parse_limit_entry(limit_id: &str, entry: &Value, now_utc: DateTime<Utc>) -> O
     let name = format_group_name(limit_id, limit_name);
 
     let mut models: Vec<String> = Vec::new();
-    if let Some(slug) = entry
+    if limit_id.eq_ignore_ascii_case("codex") {
+        models.push("All Models".to_string());
+    } else if let Some(slug) = entry
         .get("normalModelSlug")
         .and_then(Value::as_str)
         .map(str::trim)
@@ -1388,6 +1269,7 @@ fn parse_rpc_responses(
     if let Some(err_msg) = rpc_error_message(limits_resp) {
         if is_non_quota_account {
             return Ok(QuotaSnapshot {
+                account_observed_since_ms: None,
                 provider: "codex".to_string(),
                 source: "official-codex-app-server".to_string(),
                 agy_binary: codex_binary.to_string(),
@@ -1465,6 +1347,7 @@ fn parse_rpc_responses(
     }
 
     Ok(QuotaSnapshot {
+        account_observed_since_ms: None,
         provider: "codex".to_string(),
         source: "official-codex-app-server".to_string(),
         agy_binary: codex_binary.to_string(),
@@ -1573,9 +1456,9 @@ fn fetch_live_quota_with_binary(
     let _ = fs::create_dir_all(&sandbox_dir);
 
     let mut cmd = build_codex_command(codex_path, &sandbox_dir);
-    let mut child = cmd
-        .spawn()
+    let mut child_guard = crate::cli_guard::ProbeChild::spawn(&mut cmd, codex_path)
         .map_err(|e| format!("Failed to launch official `codex` CLI: {e}"))?;
+    let child = &mut child_guard.child;
 
     let mut stdin = child
         .stdin
@@ -1587,13 +1470,11 @@ fn fetch_live_quota_with_binary(
         .ok_or_else(|| "Failed to open stdout for `codex app-server`.".to_string())?;
     let stderr = child.stderr.take();
 
-    let child_guard = ChildGuard::new(child);
-
     // Drain stderr concurrently (capped) via bounded channel so a lingering grandchild
     // holding stderr can never block cleanup or hang the refresh worker.
     let stderr_rx = stderr.map(spawn_stderr_collector);
 
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::sync_channel::<String>(2);
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         let mut buf = Vec::new();
@@ -1612,6 +1493,10 @@ fn fetch_live_quota_with_binary(
     ];
 
     for line in RPC_LINES {
+        if let Err(err) = crate::check_refresh_allowed() {
+            child_guard.shutdown(Some(stdin));
+            return Err(err);
+        }
         if let Err(e) = writeln!(stdin, "{line}") {
             child_guard.shutdown(Some(stdin));
             let stderr_note = collect_stderr_snippet(stderr_rx, STDERR_COLLECT_TIMEOUT);
@@ -1637,6 +1522,10 @@ fn fetch_live_quota_with_binary(
     let mut disconnected = false;
 
     while Instant::now() < deadline {
+        if let Err(err) = crate::check_refresh_allowed() {
+            child_guard.shutdown(Some(stdin));
+            return Err(err);
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(remaining.min(Duration::from_millis(100))) {
             Ok(line) => {
@@ -1697,8 +1586,13 @@ pub fn fetch_live_quota(
     custom_path: Option<&str>,
     timeout: Duration,
 ) -> Result<QuotaSnapshot, String> {
+    let deadline = Instant::now() + timeout;
     let resolved = resolve_codex_binary(custom_path)?;
-    match fetch_live_quota_with_binary(&resolved.path, timeout) {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err("Timed out before starting Codex.".to_string());
+    }
+    match fetch_live_quota_with_binary(&resolved.path, remaining) {
         Ok(snapshot) => Ok(snapshot),
         Err(first_err)
             if resolved.is_store_managed && should_retry_store_codex_error(&first_err) =>
@@ -1722,8 +1616,9 @@ pub fn fetch_live_quota(
                 .into_iter()
                 .chain(tier1)
                 .find(|candidate| !paths_refer_to_same_file(candidate, &resolved.path));
-            if let Some(next_path) = retry_candidate {
-                fetch_live_quota_with_binary(&next_path, timeout)
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if let Some(next_path) = retry_candidate.filter(|_| !remaining.is_zero()) {
+                fetch_live_quota_with_binary(&next_path, remaining)
             } else {
                 Err(first_err)
             }
@@ -1744,12 +1639,6 @@ fn sane_tok(v: u64) -> u64 {
     }
 }
 
-fn parse_rfc3339_local_date(ts: &str) -> Option<NaiveDate> {
-    DateTime::parse_from_rfc3339(ts)
-        .ok()
-        .map(|dt| dt.with_timezone(&Local).date_naive())
-}
-
 fn file_recently_modified(path: &Path, cutoff: SystemTime) -> bool {
     path.metadata()
         .and_then(|m| m.modified())
@@ -1758,7 +1647,7 @@ fn file_recently_modified(path: &Path, cutoff: SystemTime) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct RawUsageTuple {
+pub(crate) struct RawUsageTuple {
     input: u64,
     cached: u64,
     cache_write: u64,
@@ -1771,7 +1660,7 @@ impl RawUsageTuple {
     /// Only check the 5 real billable component fields — ignore `total` alone so post-compaction
     /// `token_count` snapshots (which write `{input:0, cached:0, output:0, reasoning:0, total:N}`
     /// to report context window size) are never counted as billable ghost tokens.
-    fn is_zero(&self) -> bool {
+    pub(crate) fn is_zero(&self) -> bool {
         self.input == 0
             && self.cached == 0
             && self.cache_write == 0
@@ -1779,14 +1668,42 @@ impl RawUsageTuple {
             && self.reasoning == 0
     }
 
-    fn matches_core(&self, other: &Self) -> bool {
-        self.input == other.input
-            && self.cached == other.cached
-            && self.cache_write == other.cache_write
+    pub(crate) fn matches_core(&self, other: &Self) -> bool {
+        self.cached == other.cached
             && self.output == other.output
+            && (self.input == other.input || self.effective_input() == other.effective_input())
+            && (self.cache_write == other.cache_write || self.cache_write == 0 || other.cache_write == 0)
     }
 
-    fn delta_from(&self, prev: Option<&Self>) -> Self {
+    /// Some producers include writes in input. Add them only if the reported
+    /// total proves a separate component. A context-size total alone is not usage.
+    fn effective_input(&self) -> u64 {
+        let input = sane_tok(self.input);
+        let output = sane_tok(self.output);
+        let written = sane_tok(self.cache_write);
+        if written > 0 && input + output + written == sane_tok(self.total) {
+            input + written
+        } else {
+            input
+        }
+    }
+
+    pub(crate) fn cache_write_tokens(&self) -> Option<u64> {
+        let written = sane_tok(self.cache_write);
+        let uncached = self.effective_input().saturating_sub(sane_tok(self.cached));
+        (written > 0 && written <= uncached).then_some(written)
+    }
+
+    pub(crate) fn merge_snapshot_details(&mut self, snapshot: &Self) {
+        if self.cache_write == 0 && snapshot.cache_write_tokens().is_some() {
+            self.input = snapshot.input;
+            self.total = snapshot.total;
+            self.cache_write = snapshot.cache_write;
+        }
+        self.reasoning = self.reasoning.max(snapshot.reasoning);
+    }
+
+    pub(crate) fn delta_from(&self, prev: Option<&Self>) -> Self {
         match prev {
             None => *self,
             Some(p) => Self {
@@ -1800,7 +1717,7 @@ impl RawUsageTuple {
         }
     }
 
-    fn merge_high_water(&mut self, other: &Self) {
+    pub(crate) fn merge_high_water(&mut self, other: &Self) {
         self.input = self.input.max(other.input);
         self.cached = self.cached.max(other.cached);
         self.cache_write = self.cache_write.max(other.cache_write);
@@ -1810,7 +1727,7 @@ impl RawUsageTuple {
     }
 }
 
-fn parse_raw_usage(usage: &Value) -> Option<RawUsageTuple> {
+pub(crate) fn parse_raw_usage(usage: &Value) -> Option<RawUsageTuple> {
     if !usage.is_object() {
         return None;
     }
@@ -1829,10 +1746,9 @@ fn parse_raw_usage(usage: &Value) -> Option<RawUsageTuple> {
     })
 }
 
-fn normalize_raw_usage(raw: &RawUsageTuple) -> Option<(u64, u64, u64, u64, u64)> {
+pub(crate) fn normalize_raw_usage(raw: &RawUsageTuple) -> Option<(u64, u64, u64, u64, u64)> {
     let raw_input = sane_tok(raw.input);
     let cached_input = sane_tok(raw.cached).min(raw_input);
-    let cache_write = sane_tok(raw.cache_write);
     let raw_output = sane_tok(raw.output);
     // In Codex JSONL, `output_tokens` already includes `reasoning_output_tokens`.
     // Store visible `output_tokens` exclusive of `reasoning_tokens` so all providers satisfy
@@ -1840,23 +1756,7 @@ fn normalize_raw_usage(raw: &RawUsageTuple) -> Option<(u64, u64, u64, u64, u64)>
     // and UI breakdowns never double-count reasoning tokens.
     let reasoning_tokens = sane_tok(raw.reasoning).min(raw_output);
     let output_tokens = raw_output.saturating_sub(reasoning_tokens);
-    let reported_total = sane_tok(raw.total);
-
-    // In Codex JSONL, `input_tokens` includes `cached_input_tokens`
-    // (`input_tokens + output_tokens == total_tokens`).
-    let base_uncached = raw_input.saturating_sub(cached_input);
-    let uncached_input = if cache_write > 0
-        && reported_total > 0
-        && raw_input.saturating_add(raw_output) < reported_total
-        && raw_input
-            .saturating_add(cache_write)
-            .saturating_add(raw_output)
-            == reported_total
-    {
-        base_uncached.saturating_add(cache_write)
-    } else {
-        base_uncached
-    };
+    let uncached_input = raw.effective_input().saturating_sub(cached_input);
 
     // Enforce strict 4-part sum invariant (`input + cached + output + reasoning == total`)
     // so ghost `total_tokens` (e.g. post-compaction context estimates) can never leak through.
@@ -1878,339 +1778,57 @@ fn normalize_raw_usage(raw: &RawUsageTuple) -> Option<(u64, u64, u64, u64, u64)>
     ))
 }
 
-#[derive(Debug, Clone)]
-struct PendingUsageRecord {
-    local_date: NaiveDate,
-    model: String,
-    raw: RawUsageTuple,
-    response_id: Option<String>,
-}
-
-fn push_pending_usage(
-    pending: PendingUsageRecord,
-    cutoff_date: NaiveDate,
-    records: &mut Vec<(Option<String>, ProviderTokenRecord)>,
-) {
-    if pending.local_date < cutoff_date {
-        return;
-    }
-    if let Some((input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, total_tokens)) =
-        normalize_raw_usage(&pending.raw)
-    {
-        records.push((
-            pending.response_id,
-            ProviderTokenRecord {
-                local_date: pending.local_date,
-                model: pending.model,
-                input_tokens,
-                cached_input_tokens,
-                output_tokens,
-                reasoning_tokens,
-                total_tokens,
-                turns: 1,
-            },
-        ));
-    }
-}
-
-fn non_empty_str<'a>(val: Option<&'a Value>) -> Option<&'a str> {
-    val.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
 #[cfg(test)]
 fn parse_session_reader_tagged<R: BufRead>(
     reader: R,
     cutoff_date: NaiveDate,
 ) -> Vec<(Option<String>, ProviderTokenRecord)> {
-    parse_session_reader_tagged_with_default_model(reader, cutoff_date, DEFAULT_MODEL_NAME)
+    parse_session_reader_tagged_with_default_model(reader, cutoff_date, DEFAULT_MODEL_NAME).unwrap()
 }
 
+/// The request ledger and overview must pair snapshots identically, including
+/// archived sessions and TRAE rollouts. The overview skips timing-only lines.
 fn parse_session_reader_tagged_with_default_model<R: BufRead>(
-    mut reader: R,
+    reader: R,
     cutoff_date: NaiveDate,
     default_model: &str,
-) -> Vec<(Option<String>, ProviderTokenRecord)> {
-    let mut current_model = default_model.to_string();
-    let mut meta_thread_id: Option<String> = None;
-    let mut total_high_water: Option<RawUsageTuple> = None;
-    let mut last_signature_by_source: HashMap<
-        Option<String>,
-        (Option<RawUsageTuple>, Option<RawUsageTuple>),
-    > = HashMap::new();
-    let mut previous_token_signature: Option<(Option<RawUsageTuple>, Option<RawUsageTuple>)> = None;
-    let mut pending_usage: Option<PendingUsageRecord> = None;
-    let mut skip_next_matching_last: Option<RawUsageTuple> = None;
-    let mut local_seen_response_ids: HashSet<String> = HashSet::new();
-    let mut records: Vec<(Option<String>, ProviderTokenRecord)> = Vec::new();
-    let mut raw_line = Vec::new();
-
-    loop {
-        raw_line.clear();
-        match reader.read_until(b'\n', &mut raw_line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(_) => break,
-        }
-        let Ok(line) = std::str::from_utf8(&raw_line) else {
-            continue;
-        };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        // Fast substring pre-filter avoids JSON parsing huge tool outputs and message payloads.
-        if !trimmed.contains("turn_context")
-            && !trimmed.contains("token_usage_record")
-            && !trimmed.contains("token_count")
-            && !trimmed.contains("thread_settings_applied")
-            && !trimmed.contains("session_meta")
-        {
-            continue;
-        }
-        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        let Some(event_type) = val.get("type").and_then(Value::as_str) else {
-            continue;
-        };
-
-        match event_type {
-            "session_meta" if meta_thread_id.is_none() => {
-                if let Some(payload) = val.get("payload") {
-                    meta_thread_id = non_empty_str(
-                        payload
-                            .get("id")
-                            .or_else(|| payload.get("thread_id"))
-                            .or_else(|| payload.get("threadId")),
-                    )
-                    .map(str::to_owned);
-                }
+) -> std::io::Result<Vec<(Option<String>, ProviderTokenRecord)>> {
+    let events = crate::request_metrics::try_parse_codex_reader(
+        reader,
+        "overview",
+        i64::MIN,
+        default_model,
+        false,
+    )?;
+    Ok(events
+        .into_iter()
+        .filter_map(|event| {
+            let local_date = DateTime::<Utc>::from_timestamp_millis(event.ts_ms)?
+                .with_timezone(&Local)
+                .date_naive();
+            if local_date < cutoff_date {
+                return None;
             }
-            "turn_context" => {
-                if let Some(payload) = val.get("payload") {
-                    if let Some(m) = non_empty_str(
-                        payload
-                            .get("model")
-                            .or_else(|| payload.get("info").and_then(|i| i.get("model"))),
-                    ) {
-                        current_model = m.to_string();
-                    }
-                }
-            }
-            "token_usage_record" => {
-                // Flush any earlier unmatched token_usage_record before handling this one
-                // (covers token_usage_record-only logs and consecutive compaction records).
-                if let Some(prev) = pending_usage.take() {
-                    push_pending_usage(prev, cutoff_date, &mut records);
-                }
-                skip_next_matching_last = None;
-
-                let Some(payload) = val.get("payload").filter(|v| v.is_object()) else {
-                    continue;
-                };
-                let Some(raw) = payload.get("usage").and_then(parse_raw_usage) else {
-                    continue;
-                };
-                if raw.is_zero() {
-                    continue;
-                }
-
-                // Skip inherited parent-thread usage records embedded in forked rollouts.
-                if let (Some(rec_tid), Some(own_tid)) = (
-                    non_empty_str(payload.get("thread_id")),
-                    meta_thread_id.as_deref(),
-                ) {
-                    if rec_tid != own_tid {
-                        skip_next_matching_last = Some(raw);
-                        continue;
-                    }
-                }
-
-                let response_id = non_empty_str(payload.get("response_id")).map(str::to_owned);
-                if let Some(ref resp_id) = response_id {
-                    if !local_seen_response_ids.insert(resp_id.clone()) {
-                        skip_next_matching_last = Some(raw);
-                        continue;
-                    }
-                }
-
-                let Some(ts) = val.get("timestamp").and_then(Value::as_str) else {
-                    continue;
-                };
-                let Some(local_date) = parse_rfc3339_local_date(ts) else {
-                    continue;
-                };
-
-                pending_usage = Some(PendingUsageRecord {
+            let response_id = event
+                .request_id
+                .strip_prefix("codex:resp:")
+                .map(str::to_owned);
+            Some((
+                response_id,
+                ProviderTokenRecord {
                     local_date,
-                    model: current_model.clone(),
-                    raw,
-                    response_id,
-                });
-            }
-            "event_msg" => {
-                let Some(payload) = val.get("payload").filter(|v| v.is_object()) else {
-                    continue;
-                };
-                let payload_type = payload.get("type").and_then(Value::as_str);
-
-                if payload_type == Some("thread_settings_applied") {
-                    if let Some(m) = non_empty_str(
-                        payload
-                            .get("thread_settings")
-                            .and_then(|s| s.get("model")),
-                    ) {
-                        current_model = m.to_string();
-                    }
-                    continue;
-                }
-
-                if payload_type != Some("token_count") {
-                    continue;
-                }
-                let Some(info) = payload.get("info").filter(|v| v.is_object()) else {
-                    continue;
-                };
-
-                if let Some(m) = non_empty_str(
-                    info.get("model")
-                        .or_else(|| info.get("model_name"))
-                        .or_else(|| payload.get("model")),
-                ) {
-                    current_model = m.to_string();
-                }
-
-                let total = info.get("total_token_usage").and_then(parse_raw_usage);
-                let last = info.get("last_token_usage").and_then(parse_raw_usage);
-                if total.is_none() && last.is_none() {
-                    continue;
-                }
-
-                let snapshot_source = payload
-                    .get("rate_limits")
-                    .and_then(|rl| rl.get("limit_id"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                let signature = (total, last);
-
-                // If a preceding token_usage_record was skipped (duplicate response_id or
-                // foreign thread_id), suppress its immediately paired token_count too.
-                if let Some(skip_raw) = skip_next_matching_last.take() {
-                    if last.as_ref().is_some_and(|l| l.matches_core(&skip_raw)) {
-                        if total.is_some() {
-                            last_signature_by_source.insert(snapshot_source, signature);
-                        }
-                        previous_token_signature = Some(signature);
-                        if let Some(t) = total {
-                            match total_high_water.as_mut() {
-                                Some(hw) => hw.merge_high_water(&t),
-                                None => total_high_water = Some(t),
-                            }
-                        }
-                        continue;
-                    }
-                }
-
-                // Pair preceding `token_usage_record` with this `token_count`.
-                // If `last_token_usage` matches `pending`, `token_count` covers it once
-                // (carrying `pending.response_id` for cross-file dedup); otherwise
-                // (e.g. remote compaction emitting a zero `last_token_usage`) flush `pending`.
-                let mut paired_response_id: Option<String> = None;
-                if let Some(pending) = pending_usage.take() {
-                    let covered = last
-                        .as_ref()
-                        .is_some_and(|l| l.matches_core(&pending.raw));
-                    if covered {
-                        paired_response_id = pending.response_id;
-                    } else {
-                        push_pending_usage(pending, cutoff_date, &mut records);
-                    }
-                }
-
-                let has_total = total.is_some();
-                let duplicate_snapshot = has_total
-                    && (last_signature_by_source.get(&snapshot_source) == Some(&signature)
-                        || previous_token_signature == Some(signature));
-                if has_total {
-                    last_signature_by_source.insert(snapshot_source, signature);
-                }
-                previous_token_signature = Some(signature);
-
-                let delta_raw = if duplicate_snapshot {
-                    None
-                } else if let Some(l) = last {
-                    if l.is_zero() {
-                        None
-                    } else {
-                        Some(l)
-                    }
-                } else if let Some(t) = total {
-                    let d = t.delta_from(total_high_water.as_ref());
-                    if d.is_zero() {
-                        None
-                    } else {
-                        Some(d)
-                    }
-                } else {
-                    None
-                };
-
-                if let Some(t) = total {
-                    match total_high_water.as_mut() {
-                        Some(hw) => hw.merge_high_water(&t),
-                        None => total_high_water = Some(t),
-                    }
-                }
-
-                let Some(turn_raw) = delta_raw else {
-                    continue;
-                };
-                let Some(ts) = val.get("timestamp").and_then(Value::as_str) else {
-                    continue;
-                };
-                let Some(local_date) = parse_rfc3339_local_date(ts) else {
-                    continue;
-                };
-                if local_date < cutoff_date {
-                    continue;
-                }
-                let Some((
-                    input_tokens,
-                    cached_input_tokens,
-                    output_tokens,
-                    reasoning_tokens,
-                    total_tokens,
-                )) = normalize_raw_usage(&turn_raw)
-                else {
-                    continue;
-                };
-
-                records.push((
-                    paired_response_id,
-                    ProviderTokenRecord {
-                        local_date,
-                        model: current_model.clone(),
-                        input_tokens,
-                        cached_input_tokens,
-                        output_tokens,
-                        reasoning_tokens,
-                        total_tokens,
-                        turns: 1,
-                    },
-                ));
-            }
-            _ => {}
-        }
-    }
-
-    if let Some(pending) = pending_usage.take() {
-        push_pending_usage(pending, cutoff_date, &mut records);
-    }
-
-    records
+                    model: event.model,
+                    input_tokens: event.input_tokens,
+                    cached_input_tokens: event.cached_input_tokens,
+                    cache_write_tokens: event.cache_write_tokens,
+                    output_tokens: event.output_tokens,
+                    reasoning_tokens: event.reasoning_tokens,
+                    total_tokens: event.total_tokens,
+                    turns: 1,
+                },
+            ))
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -2311,11 +1929,11 @@ pub(crate) fn collect_codex_rollout_candidates(
         collect_rollout_files(&archived_dir, 4, cutoff_mtime, &mut files);
     }
 
-    // Prefer uncompressed `.jsonl` over `.jsonl.zst`, and deterministic lexicographical order.
     files.sort_by(|a, b| {
-        let a_zst = is_zstd_rollout_file(a);
-        let b_zst = is_zstd_rollout_file(b);
-        a_zst.cmp(&b_zst).then_with(|| a.cmp(b))
+        let a_path = a.to_string_lossy();
+        let b_path = b.to_string_lossy();
+        rollout_preference(&a_path, is_zstd_rollout_file(a))
+            .cmp(&rollout_preference(&b_path, is_zstd_rollout_file(b)))
     });
 
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
@@ -2331,11 +1949,26 @@ pub(crate) fn collect_codex_rollout_candidates(
     files
 }
 
+/// A resumed live rollout may contain turns that its archived copy cannot have.
+pub(crate) fn rollout_preference(path: &str, compressed: bool) -> (bool, bool, &str) {
+    let archived = path
+        .split(['/', '\\'])
+        .any(|component| component.eq_ignore_ascii_case("archived_sessions"));
+    (archived, compressed, path)
+}
+
 pub(crate) fn parse_codex_rollout_file(
     path: &Path,
     cutoff_date: NaiveDate,
 ) -> Vec<(Option<String>, ProviderTokenRecord)> {
-    parse_codex_rollout_file_with_default_model(path, cutoff_date, DEFAULT_MODEL_NAME)
+    try_parse_codex_rollout_file(path, cutoff_date).unwrap_or_default()
+}
+
+pub(crate) fn try_parse_codex_rollout_file(
+    path: &Path,
+    cutoff_date: NaiveDate,
+) -> std::io::Result<Vec<(Option<String>, ProviderTokenRecord)>> {
+    try_parse_codex_rollout_file_with_default_model(path, cutoff_date, DEFAULT_MODEL_NAME)
 }
 
 pub(crate) fn parse_codex_rollout_file_with_default_model(
@@ -2343,18 +1976,22 @@ pub(crate) fn parse_codex_rollout_file_with_default_model(
     cutoff_date: NaiveDate,
     default_model: &str,
 ) -> Vec<(Option<String>, ProviderTokenRecord)> {
-    let Ok(file) = File::open(path) else {
-        return Vec::new();
-    };
+    try_parse_codex_rollout_file_with_default_model(path, cutoff_date, default_model).unwrap_or_default()
+}
+
+pub(crate) fn try_parse_codex_rollout_file_with_default_model(
+    path: &Path,
+    cutoff_date: NaiveDate,
+    default_model: &str,
+) -> std::io::Result<Vec<(Option<String>, ProviderTokenRecord)>> {
+    let file = File::open(path)?;
     if is_zstd_rollout_file(path) {
-        match zstd::stream::read::Decoder::new(file) {
-            Ok(decoder) => parse_session_reader_tagged_with_default_model(
-                BufReader::with_capacity(64 * 1024, decoder),
-                cutoff_date,
-                default_model,
-            ),
-            Err(_) => Vec::new(),
-        }
+        let decoder = zstd::stream::read::Decoder::new(file)?;
+        parse_session_reader_tagged_with_default_model(
+            BufReader::with_capacity(64 * 1024, decoder),
+            cutoff_date,
+            default_model,
+        )
     } else {
         parse_session_reader_tagged_with_default_model(
             BufReader::with_capacity(64 * 1024, file),
@@ -2783,6 +2420,35 @@ mod tests {
     }
 
     #[test]
+    fn codex_uses_the_request_day_even_with_a_cumulative_only_snapshot() {
+        use chrono::TimeZone;
+        let first = Local
+            .with_ymd_and_hms(2026, 12, 7, 23, 59, 59)
+            .single()
+            .unwrap();
+        let second = first + chrono::Duration::seconds(2);
+        let usage = serde_json::json!({"input_tokens":1000,"cached_input_tokens":800,"output_tokens":200,"total_tokens":1200});
+        let ledger = serde_json::json!({
+            "type":"token_usage_record","timestamp":first.to_rfc3339(),
+            "payload":{"model":"actual-request-model","response_id":"resp-midnight","usage":usage}
+        });
+        let snapshot = serde_json::json!({
+            "type":"event_msg","timestamp":second.to_rfc3339(),
+            "payload":{"type":"token_count","info":{"total_token_usage":usage,"model":"next-model"}}
+        });
+        let before_cutoff = format!("{ledger}\n{snapshot}\n{ledger}\n{snapshot}\n");
+        let records = parse_session_reader_tagged(before_cutoff.as_bytes(), first.date_naive());
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].0.as_deref(), Some("resp-midnight"));
+        assert_eq!(records[0].1.local_date, first.date_naive());
+        assert_eq!(records[0].1.model, "actual-request-model");
+        assert_eq!(records[0].1.total_tokens, 1200);
+        assert!(
+            parse_session_reader_tagged(before_cutoff.as_bytes(), second.date_naive()).is_empty()
+        );
+    }
+
+    #[test]
     fn parses_legacy_event_msg_token_count_with_consecutive_snapshot_dedup() {
         let jsonl = [
             // No turn_context -> defaults to "codex"
@@ -3107,31 +2773,6 @@ mod tests {
         ));
         assert!(!is_windows_codex_store_managed_path("/nonexistent/custom/codex"));
 
-        // HKCU AppModel registry parsers handle matching OpenAI.Codex_* keys and spaced paths.
-        let reg_list_out = r#"
-HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\OpenAI.Codex_26.311.1420.0_x64__2p2nqsd0c76g0
-HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\Other.App_1.0.0.0_x64__abc
-
-End of search: 2 match(es) found.
-"#;
-        assert_eq!(
-            parse_windows_reg_matching_package_keys(reg_list_out),
-            vec![
-                r"HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\OpenAI.Codex_26.311.1420.0_x64__2p2nqsd0c76g0"
-                    .to_string()
-            ]
-        );
-        let reg_val_out = r#"
-HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages\OpenAI.Codex_26.311.1420.0_x64__2p2nqsd0c76g0
-    PackageRootFolder    REG_SZ    C:\Program Files\WindowsApps\OpenAI.Codex_26.311.1420.0_x64__2p2nqsd0c76g0
-"#;
-        assert_eq!(
-            parse_windows_reg_package_root_folder(reg_val_out),
-            Some(PathBuf::from(
-                r"C:\Program Files\WindowsApps\OpenAI.Codex_26.311.1420.0_x64__2p2nqsd0c76g0"
-            ))
-        );
-
         // Strip accidental Windows "Copy as path" quotes and expand %LOCALAPPDATA%.
         let expanded = expand_custom_path_with_env(
             r#"  "%LOCALAPPDATA%\OpenAI\Codex\bin\0.115.0\codex.exe"  "#,
@@ -3169,6 +2810,8 @@ HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\Cur
 
         let write_dummy_exe = |p: &Path, body: &[u8]| {
             fs::create_dir_all(p.parent().unwrap()).unwrap();
+            #[cfg(windows)]
+            let body = if body.is_empty() { Vec::new() } else { crate::cli_guard::mock_console_exe() };
             fs::write(p, body).unwrap();
             #[cfg(unix)]
             {
@@ -3296,6 +2939,9 @@ HKEY_CURRENT_USER\Software\Classes\Local Settings\Software\Microsoft\Windows\Cur
             .join("0.115.0")
             .join("codex.exe");
         fs::create_dir_all(current_exe.parent().unwrap()).unwrap();
+        #[cfg(windows)]
+        fs::write(&current_exe, crate::cli_guard::mock_console_exe()).unwrap();
+        #[cfg(not(windows))]
         fs::write(&current_exe, b"codex-new").unwrap();
         #[cfg(unix)]
         {

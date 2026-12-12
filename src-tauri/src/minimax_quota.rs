@@ -9,7 +9,7 @@
 //!   `~/.minimax/sqlite.db` (`token_usage`).
 
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::env;
@@ -17,7 +17,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -33,6 +33,7 @@ const PIPE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct MinimaxUsageRecord {
+    pub cache_write_tokens: u64,
     pub local_date: NaiveDate,
     pub model: String,
     pub input_tokens: u64,
@@ -60,30 +61,7 @@ fn expand_tilde(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
-fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path)
-            .map(|meta| (meta.permissions().mode() & 0o111) != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(windows)]
-    {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase());
-        matches!(ext.as_deref(), Some("exe" | "cmd" | "bat" | "com"))
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        true
-    }
-}
+use crate::cli_guard::is_executable_file;
 
 fn find_in_path(binary_name: &str) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
@@ -301,60 +279,6 @@ fn strip_socks_proxies_from_command(cmd: &mut Command) {
     }
 }
 
-struct ChildGuard {
-    child: Child,
-    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
-    pid: u32,
-}
-
-impl ChildGuard {
-    fn new(child: Child) -> Self {
-        let pid = child.id();
-        Self { child, pid }
-    }
-
-    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
-        self.child.try_wait()
-    }
-
-    fn force_kill_process_group(&self) {
-        #[cfg(windows)]
-        if self.pid > 0 {
-            use std::os::windows::process::CommandExt;
-            let _ = Command::new("taskkill")
-                .args(["/PID", &self.pid.to_string(), "/T", "/F"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-        }
-        #[cfg(unix)]
-        if self.pid > 1 {
-            unsafe {
-                libc::kill(-(self.pid as i32), libc::SIGKILL);
-            }
-        }
-    }
-
-    fn force_kill(&mut self) {
-        #[cfg(windows)]
-        self.force_kill_process_group();
-        let _ = self.child.kill();
-        #[cfg(unix)]
-        self.force_kill_process_group();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            self.force_kill();
-        }
-    }
-}
-
 struct PipeCapture {
     buf: Arc<Mutex<Vec<u8>>>,
     eof_rx: mpsc::Receiver<()>,
@@ -412,7 +336,7 @@ fn run_mmx_command(
             Some("cmd" | "bat")
         );
         let mut c = if is_batch {
-            let comspec = env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+            let comspec = crate::cli_guard::system_cmd();
             let mut inner = Command::new(comspec);
             let raw_cmd = crate::pty_quota::format_windows_cmd_c_raw_arg(
                 &binary.to_string_lossy(),
@@ -449,17 +373,17 @@ fn run_mmx_command(
     proxy_plan.apply_to_std_command(&mut cmd);
     strip_socks_proxies_from_command(&mut cmd);
 
-    let mut child = cmd
-        .spawn()
+    let mut guard = crate::cli_guard::ProbeChild::spawn(&mut cmd, binary)
         .map_err(|e| format!("Failed to spawn official mmx CLI: {e}"))?;
+    let child = &mut guard.child;
 
     let stdout_cap = child.stdout.take().map(spawn_pipe_reader);
     let stderr_cap = child.stderr.take().map(spawn_pipe_reader);
-    let mut guard = ChildGuard::new(child);
 
     let deadline = Instant::now() + timeout;
     let status = loop {
-        match guard.try_wait() {
+        crate::check_refresh_allowed()?;
+        match guard.child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
                 if Instant::now() >= deadline {
@@ -496,9 +420,9 @@ fn run_mmx_command(
     ))
 }
 
-fn extract_json_object(raw: &str) -> Option<Value> {
+fn extract_json_object<T: serde::de::DeserializeOwned>(raw: &str) -> Option<T> {
     let trimmed = raw.trim();
-    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+    if let Ok(v) = serde_json::from_str::<T>(trimmed) {
         return Some(v);
     }
     let start = trimmed.find('{')?;
@@ -506,7 +430,7 @@ fn extract_json_object(raw: &str) -> Option<Value> {
     if end <= start {
         return None;
     }
-    serde_json::from_str::<Value>(&trimmed[start..=end]).ok()
+    serde_json::from_str::<T>(&trimmed[start..=end]).ok()
 }
 
 pub fn format_duration_ms(ms: u64) -> Option<String> {
@@ -590,6 +514,8 @@ fn build_minimax_window(
     usage_cnt: u64,
     total_cnt: u64,
     remains_time_ms: Option<u64>,
+    observed_ms: i64,
+    duration_ms: i64,
 ) -> Option<QuotaWindow> {
     // `status == 3` signals unlimited / no limit for this window (`Lg(status)` in `mmx.mjs`).
     if status == Some(3) {
@@ -606,6 +532,18 @@ fn build_minimax_window(
     };
     let used = (100.0 - rem).clamp(0.0, 100.0);
     let resets_in = remains_time_ms.and_then(format_duration_ms);
+    let cycle = remains_time_ms
+        .and_then(|remaining| i64::try_from(remaining).ok())
+        .filter(|remaining| (1..=duration_ms).contains(remaining))
+        .and_then(|remaining| {
+            let end_ms = observed_ms.checked_add(remaining)?;
+            // The CLI countdown does not identify the plan's short-window policy.
+            if duration_ms == crate::quota_cycle::FIVE_HOURS_MS {
+                Some(crate::quota_cycle::QuotaCycle::ResetOnly { end_ms, precision_ms: 1000 })
+            } else {
+                crate::quota_cycle::QuotaCycle::from_reset(end_ms, duration_ms, 1000)
+            }
+        });
     let resolved_used = disambiguate_used_count(usage_cnt, total_cnt, rem);
 
     let status_text = match (&resets_in, resolved_used) {
@@ -616,6 +554,7 @@ fn build_minimax_window(
     };
 
     Some(QuotaWindow {
+        cycle,
         remaining_percent: rem,
         used_percent: used,
         status_text,
@@ -632,11 +571,7 @@ fn parse_quota_payload(
     if let Some(base) = val.get("base_resp") {
         let code = base.get("status_code").and_then(Value::as_i64).unwrap_or(0);
         if code != 0 {
-            let msg = base
-                .get("status_msg")
-                .and_then(Value::as_str)
-                .unwrap_or("Unknown MiniMax quota error");
-            return Err(format!("MiniMax quota error ({code}): {msg}"));
+            return Err(format!("MiniMax quota error ({code})"));
         }
     }
 
@@ -661,6 +596,7 @@ fn parse_quota_payload(
                 (None, None) => "API Balance".to_string(),
             };
             return Ok(QuotaSnapshot {
+                account_observed_since_ms: None,
                 provider: "minimax".to_string(),
                 source: "official-mmx-cli".to_string(),
                 agy_binary: binary.to_string_lossy().into_owned(),
@@ -675,6 +611,7 @@ fn parse_quota_payload(
         return Err("Unexpected mmx quota JSON: missing `model_remains`.".to_string());
     };
 
+    let observed = Utc::now();
     let mut groups: Vec<QuotaGroup> = Vec::new();
     let mut boost_note: Option<String> = None;
 
@@ -722,6 +659,8 @@ fn parse_quota_payload(
             interval_usage,
             interval_total,
             item.get("remains_time").and_then(Value::as_u64),
+            observed.timestamp_millis(),
+            crate::quota_cycle::FIVE_HOURS_MS,
         );
 
         let mut weekly = build_minimax_window(
@@ -731,6 +670,8 @@ fn parse_quota_payload(
             weekly_usage,
             weekly_total,
             item.get("weekly_remains_time").and_then(Value::as_u64),
+            observed.timestamp_millis(),
+            crate::quota_cycle::WEEK_MS,
         );
 
         // If BOTH windows are explicitly unlimited (`status == 3`) while a non-zero pool total
@@ -742,6 +683,7 @@ fn parse_quota_payload(
             && (interval_total > 0 || weekly_total > 0)
         {
             weekly = Some(QuotaWindow {
+                cycle: None,
                 remaining_percent: 100.0,
                 used_percent: 0.0,
                 status_text: "Unlimited".to_string(),
@@ -784,16 +726,35 @@ fn parse_quota_payload(
     };
 
     Ok(QuotaSnapshot {
+        account_observed_since_ms: None,
         provider: "minimax".to_string(),
         source: "official-mmx-cli".to_string(),
         agy_binary: binary.to_string_lossy().into_owned(),
         cli_version,
         account,
         plan,
-        fetched_at: Utc::now().to_rfc3339(),
+        fetched_at: observed.to_rfc3339(),
         cached: false,
         groups,
     })
+}
+
+// Unknown auth fields (including credentials) are discarded by serde rather
+// than materialized into a general-purpose JSON object.
+#[derive(serde::Deserialize)]
+struct MmxAuth {
+    email: Option<String>,
+    account: Option<String>,
+    usage: Option<Value>,
+}
+
+fn public_account(auth: &MmxAuth) -> Option<String> {
+    [auth.email.as_deref(), auth.account.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty() && !s.to_ascii_lowercase().starts_with("sk-"))
+        .map(str::to_owned)
 }
 
 /// Fetch live MiniMax Token Plan quota via official `mmx` CLI (zero OAuth).
@@ -848,18 +809,12 @@ pub fn fetch_minimax_quota(
                 );
             }
             if auth_code == 0 {
-                if let Some(v) = extract_json_object(&auth_out) {
-                    account = v
-                        .get("email")
-                        .or_else(|| v.get("account"))
-                        .or_else(|| v.get("key"))
-                        .and_then(Value::as_str)
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty());
+                if let Some(v) = extract_json_object::<MmxAuth>(&auth_out) {
+                    account = public_account(&v);
 
                     // In API key mode, `mmx auth status --output json` already fetched and embedded
                     // the live `"usage"` object — parse it directly to avoid a duplicate HTTP call.
-                    if let Some(usage) = v.get("usage").filter(|u| u.is_object()) {
+                    if let Some(usage) = v.usage.as_ref().filter(|u| u.is_object()) {
                         match parse_quota_payload(
                             usage,
                             &binary,
@@ -918,12 +873,8 @@ pub fn fetch_minimax_quota(
                     .to_string(),
             );
         }
-        let first_line = combined
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("mmx quota show failed");
-        return Err(format!("MiniMax CLI error: {first_line}"));
+        // Never forward arbitrary authentication/usage output to the UI.
+        return Err(format!("MiniMax quota check failed (exit {code})."));
     }
 
     let val = extract_json_object(&stdout)
@@ -1016,92 +967,6 @@ pub(crate) fn default_minimax_db_paths() -> Option<MinimaxDbPaths> {
     dirs::home_dir().map(|home| minimax_db_paths_under(&home.join(".minimax")))
 }
 
-fn shm_sibling(db_path: &Path) -> PathBuf {
-    let mut shm_os = db_path.as_os_str().to_os_string();
-    shm_os.push("-shm");
-    PathBuf::from(shm_os)
-}
-
-fn has_active_wal_or_shm(db_path: &Path, wal_path: &Path) -> bool {
-    let wal_or_shm_active = |db: &Path, wal: &Path| {
-        fs::metadata(wal).map(|m| m.len() > 0).unwrap_or(false)
-            || fs::metadata(shm_sibling(db)).is_ok()
-    };
-    if wal_or_shm_active(db_path, wal_path) {
-        return true;
-    }
-    db_path
-        .canonicalize()
-        .ok()
-        .filter(|canonical| canonical != db_path)
-        .is_some_and(|canonical| wal_or_shm_active(&canonical, &wal_sibling(&canonical)))
-}
-
-fn encode_sqlite_immutable_ro_uri(abs_path: &Path) -> Option<String> {
-    let raw = abs_path.to_str()?;
-    let normalized = raw.replace('\\', "/");
-    let mut uri = String::from("file://");
-    if !normalized.starts_with('/') {
-        uri.push('/');
-    }
-    for byte in normalized.bytes() {
-        match byte {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'~'
-            | b'/'
-            | b':' => uri.push(byte as char),
-            _ => uri.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    uri.push_str("?mode=ro&immutable=1");
-    Some(uri)
-}
-
-fn open_minimax_db_readonly_normal(db_path: &Path) -> Result<Connection, String> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(db_path, flags)
-        .map_err(|e| format!("Failed to open MiniMax SQLite DB {}: {e}", db_path.display()))?;
-    let _ = conn.busy_timeout(Duration::from_millis(800));
-    Ok(conn)
-}
-
-fn open_minimax_db_readonly(db_path: &Path, wal_path: &Path) -> Result<(Connection, bool), String> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-
-    // Fast, side-effect-free path: when no active `-wal` or `-shm` sibling exists, open with
-    // `mode=ro&immutable=1` so SQLite never creates/touches `-shm` or `-wal` files on read.
-    if !has_active_wal_or_shm(db_path, wal_path) {
-        let abs = if db_path.is_absolute() {
-            Some(db_path.to_path_buf())
-        } else {
-            env::current_dir().ok().map(|cwd| cwd.join(db_path))
-        };
-        if let Some(uri) = abs.as_deref().and_then(encode_sqlite_immutable_ro_uri) {
-            if let Ok(conn) = Connection::open_with_flags(&uri, flags | OpenFlags::SQLITE_OPEN_URI)
-            {
-                let _ = conn.busy_timeout(Duration::ZERO);
-                if conn.prepare("SELECT 1 FROM sqlite_master LIMIT 1").is_ok() {
-                    return Ok((conn, true));
-                }
-            }
-        }
-    }
-
-    Ok((open_minimax_db_readonly_normal(db_path)?, false))
-}
-
-fn is_sqlite_corrupt_err(err: &rusqlite::Error) -> bool {
-    matches!(
-        err,
-        rusqlite::Error::SqliteFailure(e, _) if e.code == rusqlite::ErrorCode::DatabaseCorrupt
-    )
-}
-
 fn query_minimax_token_rows(
     conn: &Connection,
     table_name: &str,
@@ -1171,6 +1036,7 @@ fn query_minimax_token_rows(
                 local_date,
                 session_id,
                 record: MinimaxUsageRecord {
+                    cache_write_tokens: sane_i64(cache_w),
                     local_date,
                     model: normalize_minimax_model(model_raw.as_deref()),
                     input_tokens,
@@ -1195,33 +1061,16 @@ fn try_scan_sqlite_token_table(
     seen_keys: &mut HashSet<String>,
     out: &mut Vec<MinimaxParsedRow>,
 ) -> Result<(), String> {
-    if !db_path.is_file() {
+    if !db_path.try_exists().map_err(|e| e.to_string())? {
         return Ok(());
     }
     if !any_recently_modified(&[db_path.to_path_buf(), wal_path.to_path_buf()], cutoff_sys) {
         return Ok(());
     }
 
-    let (conn, is_immutable) = open_minimax_db_readonly(db_path, wal_path)?;
-    let rows = match query_minimax_token_rows(&conn, table_name, cutoff_date) {
-        Ok(rows) => rows,
-        Err(e) if is_immutable && is_sqlite_corrupt_err(&e) => {
-            drop(conn);
-            let normal = open_minimax_db_readonly_normal(db_path)?;
-            query_minimax_token_rows(&normal, table_name, cutoff_date).map_err(|e2| {
-                format!(
-                    "Failed querying MiniMax SQLite DB {} after fallback: {e2}",
-                    db_path.display()
-                )
-            })?
-        }
-        Err(e) => {
-            return Err(format!(
-                "Failed querying MiniMax SQLite DB {}: {e}",
-                db_path.display()
-            ));
-        }
-    };
+    let conn = crate::log_db::open(db_path)?;
+    let rows = query_minimax_token_rows(&conn, table_name, cutoff_date)
+        .map_err(|e| format!("Failed querying MiniMax SQLite DB {}: {e}", db_path.display()))?;
 
     for (dedup_key, row) in rows {
         if !seen_keys.insert(dedup_key) {
@@ -1291,6 +1140,22 @@ pub fn scan_local_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authentication_key_never_becomes_account() {
+        let account = |raw: &str| public_account(&extract_json_object::<MmxAuth>(raw).unwrap());
+        assert_eq!(account(r#"{"key":"fixture-only"}"#), None);
+        assert_eq!(account(r#"{"account":"sk-fixture-only"}"#), None);
+        assert_eq!(
+            account(r#"{"email":"  ", "account":"user", "key":"fixture-only"}"#).as_deref(),
+            Some("user")
+        );
+        let payload = serde_json::json!({
+            "base_resp": {"status_code": 401, "status_msg": "fixture-only"},
+        });
+        let err = parse_quota_payload(&payload, Path::new("mmx"), None, None).unwrap_err();
+        assert_eq!(err, "MiniMax quota error (401)");
+    }
 
     #[test]
     fn parses_real_mmx_quota_json_payload() {

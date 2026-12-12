@@ -13,12 +13,18 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+tempfile = "3"
+flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+base64 = "0.23"
+minisign-verify = "0.3"
 # Zero OAuth dependencies by design: all AI quota auth & requests stay strictly inside each official CLI binary.
 # `tauri-plugin-updater` is used solely to check/download signed VibeBar releases from GitHub Releases.
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 auto-launch = "0.6"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "socks", "system-proxy"] }
 semver = "1"
 tokio = { version = "1", features = ["time"] }
@@ -27,7 +33,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 portable-pty = "0.9"
 vt100 = "0.18"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 regex = "1"
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
@@ -36,6 +42,10 @@ zstd = "0.13"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation"] }
+winreg = "0.56"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

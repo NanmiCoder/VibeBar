@@ -15,7 +15,7 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -28,12 +28,12 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const PTY_ROWS: u16 = 50;
 const PTY_COLS: u16 = 160;
-const MAX_JSONL_LINE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_VERSION_OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_SANITY_TOKENS: u64 = 1_000_000_000;
 
 #[derive(Debug, Clone)]
 pub struct KimiUsageRecord {
+    pub cache_write_tokens: u64,
     pub local_date: NaiveDate,
     pub model: String,
     pub input_tokens: u64,
@@ -61,30 +61,7 @@ fn expand_tilde(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
-fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path)
-            .map(|meta| (meta.permissions().mode() & 0o111) != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(windows)]
-    {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase());
-        matches!(ext.as_deref(), Some("exe" | "cmd" | "bat" | "com"))
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        true
-    }
-}
+use crate::cli_guard::is_executable_file;
 
 fn find_in_path(binary_name: &str) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
@@ -222,49 +199,6 @@ fn augmented_path_env(kimi_path: &Path) -> String {
         .unwrap_or_default()
 }
 
-struct StdChildGuard {
-    child: Child,
-    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
-    pid: u32,
-}
-
-impl StdChildGuard {
-    fn new(child: Child) -> Self {
-        let pid = child.id();
-        Self { child, pid }
-    }
-
-    fn force_kill(&mut self) {
-        #[cfg(windows)]
-        if self.pid > 0 {
-            use std::os::windows::process::CommandExt;
-            let _ = Command::new("taskkill")
-                .args(["/PID", &self.pid.to_string(), "/T", "/F"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-        }
-        let _ = self.child.kill();
-        #[cfg(unix)]
-        if self.pid > 1 {
-            unsafe {
-                libc::kill(-(self.pid as i32), libc::SIGKILL);
-            }
-        }
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for StdChildGuard {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            self.force_kill();
-        }
-    }
-}
-
 fn parse_kimi_version_output(raw: &str) -> Option<String> {
     static RE_CLI_VER: OnceLock<Regex> = OnceLock::new();
     let re = RE_CLI_VER
@@ -292,7 +226,7 @@ fn probe_kimi_version(
             Some("cmd" | "bat")
         );
         let mut c = if is_batch {
-            let comspec = env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+            let comspec = crate::cli_guard::system_cmd();
             let mut inner = Command::new(comspec);
             let raw_cmd = crate::pty_quota::format_windows_cmd_c_raw_arg(
                 &binary.to_string_lossy(),
@@ -331,8 +265,8 @@ fn probe_kimi_version(
         .stderr(Stdio::null());
     proxy_plan.apply_to_std_command(&mut cmd);
 
-    let mut child = cmd.spawn().ok()?;
-    let stdout_pipe = child.stdout.take();
+    let mut guard = crate::cli_guard::ProbeChild::spawn(&mut cmd, binary).ok()?;
+    let stdout_pipe = guard.child.stdout.take();
     let buf = Arc::new(Mutex::new(Vec::new()));
     let buf_clone = Arc::clone(&buf);
     let (eof_tx, eof_rx) = mpsc::channel::<()>();
@@ -359,9 +293,9 @@ fn probe_kimi_version(
         let _ = eof_tx.send(());
     }
 
-    let mut guard = StdChildGuard::new(child);
     let deadline = Instant::now() + timeout.min(Duration::from_secs(3));
     let status = loop {
+        crate::check_refresh_allowed().ok()?;
         match guard.child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
@@ -377,7 +311,9 @@ fn probe_kimi_version(
             }
         }
     };
-    let _ = eof_rx.recv_timeout(Duration::from_millis(300));
+    if eof_rx.recv_timeout(Duration::from_millis(300)).is_err() {
+        guard.force_kill_process_group();
+    }
     if !status.success() {
         return None;
     }
@@ -386,75 +322,6 @@ fn probe_kimi_version(
         .map(|g| String::from_utf8_lossy(&g).into_owned())
         .unwrap_or_default();
     parse_kimi_version_output(&raw)
-}
-
-struct PtyChildGuard {
-    master: Option<Box<dyn portable_pty::MasterPty + Send>>,
-    child: Box<dyn portable_pty::Child + Send + Sync>,
-    pid: Option<u32>,
-}
-
-impl PtyChildGuard {
-    fn new(
-        master: Box<dyn portable_pty::MasterPty + Send>,
-        child: Box<dyn portable_pty::Child + Send + Sync>,
-    ) -> Self {
-        let pid = child.process_id();
-        Self {
-            master: Some(master),
-            child,
-            pid,
-        }
-    }
-
-    fn force_kill(&mut self) {
-        // Close master PTY FD *before* waiting on child so macOS XNU `tty_close()`
-        // never blocks waiting for an unread PTY output buffer to drain.
-        let _ = self.master.take();
-
-        #[cfg(windows)]
-        if let Some(pid) = self.pid {
-            if pid > 0 {
-                use std::os::windows::process::CommandExt;
-                let _ = Command::new("taskkill")
-                    .args(["/PID", &pid.to_string(), "/T", "/F"])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .status();
-            }
-        }
-        let _ = self.child.kill();
-        #[cfg(unix)]
-        if let Some(pid) = self.pid {
-            // portable-pty runs child in its own session (`setsid`); SIGKILLing
-            // both the process group `-pid` and `pid` guarantees immediate teardown
-            // even if the TUI traps SIGHUP/SIGTERM.
-            if pid > 1 {
-                unsafe {
-                    libc::kill(-(pid as i32), libc::SIGKILL);
-                    libc::kill(pid as i32, libc::SIGKILL);
-                }
-            }
-        }
-        let reap_deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < reap_deadline {
-            match self.child.try_wait() {
-                Ok(Some(_)) | Err(_) => break,
-                Ok(None) => thread::sleep(Duration::from_millis(15)),
-            }
-        }
-    }
-}
-
-impl Drop for PtyChildGuard {
-    fn drop(&mut self) {
-        let _ = self.master.take();
-        if let Ok(None) = self.child.try_wait() {
-            self.force_kill();
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -514,6 +381,7 @@ fn parse_window_line(line: &str) -> Option<QuotaWindow> {
     };
 
     Some(QuotaWindow {
+        cycle: None,
         remaining_percent: rem_pct,
         used_percent: used_pct,
         status_text,
@@ -726,19 +594,26 @@ fn extract_dsr_count(buf: &mut Vec<u8>, chunk: &[u8]) -> usize {
     count
 }
 
-/// Fetch live Kimi Code subscription quota via official `kimi` PTY `/usage` (zero OAuth).
-pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<QuotaSnapshot, String> {
+fn kimi_prompt_ready(lower: &str) -> bool {
+    lower.contains("welcome to kimi code")
+        && (lower.contains("send /help") || lower.contains("no session yet"))
+        && !crate::cli_guard::needs_confirmation(lower)
+        && !is_kimi_auth_error_screen(lower)
+}
+
+/// Kimi only exposes an interactive quota command. Probe on explicit refresh.
+pub fn fetch_kimi_quota(
+    custom_path: Option<&str>,
+    timeout: Duration,
+    allow_interactive: bool,
+) -> Result<QuotaSnapshot, String> {
+    if !allow_interactive {
+        return Err("Kimi quota requires an interactive CLI. Use manual refresh.".to_string());
+    }
     let binary = find_kimi_binary(custom_path)?;
     let sandbox = kimi_sandbox_dir();
     let proxy_plan = crate::cli_proxy::resolve_cli_proxy_plan();
-
-    // Probe `kimi --version` concurrently as a fast fallback when kimi 2.8.1 TUI omits `Version:`.
-    let ver_binary = binary.clone();
-    let ver_proxy = proxy_plan.clone();
-    let ver_timeout = timeout.min(Duration::from_secs(3));
-    let version_handle =
-        thread::spawn(move || probe_kimi_version(&ver_binary, ver_timeout, &ver_proxy));
-
+    let deadline = Instant::now() + timeout;
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {
@@ -760,7 +635,7 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
             Some("cmd" | "bat")
         );
         if is_batch {
-            let comspec = env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+            let comspec = crate::cli_guard::system_cmd();
             let mut c = CommandBuilder::new(comspec);
             // Pass the `.cmd`/`.bat` path via an environment variable so `cmd.exe` executes
             // it safely even when the path contains spaces, `&`, `(`, `)`, or `%`.
@@ -786,25 +661,12 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
     }
     proxy_plan.apply_to_pty_command(&mut cmd);
 
-    let child = pair
-        .slave
-        .spawn_command(cmd)
-        .map_err(|e| format!("Failed to spawn official kimi CLI: {e}"))?;
-    drop(pair.slave);
-
-    let mut reader = pair
-        .master
-        .try_clone_reader()
+    let child_guard = crate::cli_guard::PtyProbe::spawn(pair, cmd, &binary)?;
+    let mut reader = child_guard.master().try_clone_reader()
         .map_err(|e| format!("Failed to clone kimi PTY reader: {e}"))?;
-    let writer_raw = pair
-        .master
-        .take_writer()
+    let mut writer = child_guard.master().take_writer()
         .map_err(|e| format!("Failed to open kimi PTY writer: {e}"))?;
-    let _child_guard = PtyChildGuard::new(pair.master, child);
-    // Rebind after `_child_guard` so `writer` always drops before `_child_guard` on every exit path.
-    let mut writer = writer_raw;
-
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(64);
     thread::spawn(move || {
         let mut buf = [0u8; 4096];
         loop {
@@ -825,15 +687,14 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
         0,
     );
     let mut dsr_tail: Vec<u8> = Vec::new();
-    let deadline = Instant::now() + timeout;
-    let mut trust_accepted = false;
     let mut usage_sent = false;
     let mut usage_sent_at: Option<Instant> = None;
-    let mut first_content_at: Option<Instant> = None;
+    let mut ready_since: Option<Instant> = None;
     let mut terminal_notice_seen_at: Option<Instant> = None;
     let mut parsed_ready: Option<(ParsedKimiUsage, Instant)> = None;
 
     while Instant::now() < deadline {
+        crate::check_refresh_allowed()?;
         let wait = deadline
             .saturating_duration_since(Instant::now())
             .min(Duration::from_millis(120));
@@ -853,10 +714,6 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
         let screen = parser.screen().contents();
         let lower = screen.to_ascii_lowercase();
 
-        if !screen.trim().is_empty() && first_content_at.is_none() {
-            first_content_at = Some(Instant::now());
-        }
-
         // Detect unauthenticated / expired OAuth startup screens immediately instead of hanging 22s.
         if is_kimi_auth_error_screen(&lower) {
             return Err(
@@ -865,28 +722,20 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
             );
         }
 
-        if !trust_accepted && lower.contains("trust this folder") {
-            let _ = writer.write_all(b"\r");
-            let _ = writer.flush();
-            trust_accepted = true;
-            continue;
+        if crate::cli_guard::needs_confirmation(&lower) {
+            return Err(format!("Kimi requires confirmation in {}. VibeBar did not answer.", sandbox.display()));
         }
-
-        if !usage_sent
-            && (lower.contains("welcome to kimi code")
-                || lower.contains("send /help")
-                || lower.contains("no session yet")
-                || lower.contains("thinking:")
-                || lower.contains("usage cost")
-                || lower.contains("ctrl-")
-                || first_content_at
-                    .is_some_and(|seen| seen.elapsed() >= Duration::from_millis(1800)))
-        {
-            let _ = writer.write_all(b"/usage");
-            let _ = writer.flush();
-            thread::sleep(Duration::from_millis(260));
-            let _ = writer.write_all(b"\r");
-            let _ = writer.flush();
+        if !usage_sent {
+            if !kimi_prompt_ready(&lower) {
+                ready_since = None;
+                continue;
+            }
+            if ready_since.get_or_insert_with(Instant::now).elapsed() < Duration::from_millis(240) {
+                continue;
+            }
+            crate::check_refresh_allowed()?;
+            writer.write_all(b"/usage\r").and_then(|_| writer.flush())
+                .map_err(|e| format!("Failed to request Kimi usage: {e}"))?;
             usage_sent = true;
             usage_sent_at = Some(Instant::now());
             continue;
@@ -935,16 +784,6 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
                         parsed_ready = Some((parsed, Instant::now()));
                     }
                 }
-            } else if let Some(sent_at) = usage_sent_at {
-                // Retry submitting Enter once if autocomplete intercepted the first Enter
-                if sent_at.elapsed() >= Duration::from_secs(4)
-                    && !lower.contains("plan usage")
-                    && lower.contains("/usage")
-                {
-                    let _ = writer.write_all(b"\r");
-                    let _ = writer.flush();
-                    usage_sent_at = Some(Instant::now() + Duration::from_secs(30));
-                }
             }
         }
     }
@@ -967,9 +806,12 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
         },
     };
 
-    let cli_version = parsed
-        .cli_version
-        .or_else(|| version_handle.join().ok().flatten());
+    drop(writer);
+    drop(child_guard);
+    let cli_version = parsed.cli_version.or_else(|| {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { None } else { probe_kimi_version(&binary, remaining, &proxy_plan) }
+    });
 
     let groups = if parsed.five_hour.is_some() || parsed.weekly.is_some() {
         let models = parsed
@@ -988,6 +830,7 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
     };
 
     Ok(QuotaSnapshot {
+        account_observed_since_ms: None,
         provider: "kimi".to_string(),
         source: "official-kimi-cli".to_string(),
         agy_binary: binary.to_string_lossy().into_owned(),
@@ -1033,29 +876,12 @@ fn parse_wire_jsonl_reader<R: BufRead>(
     mut reader: R,
     cutoff_date: NaiveDate,
     out: &mut Vec<KimiUsageRecord>,
-) -> bool {
+) -> std::io::Result<bool> {
     let mut has_usage = false;
     let mut line_buf = Vec::new();
 
-    loop {
-        line_buf.clear();
-        let Ok(n) = (&mut reader)
-            .take((MAX_JSONL_LINE_BYTES + 1) as u64)
-            .read_until(b'\n', &mut line_buf)
-        else {
-            break;
-        };
-        if n == 0 {
-            break;
-        }
-        if line_buf.len() > MAX_JSONL_LINE_BYTES {
-            while !line_buf.ends_with(b"\n") {
-                line_buf.clear();
-                match (&mut reader).take(64 * 1024).read_until(b'\n', &mut line_buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
+    while let Some(ok_len) = crate::request_metrics::try_read_capped_line(&mut reader, &mut line_buf)? {
+        if !ok_len {
             continue;
         }
         let Ok(line) = std::str::from_utf8(&line_buf) else {
@@ -1113,6 +939,7 @@ fn parse_wire_jsonl_reader<R: BufRead>(
             .unwrap_or_else(|| "kimi".to_string());
 
         out.push(KimiUsageRecord {
+            cache_write_tokens: cache_create,
             local_date,
             model,
             input_tokens,
@@ -1125,7 +952,7 @@ fn parse_wire_jsonl_reader<R: BufRead>(
         has_usage = true;
     }
 
-    has_usage
+    Ok(has_usage)
 }
 
 #[derive(Debug, Clone)]
@@ -1201,12 +1028,17 @@ pub(crate) fn parse_kimi_wire_file(
     wire_path: &Path,
     cutoff_date: NaiveDate,
 ) -> Vec<KimiUsageRecord> {
-    let Ok(file) = File::open(wire_path) else {
-        return Vec::new();
-    };
+    try_parse_kimi_wire_file(wire_path, cutoff_date).unwrap_or_default()
+}
+
+pub(crate) fn try_parse_kimi_wire_file(
+    wire_path: &Path,
+    cutoff_date: NaiveDate,
+) -> std::io::Result<Vec<KimiUsageRecord>> {
+    let file = File::open(wire_path)?;
     let mut records = Vec::new();
-    let _ = parse_wire_jsonl_reader(BufReader::new(file), cutoff_date, &mut records);
-    records
+    parse_wire_jsonl_reader(BufReader::new(file), cutoff_date, &mut records)?;
+    Ok(records)
 }
 
 fn scan_kimi_sessions_root(
@@ -1242,6 +1074,17 @@ pub fn scan_local_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kimi_requires_manual_refresh_and_an_identified_prompt() {
+        assert!(fetch_kimi_quota(None, Duration::from_secs(1), false).is_err());
+        assert!(kimi_prompt_ready("welcome to kimi code! send /help"));
+        for stale in ["ctrl-c", "thinking:", "usage cost", "no session yet",
+            "welcome to kimi code! no session yet trust this folder?",
+            "welcome to kimi code! send /help [y/n]"] {
+            assert!(!kimi_prompt_ready(stale));
+        }
+    }
     use std::io::Cursor;
 
     #[test]
@@ -1298,7 +1141,7 @@ mod tests {
             Cursor::new(jsonl.as_bytes()),
             cutoff,
             &mut records
-        ));
+        ).unwrap());
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].model, "k3.1-pro-highspeed");
         assert_eq!(records[0].input_tokens, 12_500);
@@ -1374,7 +1217,7 @@ mod tests {
         );
         let cutoff = Local::now().date_naive() - chrono::Duration::days(1);
         let mut records = Vec::new();
-        assert!(parse_wire_jsonl_reader(Cursor::new(bytes), cutoff, &mut records));
+        assert!(parse_wire_jsonl_reader(Cursor::new(bytes), cutoff, &mut records).unwrap());
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].total_tokens, 1500);
     }
@@ -1382,7 +1225,7 @@ mod tests {
     #[test]
     #[ignore = "runs against real local ~/.kimi-code/bin/kimi and ~/.kimi-code/sessions"]
     fn live_smoke_fetch_and_scan_kimi() {
-        let snap = fetch_kimi_quota(None, Duration::from_secs(20)).expect("live kimi quota");
+        let snap = fetch_kimi_quota(None, Duration::from_secs(20), true).expect("live kimi quota");
         println!("KIMI LIVE SNAPSHOT: {snap:#?}");
         assert_eq!(snap.provider, "kimi");
         let cutoff = Local::now().date_naive() - chrono::Duration::days(30);

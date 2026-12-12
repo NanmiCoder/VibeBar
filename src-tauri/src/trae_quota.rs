@@ -223,11 +223,12 @@ pub(crate) fn collect_trae_rollout_candidates(
         }
         files.extend(collect_codex_rollout_candidates(root, cutoff_mtime));
     }
-    // Prefer uncompressed `.jsonl` over `.jsonl.zst`, then deterministic path order.
     files.sort_by(|a, b| {
-        let a_zst = is_zstd_rollout_file(a);
-        let b_zst = is_zstd_rollout_file(b);
-        a_zst.cmp(&b_zst).then_with(|| a.cmp(b))
+        let a_path = a.to_string_lossy();
+        let b_path = b.to_string_lossy();
+        codex_quota::rollout_preference(&a_path, is_zstd_rollout_file(a)).cmp(
+            &codex_quota::rollout_preference(&b_path, is_zstd_rollout_file(b)),
+        )
     });
     let mut seen_paths = HashSet::new();
     let mut seen_logical = HashSet::new();
@@ -264,13 +265,19 @@ pub fn fetch_trae_quota(
     match find_trae_binary_candidates(custom_path) {
         Ok(candidates) => {
             let mut last_failed: Option<String> = None;
+            let deadline = std::time::Instant::now() + timeout;
             for binary in candidates {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
                 let binary_display = binary.to_string_lossy().into_owned();
                 if let Some(cli_version) =
-                    probe_cli_raw_version_output_with_env(&binary, timeout, &[])
+                    probe_cli_raw_version_output_with_env(&binary, remaining, &[])
                         .and_then(|raw| parse_trae_version(&raw))
                 {
                     return Ok(QuotaSnapshot {
+                        account_observed_since_ms: None,
                         provider: "trae".to_string(),
                         source: TRAE_LOCAL_SOURCE.to_string(),
                         agy_binary: binary_display,
@@ -286,6 +293,7 @@ pub fn fetch_trae_quota(
             }
             if !has_custom && has_local_trae_logs() {
                 return Ok(QuotaSnapshot {
+                    account_observed_since_ms: None,
                     provider: "trae".to_string(),
                     source: TRAE_LOCAL_SOURCE.to_string(),
                     agy_binary: String::new(),
@@ -305,6 +313,7 @@ pub fn fetch_trae_quota(
         Err(err) => {
             if !has_custom && has_local_trae_logs() {
                 return Ok(QuotaSnapshot {
+                    account_observed_since_ms: None,
                     provider: "trae".to_string(),
                     source: TRAE_LOCAL_SOURCE.to_string(),
                     agy_binary: String::new(),

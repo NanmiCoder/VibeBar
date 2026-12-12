@@ -25,7 +25,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -35,7 +35,6 @@ use crate::codebuddy_quota::{
 };
 use crate::pty_quota::QuotaSnapshot;
 
-const MAX_JSONL_LINE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SANITY_TOKENS: u64 = 1_000_000_000;
 const MAX_SCAN_DEPTH: usize = 5;
 
@@ -44,6 +43,7 @@ const DEFAULT_MODEL_NAME: &str = "commandcode-unknown";
 
 #[derive(Debug, Clone)]
 pub struct CommandCodeUsageRecord {
+    pub cache_write_tokens: u64,
     pub local_date: NaiveDate,
     pub model: String,
     pub input_tokens: u64,
@@ -294,6 +294,7 @@ pub fn fetch_commandcode_quota(
                 ));
             };
             Ok(QuotaSnapshot {
+                account_observed_since_ms: None,
                 provider: "commandcode".to_string(),
                 source: COMMANDCODE_LOCAL_SOURCE.to_string(),
                 agy_binary: binary_display,
@@ -308,6 +309,7 @@ pub fn fetch_commandcode_quota(
         Err(err) => {
             if !has_custom && has_local_commandcode_logs() {
                 return Ok(QuotaSnapshot {
+                    account_observed_since_ms: None,
                     provider: "commandcode".to_string(),
                     source: COMMANDCODE_LOCAL_SOURCE.to_string(),
                     agy_binary: String::new(),
@@ -400,7 +402,7 @@ fn default_configured_model(path: &Path) -> Option<String> {
 ///   (equals `net_uncached + cache_write`) and `cached_input_tokens = cache_read`, avoiding double
 ///   counting. If a custom provider ever emits disjoint counts (`raw_input < cache_read + cache_write`),
 ///   we safely treat `raw_input` as uncached and add `cache_write`.
-fn extract_commandcode_usage(usage: &Value) -> Option<(u64, u64, u64, u64)> {
+fn extract_commandcode_usage(usage: &Value) -> Option<(u64, u64, u64, u64, u64)> {
     let obj = usage.as_object()?;
     let inp_opt = obj
         .get("inputTokens")
@@ -465,7 +467,7 @@ fn extract_commandcode_usage(usage: &Value) -> Option<(u64, u64, u64, u64)> {
         return None;
     }
 
-    Some((input_tokens, cache_read, output_tokens, reasoning_tokens))
+    Some((input_tokens, cache_read, output_tokens, reasoning_tokens, cache_write))
 }
 
 pub(crate) fn commandcode_record_wins(
@@ -533,14 +535,12 @@ struct PendingEntryRecord {
 }
 
 /// Parse a single Command Code v3 JSONL session file into active-branch records with timestamps.
-pub(crate) fn parse_commandcode_jsonl_file_with_ts(
+pub(crate) fn try_parse_commandcode_jsonl_file_with_ts(
     path: &Path,
     cutoff_date: Option<NaiveDate>,
     cutoff_ms: Option<i64>,
-) -> Vec<(Option<String>, i64, CommandCodeUsageRecord)> {
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
+) -> std::io::Result<Vec<(Option<String>, i64, CommandCodeUsageRecord)>> {
+    let file = fs::File::open(path)?;
     let fallback_ts_ms = fs::metadata(path)
         .ok()
         .and_then(|m| m.modified().ok())
@@ -558,25 +558,8 @@ pub(crate) fn parse_commandcode_jsonl_file_with_ts(
     let mut last_entry_id: Option<String> = None;
     let mut pending: Vec<PendingEntryRecord> = Vec::new();
 
-    loop {
-        raw_line.clear();
-        let Ok(n) = (&mut reader)
-            .take((MAX_JSONL_LINE_BYTES + 1) as u64)
-            .read_until(b'\n', &mut raw_line)
-        else {
-            break;
-        };
-        if n == 0 {
-            break;
-        }
-        if raw_line.len() > MAX_JSONL_LINE_BYTES {
-            while !raw_line.ends_with(b"\n") {
-                raw_line.clear();
-                match (&mut reader).take(64 * 1024).read_until(b'\n', &mut raw_line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
+    while let Some(ok_len) = crate::request_metrics::try_read_capped_line(&mut reader, &mut raw_line)? {
+        if !ok_len {
             continue;
         }
         let Ok(line) = std::str::from_utf8(&raw_line) else {
@@ -633,7 +616,7 @@ pub(crate) fn parse_commandcode_jsonl_file_with_ts(
             .get("usage")
             .filter(|u| !u.is_null())
             .or_else(|| msg_obj.and_then(|m| m.get("usage")).filter(|u| !u.is_null()));
-        let Some((input_tokens, cached_input_tokens, output_tokens, reasoning_tokens)) =
+        let Some((input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, cache_write)) =
             usage_val.and_then(extract_commandcode_usage)
         else {
             continue;
@@ -668,6 +651,7 @@ pub(crate) fn parse_commandcode_jsonl_file_with_ts(
             dedup_key,
             ts_ms,
             record: CommandCodeUsageRecord {
+                cache_write_tokens: cache_write,
                 local_date,
                 model: linear_model.clone(),
                 input_tokens,
@@ -712,17 +696,26 @@ pub(crate) fn parse_commandcode_jsonl_file_with_ts(
         out.push((item.dedup_key, item.ts_ms, item.record));
     }
 
-    out
+    Ok(out)
 }
 
 pub(crate) fn parse_commandcode_jsonl_file(
     path: &Path,
     cutoff_date: NaiveDate,
 ) -> Vec<(Option<String>, CommandCodeUsageRecord)> {
-    parse_commandcode_jsonl_file_with_ts(path, Some(cutoff_date), None)
-        .into_iter()
-        .map(|(id, _ts, rec)| (id, rec))
-        .collect()
+    try_parse_commandcode_jsonl_file(path, cutoff_date).unwrap_or_default()
+}
+
+pub(crate) fn try_parse_commandcode_jsonl_file(
+    path: &Path,
+    cutoff_date: NaiveDate,
+) -> std::io::Result<Vec<(Option<String>, CommandCodeUsageRecord)>> {
+    Ok(
+        try_parse_commandcode_jsonl_file_with_ts(path, Some(cutoff_date), None)?
+            .into_iter()
+            .map(|(id, _ts, rec)| (id, rec))
+            .collect(),
+    )
 }
 
 pub fn scan_local_usage_in_dirs(

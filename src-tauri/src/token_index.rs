@@ -35,19 +35,20 @@ use crate::storage::{
 };
 use crate::trae_quota;
 use crate::token_usage::{
-    self, AntigravityCandidate, HeatmapUsageReport, LocalTokenRangeReport, LocalTokenUsageReport,
-    TokenTotals, UsageEvent, HEATMAP_SCAN_DAYS, HEATMAP_SCHEMA_VERSION, LONG_RANGE_DAYS, SCAN_DAYS,
+    self, AntigravityCandidate, AntigravityRequest, HeatmapUsageReport, LocalTokenRangeReport,
+    LocalTokenUsageReport, TokenTotals, UsageEvent, HEATMAP_SCAN_DAYS, HEATMAP_SCHEMA_VERSION,
+    LONG_RANGE_DAYS, SCAN_DAYS,
 };
 
 // Re-alias chrono::Duration cleanly without colliding with std::time::Duration
 type Days = ChronoDuration;
 
 pub const TOKEN_INDEX_FILENAME: &str = "token-index-v1.json.zst";
-pub const TOKEN_INDEX_FORMAT_VERSION: u32 = 2;
+pub const TOKEN_INDEX_FORMAT_VERSION: u32 = 3;
 /// Retain turns from the last 200 days inside any parsed file entry so a file parsed during
 /// a Today or 30D scan never needs to be re-parsed when the user later opens 180D Overview/Share.
 const PARSE_RETENTION_DAYS: i64 = 200;
-/// Settled files whose mtime is at least 25 days old are compacted into post-dedup daily rollups
+/// Settled files whose mtime is at least 25 days old are compacted into daily rollups
 /// and preserved inside the index if upstream CLIs (e.g. Claude Code / Gemini CLI 30d GC) remove
 /// the original session logs.
 const ARCHIVE_COMPACT_AGE_DAYS: i64 = 25;
@@ -70,16 +71,17 @@ static SCAN_ID_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub fn expected_parser_version(provider: &str) -> u32 {
     match provider {
-        PROVIDER_ANTIGRAVITY => 2,
-        PROVIDER_CODEX => 2,
-        PROVIDER_CLAUDE => 2,
-        PROVIDER_GROK => 2,
-        PROVIDER_KIMI => 2,
-        PROVIDER_MINIMAX => 2,
-        PROVIDER_CODEBUDDY => 3,
-        PROVIDER_QODER => 2,
-        PROVIDER_TRAE => 1,
-        PROVIDER_COMMANDCODE => 2,
+        PROVIDER_ANTIGRAVITY => 7,
+        PROVIDER_CODEX => 5,
+        "gemini" => 3,
+        PROVIDER_CLAUDE => 5,
+        PROVIDER_GROK => 3,
+        PROVIDER_KIMI => 4,
+        PROVIDER_MINIMAX => 4,
+        PROVIDER_CODEBUDDY => 5,
+        PROVIDER_QODER => 4,
+        PROVIDER_TRAE => 4,
+        PROVIDER_COMMANDCODE => 4,
         _ => 1,
     }
 }
@@ -193,6 +195,10 @@ pub struct DailyModelTotals {
     pub local_date: NaiveDate,
     pub model: String,
     pub totals: TokenTotals,
+    // (price_inputs index, message ID, reasoning tokens). Older rollups have no
+    // IDs and remain additive. Store only what PriceInput cannot reconstruct.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    message_ids: Vec<(usize, String, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -236,6 +242,10 @@ pub enum IndexedPayload {
     Antigravity {
         db_path: String,
         daily: Vec<DailyModelTotals>,
+    },
+    AntigravityRequests {
+        session_id: String,
+        requests: Vec<AntigravityRequest>,
     },
     Gemini {
         path: String,
@@ -284,7 +294,7 @@ pub enum IndexedPayload {
         path: String,
         turns: Vec<ClaudeIndexedTurn>,
     },
-    /// Post-dedup daily rollup for settled aged entries (>= 25d old). Keeps 180D index compact
+    /// Daily rollup for settled aged entries (>= 25d old). Keeps 180D index compact
     /// and preserves historical usage if upstream CLIs delete old raw logs (e.g. 30d GC).
     CompactedDaily {
         source: String,
@@ -296,6 +306,8 @@ pub enum IndexedPayload {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IndexedEntry {
+    #[serde(default)]
+    pub parser_version: u32,
     pub stamp: Vec<Option<FileStamp>>,
     pub mtime_secs: i64,
     pub mtime_nanos: u32,
@@ -348,19 +360,33 @@ impl Default for TokenIndex {
 impl TokenIndex {
     /// Enforce format & per-provider parser versions. Returns `true` if any section was reset.
     pub fn sanitize_versions(&mut self) -> bool {
-        if self.format_version != TOKEN_INDEX_FORMAT_VERSION {
+        let migrate_v1 = self.format_version == 1;
+        let migrate_v2 = self.format_version == 2;
+        if !migrate_v1 && !migrate_v2 && self.format_version != TOKEN_INDEX_FORMAT_VERSION {
             *self = Self::default();
             return true;
         }
-        let mut mutated = false;
+        self.format_version = TOKEN_INDEX_FORMAT_VERSION;
+        let mut mutated = migrate_v1 || migrate_v2;
         for &prov in ALL_PROVIDERS {
             let expected = expected_parser_version(prov);
             match self.providers.get_mut(prov) {
                 Some(sec) => {
-                    if sec.parser_version != expected {
+                    for entry in sec.entries.values_mut() {
+                        if entry.parser_version == 0 {
+                            // The old format kept a shorter per-file window. Reread
+                            // these files when present and preserve their snapshots otherwise.
+                            entry.parser_version = if migrate_v1 {
+                                u32::MAX
+                            } else {
+                                sec.parser_version
+                            };
+                            mutated = true;
+                        }
+                    }
+                    if migrate_v1 || sec.parser_version != expected {
                         sec.parser_version = expected;
                         sec.covered_days = 0;
-                        sec.entries.clear();
                         mutated = true;
                     }
                 }
@@ -476,20 +502,46 @@ fn aggregate_daily_models<I>(iter: I) -> Vec<DailyModelTotals>
 where
     I: IntoIterator<Item = (NaiveDate, String, TokenTotals)>,
 {
-    let mut map: BTreeMap<(NaiveDate, String), TokenTotals> = BTreeMap::new();
-    for (date, model, tot) in iter {
+    aggregate_tagged_models(
+        iter.into_iter()
+            .map(|(date, model, totals)| (date, model, totals, None)),
+    )
+}
+
+fn aggregate_tagged_models(
+    iter: impl Iterator<Item = (NaiveDate, String, TokenTotals, Option<String>)>,
+) -> Vec<DailyModelTotals> {
+    let mut map: BTreeMap<(NaiveDate, String), DailyModelTotals> = BTreeMap::new();
+    for (local_date, model, tot, msg_id) in iter {
         if tot.total_tokens == 0 {
             continue;
         }
-        map.entry((date, model)).or_default().add(&tot);
+        let row = map
+            .entry((local_date, model.clone()))
+            .or_insert_with(|| DailyModelTotals {
+                local_date,
+                model,
+                totals: TokenTotals::default(),
+                message_ids: Vec::new(),
+            });
+        let summary = &mut row.totals;
+        let slot = summary.price_inputs.len();
+        if tot.price_inputs.is_empty() {
+            summary.price_inputs.extend(tot.price_input());
+        } else {
+            summary
+                .price_inputs
+                .extend(tot.price_inputs.iter().cloned());
+        }
+        if let Some(id) = msg_id {
+            if tot.turns == 1 && summary.price_inputs.len() == slot + 1 {
+                row.message_ids.push((slot, id, tot.reasoning_tokens));
+            }
+        }
+        summary.add(&tot);
+        summary.api_estimate = Default::default();
     }
-    map.into_iter()
-        .map(|((local_date, model), totals)| DailyModelTotals {
-            local_date,
-            model,
-            totals,
-        })
-        .collect()
+    map.into_values().collect()
 }
 
 enum DirtyJobSpec {
@@ -592,36 +644,29 @@ impl DirtyJob {
                 mtime,
                 hot,
             } => {
-                let evs = if cand.db_path.is_file() {
-                    match token_usage::try_scan_single_antigravity_session(
-                        &cand.uuid,
-                        &cand.db_path,
-                        &cand.transcript_full,
-                        &cand.transcript_compact,
-                        retention_cutoff_date,
-                    ) {
-                        Ok(evs) => evs,
-                        Err(_) => return None,
-                    }
-                } else if stamp.first().is_some_and(Option::is_some) {
+                if !cand.db_path.is_file() && stamp.first().is_some_and(Option::is_some) {
                     return None;
-                } else {
-                    Vec::new()
-                };
-                let daily = aggregate_daily_models(
-                    evs.into_iter().map(|e| (e.local_date, e.model, e.totals)),
-                );
+                }
+                let requests = token_usage::try_scan_single_antigravity_session(
+                    &cand.uuid,
+                    &cand.db_path,
+                    &cand.transcript_full,
+                    &cand.transcript_compact,
+                    retention_cutoff_date,
+                )
+                .ok()?;
                 Some((
                     self.provider,
                     entry_key.clone(),
                     IndexedEntry {
+                        parser_version: expected_parser_version(self.provider),
                         stamp: stamp.clone(),
                         mtime_secs: mtime.0,
                         mtime_nanos: mtime.1,
                         hot_on_last_scan: *hot,
-                        payload: IndexedPayload::Antigravity {
-                            db_path: cand.db_path.to_string_lossy().into_owned(),
-                            daily,
+                        payload: IndexedPayload::AntigravityRequests {
+                            session_id: cand.uuid.to_ascii_lowercase(),
+                            requests,
                         },
                     },
                 ))
@@ -634,7 +679,7 @@ impl DirtyJob {
                 hot,
             } => {
                 let (session_id, parsed_turns) =
-                    token_usage::parse_gemini_candidate_file(path, retention_cutoff_date);
+                    token_usage::try_parse_gemini_candidate_file(path, retention_cutoff_date).ok()?;
                 let turns = parsed_turns
                     .into_iter()
                     .map(|t| GeminiIndexedTurn {
@@ -648,6 +693,7 @@ impl DirtyJob {
                     self.provider,
                     entry_key.clone(),
                     IndexedEntry {
+                        parser_version: expected_parser_version(self.provider),
                         stamp: stamp.clone(),
                         mtime_secs: mtime.0,
                         mtime_nanos: mtime.1,
@@ -667,7 +713,7 @@ impl DirtyJob {
                 mtime,
                 hot,
             } => {
-                let tagged = codex_quota::parse_codex_rollout_file(path, retention_cutoff_date);
+                let tagged = codex_quota::try_parse_codex_rollout_file(path, retention_cutoff_date).ok()?;
                 let turns = tagged
                     .into_iter()
                     .filter(|(_, rec)| rec.total_tokens > 0)
@@ -682,6 +728,9 @@ impl DirtyJob {
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: rec.cache_write_tokens,
+                            price_inputs: Vec::new(),
                         },
                     })
                     .collect();
@@ -689,6 +738,7 @@ impl DirtyJob {
                     self.provider,
                     entry_key.clone(),
                     IndexedEntry {
+                        parser_version: expected_parser_version(self.provider),
                         stamp: stamp.clone(),
                         mtime_secs: mtime.0,
                         mtime_nanos: mtime.1,
@@ -709,7 +759,7 @@ impl DirtyJob {
                 mtime,
                 hot,
             } => {
-                let parsed = claude_quota::parse_claude_jsonl_file(path, retention_cutoff_date);
+                let parsed = claude_quota::try_parse_claude_jsonl_file(path, retention_cutoff_date).ok()?;
                 let turns = parsed
                     .into_iter()
                     .filter(|(_, rec)| rec.total_tokens > 0)
@@ -724,13 +774,17 @@ impl DirtyJob {
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
-                        },
+                            api_estimate: Default::default(),
+                            cache_write_tokens: None,
+                            price_inputs: Vec::new(),
+                        }.with_cache_writes(Some(rec.cache_write_tokens)),
                     })
                     .collect();
                 Some((
                     self.provider,
                     entry_key.clone(),
                     IndexedEntry {
+                        parser_version: expected_parser_version(self.provider),
                         stamp: stamp.clone(),
                         mtime_secs: mtime.0,
                         mtime_nanos: mtime.1,
@@ -749,7 +803,7 @@ impl DirtyJob {
                 mtime,
                 hot,
             } => {
-                let parsed = grok_quota::parse_grok_session(cand, retention_cutoff_date);
+                let parsed = grok_quota::try_parse_grok_session(cand, retention_cutoff_date).ok()?;
                 let turns = parsed
                     .turns
                     .into_iter()
@@ -770,6 +824,9 @@ impl DirtyJob {
                                         reasoning_tokens: r.reasoning_tokens,
                                         total_tokens: r.total_tokens,
                                         turns: r.turns,
+                                        api_estimate: Default::default(),
+                                        cache_write_tokens: None,
+                                        price_inputs: Vec::new(),
                                     },
                                 )
                             })
@@ -780,6 +837,7 @@ impl DirtyJob {
                     self.provider,
                     entry_key.clone(),
                     IndexedEntry {
+                        parser_version: expected_parser_version(self.provider),
                         stamp: stamp.clone(),
                         mtime_secs: mtime.0,
                         mtime_nanos: mtime.1,
@@ -800,7 +858,7 @@ impl DirtyJob {
                 mtime,
                 hot,
             } => {
-                let recs = kimi_quota::parse_kimi_wire_file(&cand.wire_path, retention_cutoff_date);
+                let recs = kimi_quota::try_parse_kimi_wire_file(&cand.wire_path, retention_cutoff_date).ok()?;
                 let daily = aggregate_daily_models(recs.into_iter().map(|r| {
                     (
                         r.local_date,
@@ -812,6 +870,9 @@ impl DirtyJob {
                             reasoning_tokens: r.reasoning_tokens,
                             total_tokens: r.total_tokens,
                             turns: r.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: Some(r.cache_write_tokens),
+                            price_inputs: Vec::new(),
                         },
                     )
                 }));
@@ -819,6 +880,7 @@ impl DirtyJob {
                     self.provider,
                     entry_key.clone(),
                     IndexedEntry {
+                        parser_version: expected_parser_version(self.provider),
                         stamp: stamp.clone(),
                         mtime_secs: mtime.0,
                         mtime_nanos: mtime.1,
@@ -862,6 +924,9 @@ impl DirtyJob {
                             reasoning_tokens: r.reasoning_tokens,
                             total_tokens: r.total_tokens,
                             turns: r.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: Some(r.cache_write_tokens),
+                            price_inputs: Vec::new(),
                         },
                     ));
                 }
@@ -872,6 +937,7 @@ impl DirtyJob {
                     self.provider,
                     entry_key.clone(),
                     IndexedEntry {
+                        parser_version: expected_parser_version(self.provider),
                         stamp: stamp.clone(),
                         mtime_secs: mtime.0,
                         mtime_nanos: mtime.1,
@@ -890,7 +956,7 @@ impl DirtyJob {
                 mtime,
                 hot,
             } => {
-                let parsed = codebuddy_quota::parse_codebuddy_jsonl_file(path, retention_cutoff_date);
+                let parsed = codebuddy_quota::try_parse_codebuddy_jsonl_file(path, retention_cutoff_date).ok()?;
                 let turns = parsed
                     .into_iter()
                     .filter(|(_, rec)| rec.total_tokens > 0)
@@ -905,6 +971,9 @@ impl DirtyJob {
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: Some(rec.cache_write_tokens),
+                            price_inputs: Vec::new(),
                         },
                     })
                     .collect();
@@ -912,6 +981,7 @@ impl DirtyJob {
                     self.provider,
                     entry_key.clone(),
                     IndexedEntry {
+                        parser_version: expected_parser_version(self.provider),
                         stamp: stamp.clone(),
                         mtime_secs: mtime.0,
                         mtime_nanos: mtime.1,
@@ -931,7 +1001,7 @@ impl DirtyJob {
                 mtime,
                 hot,
             } => {
-                let parsed = qoder_quota::parse_qoder_jsonl_file(path, retention_cutoff_date, ledger);
+                let parsed = qoder_quota::try_parse_qoder_jsonl_file(path, retention_cutoff_date, ledger).ok()?;
                 let turns = parsed
                     .into_iter()
                     .filter(|(_, rec)| rec.total_tokens > 0)
@@ -946,6 +1016,9 @@ impl DirtyJob {
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: Some(rec.cache_write_tokens),
+                            price_inputs: Vec::new(),
                         },
                     })
                     .collect();
@@ -953,6 +1026,7 @@ impl DirtyJob {
                     self.provider,
                     entry_key.clone(),
                     IndexedEntry {
+                        parser_version: expected_parser_version(self.provider),
                         stamp: stamp.clone(),
                         mtime_secs: mtime.0,
                         mtime_nanos: mtime.1,
@@ -971,7 +1045,7 @@ impl DirtyJob {
                 mtime,
                 hot,
             } => {
-                let tagged = trae_quota::parse_trae_rollout_file(path, retention_cutoff_date);
+                let tagged = codex_quota::try_parse_codex_rollout_file_with_default_model(path, retention_cutoff_date, trae_quota::TRAE_DEFAULT_MODEL).ok()?;
                 let turns = tagged
                     .into_iter()
                     .filter(|(_, rec)| rec.total_tokens > 0)
@@ -986,6 +1060,9 @@ impl DirtyJob {
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: rec.cache_write_tokens,
+                            price_inputs: Vec::new(),
                         },
                     })
                     .collect();
@@ -993,6 +1070,7 @@ impl DirtyJob {
                     self.provider,
                     entry_key.clone(),
                     IndexedEntry {
+                        parser_version: expected_parser_version(self.provider),
                         stamp: stamp.clone(),
                         mtime_secs: mtime.0,
                         mtime_nanos: mtime.1,
@@ -1014,7 +1092,7 @@ impl DirtyJob {
                 hot,
             } => {
                 let parsed =
-                    commandcode_quota::parse_commandcode_jsonl_file(path, retention_cutoff_date);
+                    commandcode_quota::try_parse_commandcode_jsonl_file(path, retention_cutoff_date).ok()?;
                 let turns = parsed
                     .into_iter()
                     .filter(|(_, rec)| rec.total_tokens > 0)
@@ -1029,6 +1107,9 @@ impl DirtyJob {
                             reasoning_tokens: rec.reasoning_tokens,
                             total_tokens: rec.total_tokens,
                             turns: rec.turns,
+                            api_estimate: Default::default(),
+                            cache_write_tokens: Some(rec.cache_write_tokens),
+                            price_inputs: Vec::new(),
                         },
                     })
                     .collect();
@@ -1036,6 +1117,7 @@ impl DirtyJob {
                     self.provider,
                     entry_key.clone(),
                     IndexedEntry {
+                        parser_version: expected_parser_version(self.provider),
                         stamp: stamp.clone(),
                         mtime_secs: mtime.0,
                         mtime_nanos: mtime.1,
@@ -1069,7 +1151,7 @@ fn cutoff_sys_for_horizon(today: NaiveDate, horizon_days: i64, now_sys: SystemTi
 struct CachedEntryMeta {
     stamp: Vec<Option<FileStamp>>,
     hot_on_last_scan: bool,
-    antigravity_db_path: Option<String>,
+    parser_version: u32,
 }
 
 fn snapshot_section_meta(sec: Option<&ProviderIndexSection>) -> HashMap<String, CachedEntryMeta> {
@@ -1079,16 +1161,12 @@ fn snapshot_section_meta(sec: Option<&ProviderIndexSection>) -> HashMap<String, 
     sec.entries
         .iter()
         .map(|(k, e)| {
-            let antigravity_db_path = match &e.payload {
-                IndexedPayload::Antigravity { db_path, .. } => Some(db_path.clone()),
-                _ => None,
-            };
             (
                 k.clone(),
                 CachedEntryMeta {
                     stamp: e.stamp.clone(),
                     hot_on_last_scan: e.hot_on_last_scan,
-                    antigravity_db_path,
+                    parser_version: e.parser_version,
                 },
             )
         })
@@ -1099,11 +1177,15 @@ fn is_meta_cache_hit(
     existing: Option<&CachedEntryMeta>,
     stamp: &[Option<FileStamp>],
     hot_now: bool,
+    parser_version: u32,
 ) -> bool {
     let Some(ex) = existing else {
         return false;
     };
-    !ex.hot_on_last_scan && !hot_now && ex.stamp.as_slice() == stamp
+    ex.parser_version == parser_version
+        && !ex.hot_on_last_scan
+        && !hot_now
+        && ex.stamp.as_slice() == stamp
 }
 
 struct ProviderDiscoveryPlan {
@@ -1124,6 +1206,7 @@ fn discover_provider_plan(
     roots: &ScanRoots,
     existing_meta: &HashMap<String, CachedEntryMeta>,
 ) -> ProviderDiscoveryPlan {
+    let parser_version = expected_parser_version(provider);
     let scan_cutoff_sys = cutoff_sys_for_horizon(today, horizon_days, scan_started);
     let scan_cutoff_tuple = system_time_to_tuple(scan_cutoff_sys);
     let mut seen_keys = HashSet::new();
@@ -1146,16 +1229,12 @@ fn discover_provider_plan(
                         scan_started,
                     );
                     if mtime.0 == i64::MIN {
+                        discovery_incomplete = true;
                         continue;
                     }
                     seen_keys.insert(entry_key.clone());
                     let existing = existing_meta.get(&entry_key);
-                    let same_db_path = existing.is_some_and(|e| {
-                        e.antigravity_db_path
-                            .as_deref()
-                            .is_some_and(|p| p == cand.db_path.to_string_lossy().as_ref())
-                    });
-                    if same_db_path && is_meta_cache_hit(existing, &stamp, hot) {
+                    if is_meta_cache_hit(existing, &stamp, hot, parser_version) {
                         cached_hits += 1;
                     } else {
                         dirty_specs.push(DirtyJobSpec::Antigravity {
@@ -1172,11 +1251,12 @@ fn discover_provider_plan(
                     let entry_key = format!("gem:{}", path.to_string_lossy());
                     let (stamp, mtime, hot) = inspect_composite_paths(&[&path], scan_started);
                     if mtime.0 == i64::MIN {
+                        discovery_incomplete = true;
                         continue;
                     }
                     seen_keys.insert(entry_key.clone());
                     let existing = existing_meta.get(&entry_key);
-                    if is_meta_cache_hit(existing, &stamp, hot) {
+                    if is_meta_cache_hit(existing, &stamp, hot, parser_version) {
                         cached_hits += 1;
                     } else {
                         dirty_specs.push(DirtyJobSpec::Gemini {
@@ -1198,11 +1278,12 @@ fn discover_provider_plan(
                     let entry_key = path.to_string_lossy().into_owned();
                     let (stamp, mtime, hot) = inspect_composite_paths(&[&path], scan_started);
                     if mtime.0 == i64::MIN {
+                        discovery_incomplete = true;
                         continue;
                     }
                     seen_keys.insert(entry_key.clone());
                     let existing = existing_meta.get(&entry_key);
-                    if is_meta_cache_hit(existing, &stamp, hot) {
+                    if is_meta_cache_hit(existing, &stamp, hot, parser_version) {
                         cached_hits += 1;
                     } else {
                         dirty_specs.push(DirtyJobSpec::Codex {
@@ -1224,11 +1305,12 @@ fn discover_provider_plan(
                     let entry_key = path.to_string_lossy().into_owned();
                     let (stamp, mtime, hot) = inspect_composite_paths(&[&path], scan_started);
                     if mtime.0 == i64::MIN {
+                        discovery_incomplete = true;
                         continue;
                     }
                     seen_keys.insert(entry_key.clone());
                     let existing = existing_meta.get(&entry_key);
-                    if is_meta_cache_hit(existing, &stamp, hot) {
+                    if is_meta_cache_hit(existing, &stamp, hot, parser_version) {
                         cached_hits += 1;
                     } else {
                         dirty_specs.push(DirtyJobSpec::Claude {
@@ -1248,6 +1330,7 @@ fn discover_provider_plan(
             {
                 let entry_key = cand.updates_path.to_string_lossy().into_owned();
                 let Some((_, updates_st)) = stat_file(&cand.updates_path) else {
+                    discovery_incomplete = true;
                     continue;
                 };
                 let updates_mtime = system_time_to_tuple(updates_st);
@@ -1257,7 +1340,7 @@ fn discover_provider_plan(
                 );
                 seen_keys.insert(entry_key.clone());
                 let existing = existing_meta.get(&entry_key);
-                if is_meta_cache_hit(existing, &stamp, hot) {
+                if is_meta_cache_hit(existing, &stamp, hot, parser_version) {
                     cached_hits += 1;
                 } else {
                     dirty_specs.push(DirtyJobSpec::Grok {
@@ -1278,11 +1361,12 @@ fn discover_provider_plan(
                     let (stamp, mtime, hot) =
                         inspect_composite_paths(&[&cand.wire_path], scan_started);
                     if mtime.0 == i64::MIN {
+                        discovery_incomplete = true;
                         continue;
                     }
                     seen_keys.insert(entry_key.clone());
                     let existing = existing_meta.get(&entry_key);
-                    if is_meta_cache_hit(existing, &stamp, hot) {
+                    if is_meta_cache_hit(existing, &stamp, hot, parser_version) {
                         cached_hits += 1;
                     } else {
                         dirty_specs.push(DirtyJobSpec::Kimi {
@@ -1307,11 +1391,17 @@ fn discover_provider_plan(
                     ],
                     scan_started,
                 );
-                if mtime.0 != i64::MIN {
+                let inaccessible = [&db_paths.v2_db, &db_paths.v2_wal, &db_paths.legacy_db, &db_paths.legacy_wal]
+                    .into_iter()
+                    .zip(&stamp)
+                    .any(|(path, info)| info.is_none() && !matches!(path.try_exists(), Ok(false)));
+                if inaccessible {
+                    discovery_incomplete = true;
+                } else if mtime.0 != i64::MIN {
                     let entry_key = String::from("minimax:dbs");
                     seen_keys.insert(entry_key.clone());
                     let existing = existing_meta.get(&entry_key);
-                    if is_meta_cache_hit(existing, &stamp, hot) {
+                    if is_meta_cache_hit(existing, &stamp, hot, parser_version) {
                         cached_hits += 1;
                     } else {
                         dirty_specs.push(DirtyJobSpec::Minimax {
@@ -1333,11 +1423,12 @@ fn discover_provider_plan(
                 let entry_key = path.to_string_lossy().into_owned();
                 let (stamp, mtime, hot) = inspect_composite_paths(&[&path], scan_started);
                 if mtime.0 == i64::MIN {
+                    discovery_incomplete = true;
                     continue;
                 }
                 seen_keys.insert(entry_key.clone());
                 let existing = existing_meta.get(&entry_key);
-                if is_meta_cache_hit(existing, &stamp, hot) {
+                if is_meta_cache_hit(existing, &stamp, hot, parser_version) {
                     cached_hits += 1;
                 } else {
                     dirty_specs.push(DirtyJobSpec::Codebuddy {
@@ -1365,6 +1456,7 @@ fn discover_provider_plan(
                             let (mut stamp, mtime, hot) =
                                 inspect_composite_paths(&[&path], scan_started);
                             if mtime.0 == i64::MIN {
+                                discovery_incomplete = true;
                                 continue;
                             }
                             // Per-file migration ledger stamp: only invalidates the specific JSONL
@@ -1381,7 +1473,7 @@ fn discover_provider_plan(
                             stamp.push(mig_stamp);
                             seen_keys.insert(entry_key.clone());
                             let existing = existing_meta.get(&entry_key);
-                            if is_meta_cache_hit(existing, &stamp, hot) {
+                            if is_meta_cache_hit(existing, &stamp, hot, parser_version) {
                                 cached_hits += 1;
                             } else {
                                 dirty_specs.push(DirtyJobSpec::Qoder {
@@ -1410,11 +1502,12 @@ fn discover_provider_plan(
                 let entry_key = path.to_string_lossy().into_owned();
                 let (stamp, mtime, hot) = inspect_composite_paths(&[&path], scan_started);
                 if mtime.0 == i64::MIN {
+                    discovery_incomplete = true;
                     continue;
                 }
                 seen_keys.insert(entry_key.clone());
                 let existing = existing_meta.get(&entry_key);
-                if is_meta_cache_hit(existing, &stamp, hot) {
+                if is_meta_cache_hit(existing, &stamp, hot, parser_version) {
                     cached_hits += 1;
                 } else {
                     dirty_specs.push(DirtyJobSpec::Trae {
@@ -1435,11 +1528,12 @@ fn discover_provider_plan(
                 let entry_key = path.to_string_lossy().into_owned();
                 let (stamp, mtime, hot) = inspect_composite_paths(&[&path], scan_started);
                 if mtime.0 == i64::MIN {
+                    discovery_incomplete = true;
                     continue;
                 }
                 seen_keys.insert(entry_key.clone());
                 let existing = existing_meta.get(&entry_key);
-                if is_meta_cache_hit(existing, &stamp, hot) {
+                if is_meta_cache_hit(existing, &stamp, hot, parser_version) {
                     cached_hits += 1;
                 } else {
                     dirty_specs.push(DirtyJobSpec::CommandCode {
@@ -1654,8 +1748,31 @@ where
     }
 }
 
+fn message_file<'a>(
+    provider: &str,
+    payload: &'a IndexedPayload,
+) -> Option<(&'a str, &'a [ClaudeIndexedTurn])> {
+    match (provider, payload) {
+        (PROVIDER_CLAUDE, IndexedPayload::Claude { path, turns })
+        | (PROVIDER_CODEBUDDY, IndexedPayload::Codebuddy { path, turns })
+        | (PROVIDER_QODER, IndexedPayload::Qoder { path, turns }) => Some((path, turns)),
+        _ => None,
+    }
+}
+
+fn message_session_key(provider: &str, path: &str) -> String {
+    let path = Path::new(path);
+    match provider {
+        PROVIDER_CLAUDE => claude_quota::claude_session_key(path),
+        PROVIDER_CODEBUDDY => codebuddy_quota::codebuddy_session_key(path),
+        _ => qoder_quota::qoder_session_key(path),
+    }
+    .to_string_lossy()
+    .into_owned()
+}
+
 /// Compact settled per-turn entries (older than `ARCHIVE_COMPACT_AGE_DAYS`) in-place into
-/// post-dedup daily rollups. Any aged entry sharing a dedup key with a recent (< 25d) entry is
+/// daily rollups. Any aged entry sharing a dedup key with a recent (< 25d) entry is
 /// deferred until its recent sibling also settles, guaranteeing exact cross-file dedup.
 fn compact_settled_provider(
     provider: &'static str,
@@ -1667,154 +1784,54 @@ fn compact_settled_provider(
         // because official `command-code` never auto-deletes session JSONLs and permits `/fork`
         // or `/clone` of arbitrarily old sessions preserving `id:timestamp_ms` dedup keys.
         PROVIDER_CLAUDE | PROVIDER_CODEBUDDY | PROVIDER_QODER => {
-            let has_candidate = section.entries.values().any(|e| {
-                !e.hot_on_last_scan
-                    && !e.modified_since(compact_cutoff_tuple)
-                    && matches!(
-                        (provider, &e.payload),
-                        (PROVIDER_CLAUDE, IndexedPayload::Claude { .. })
-                            | (PROVIDER_CODEBUDDY, IndexedPayload::Codebuddy { .. })
-                            | (PROVIDER_QODER, IndexedPayload::Qoder { .. })
-                    )
-            });
-            if !has_candidate {
-                return false;
-            }
-
-            let mut raw_entries: Vec<(&str, &str, bool, &[ClaudeIndexedTurn])> = section
+            let recent =
+                |e: &IndexedEntry| e.hot_on_last_scan || e.modified_since(compact_cutoff_tuple);
+            if !section
                 .entries
-                .iter()
-                .filter_map(|(key, e)| {
-                    let is_aged = !e.hot_on_last_scan && !e.modified_since(compact_cutoff_tuple);
-                    match (provider, &e.payload) {
-                        (PROVIDER_CLAUDE, IndexedPayload::Claude { path, turns })
-                        | (PROVIDER_CODEBUDDY, IndexedPayload::Codebuddy { path, turns })
-                        | (PROVIDER_QODER, IndexedPayload::Qoder { path, turns }) => {
-                            Some((key.as_str(), path.as_str(), is_aged, turns.as_slice()))
-                        }
-                        _ => None,
-                    }
-                })
-                .collect();
-            raw_entries.sort_by(|a, b| a.1.cmp(b.1));
-
-            let mut recent_msg_ids: HashSet<&str> = HashSet::new();
-            for &(_, _, is_aged, turns) in &raw_entries {
-                if !is_aged {
-                    for turn in turns {
-                        if let Some(ref id) = turn.msg_id {
-                            recent_msg_ids.insert(id.as_str());
-                        }
-                    }
-                }
-            }
-
-            // Defer ANY aged entry that contains a `msg_id` also present in a recent (< 25d)
-            // sibling — even if the recent sibling sorted lexicographically earlier and won all
-            // turns in `deduped` — so deleting/rewinding that recent fork later never leaves
-            // the aged parent stuck with an empty `daily: []`.
-            let mut deferred_keys: HashSet<&str> = HashSet::new();
-            for &(key, _, is_aged, turns) in &raw_entries {
-                if !is_aged {
-                    continue;
-                }
-                if turns.iter().any(|turn| {
-                    turn.msg_id
-                        .as_deref()
-                        .is_some_and(|id| recent_msg_ids.contains(id))
-                }) {
-                    deferred_keys.insert(key);
-                }
-            }
-
-            let mut deduped: Vec<(&str, &str, bool, &ClaudeIndexedTurn)> = Vec::new();
-            let mut id_to_idx: HashMap<&str, usize> = HashMap::new();
-            for &(key, path, is_aged, turns) in &raw_entries {
-                for turn in turns {
-                    if turn.totals.total_tokens == 0 {
-                        continue;
-                    }
-                    if let Some(ref id) = turn.msg_id {
-                        if let Some(&idx) = id_to_idx.get(id.as_str()) {
-                            if claude_turn_wins(turn, deduped[idx].3) {
-                                deduped[idx] = (key, path, is_aged, turn);
-                            }
-                        } else {
-                            id_to_idx.insert(id.as_str(), deduped.len());
-                            deduped.push((key, path, is_aged, turn));
-                        }
-                    } else {
-                        deduped.push((key, path, is_aged, turn));
-                    }
-                }
-            }
-
-            let mut aged_tuples: HashMap<&str, Vec<(NaiveDate, String, TokenTotals)>> =
-                HashMap::new();
-            let mut aged_meta: Vec<(String, String)> = Vec::new();
-            for &(key, path, is_aged, _) in &raw_entries {
-                if is_aged {
-                    aged_tuples.entry(key).or_default();
-                    aged_meta.push((key.to_string(), path.to_string()));
-                }
-            }
-
-            for (owner_key, _, owner_is_aged, turn) in deduped {
-                if !owner_is_aged {
-                    continue;
-                }
-                if let Some(ref id) = turn.msg_id {
-                    if recent_msg_ids.contains(id.as_str()) {
-                        deferred_keys.insert(owner_key);
-                        continue;
-                    }
-                }
-                if let Some(list) = aged_tuples.get_mut(owner_key) {
-                    list.push((turn.local_date, turn.model.clone(), turn.totals.clone()));
-                }
-            }
-
-            let updates: Vec<(String, String, Vec<DailyModelTotals>)> = aged_meta
-                .into_iter()
-                .filter(|(k, _)| !deferred_keys.contains(k.as_str()))
-                .map(|(k, path)| {
-                    let tuples = aged_tuples.remove(k.as_str()).unwrap_or_default();
-                    let daily = aggregate_daily_models(tuples);
-                    let session_key = match provider {
-                        PROVIDER_CLAUDE => claude_quota::claude_session_key(Path::new(&path))
-                            .to_string_lossy()
-                            .into_owned(),
-                        PROVIDER_CODEBUDDY => {
-                            codebuddy_quota::codebuddy_session_key(Path::new(&path))
-                                .to_string_lossy()
-                                .into_owned()
-                        }
-                        _ => qoder_quota::qoder_session_key(Path::new(&path))
-                            .to_string_lossy()
-                            .into_owned(),
-                    };
-                    (k, session_key, daily)
-                })
-                .collect();
-
-            if updates.is_empty() {
+                .values()
+                .any(|e| !recent(e) && message_file(provider, &e.payload).is_some())
+            {
                 return false;
             }
-            let src = match provider {
-                PROVIDER_CLAUDE => "claude",
-                PROVIDER_CODEBUDDY => "codebuddy",
-                _ => "qoder",
-            };
-            for (k, session_key, daily) in updates {
-                if let Some(entry) = section.entries.get_mut(&k) {
-                    entry.payload = IndexedPayload::CompactedDaily {
-                        source: src.to_string(),
-                        session_key,
-                        daily,
-                    };
+
+            let recent_ids: HashSet<String> = section
+                .entries
+                .values()
+                .filter(|e| recent(e))
+                .filter_map(|e| message_file(provider, &e.payload))
+                .flat_map(|(_, turns)| turns.iter().filter_map(|t| t.msg_id.clone()))
+                .collect();
+
+            // Keep each file's own candidates. A future fork may duplicate an already
+            // archived ID, and today's winner may be rewritten on a later scan.
+            let mut changed = false;
+            for entry in section.entries.values_mut().filter(|e| !recent(e)) {
+                let Some((path, turns)) = message_file(provider, &entry.payload) else {
+                    continue;
+                };
+                if turns
+                    .iter()
+                    .any(|t| t.msg_id.as_ref().is_some_and(|id| recent_ids.contains(id)))
+                {
+                    continue;
                 }
+                let session_key = message_session_key(provider, path);
+                let daily = aggregate_tagged_models(turns.iter().map(|t| {
+                    (
+                        t.local_date,
+                        t.model.clone(),
+                        t.totals.clone(),
+                        t.msg_id.clone(),
+                    )
+                }));
+                entry.payload = IndexedPayload::CompactedDaily {
+                    source: provider.to_owned(),
+                    session_key,
+                    daily,
+                };
+                changed = true;
             }
-            true
+            changed
         }
         PROVIDER_CODEX | PROVIDER_TRAE => {
             let is_codex = provider == PROVIDER_CODEX;
@@ -1867,7 +1884,7 @@ fn compact_settled_provider(
                     }
                 })
                 .collect();
-            raw_entries.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.1.cmp(b.1)));
+            raw_entries.sort_by_key(|row| codex_quota::rollout_preference(row.1, row.2));
 
             let mut recent_logical: HashSet<&str> = HashSet::new();
             let mut recent_resp_ids: HashSet<&str> = HashSet::new();
@@ -1996,7 +2013,36 @@ fn compact_settled_provider(
                 }
             }
 
-            let mut seen_gemini_msgs: HashSet<(&str, &str)> = HashSet::new();
+            let mut best_gemini_msgs = HashMap::<(&str, &str), &GeminiIndexedTurn>::new();
+            for entry in section.entries.values() {
+                let IndexedPayload::Gemini {
+                    path,
+                    session_id,
+                    turns,
+                } = &entry.payload
+                else {
+                    continue;
+                };
+                if path
+                    .strip_suffix(".json")
+                    .is_some_and(|stem| gemini_jsonl_stems.contains(stem))
+                {
+                    continue;
+                }
+                let session = if session_id.is_empty() {
+                    path
+                } else {
+                    session_id
+                };
+                for turn in turns {
+                    if let Some(id) = &turn.msg_id {
+                        let best = best_gemini_msgs.entry((session, id)).or_insert(turn);
+                        if turn.totals.total_tokens > best.totals.total_tokens {
+                            *best = turn;
+                        }
+                    }
+                }
+            }
             let mut updates: Vec<(String, String, Vec<DailyModelTotals>)> = Vec::new();
             for (key, entry) in &section.entries {
                 let is_aged = !entry.hot_on_last_scan && !entry.modified_since(compact_cutoff_tuple);
@@ -2023,16 +2069,19 @@ fn compact_settled_provider(
                 let mut tuples: Vec<(NaiveDate, String, TokenTotals)> = Vec::new();
                 for turn in turns {
                     if let Some(ref msg_id) = turn.msg_id {
-                        if !session_id.is_empty() {
-                            if !seen_gemini_msgs.insert((session_id.as_str(), msg_id.as_str())) {
-                                continue;
-                            }
-                            if is_aged
-                                && recent_gemini_msgs
-                                    .contains(&(session_id.as_str(), msg_id.as_str()))
-                            {
-                                conflicts_recent = true;
-                            }
+                        let session = if session_id.is_empty() {
+                            path.as_str()
+                        } else {
+                            session_id.as_str()
+                        };
+                        if is_aged && recent_gemini_msgs.contains(&(session, msg_id.as_str())) {
+                            conflicts_recent = true;
+                        }
+                        if best_gemini_msgs
+                            .get(&(session, msg_id.as_str()))
+                            .is_some_and(|best| !std::ptr::eq(*best, turn))
+                        {
+                            continue;
                         }
                     }
                     if is_aged && turn.totals.total_tokens > 0 {
@@ -2094,12 +2143,29 @@ fn apply_sync_results(
         }
     }
 
+    if let Some(section) = index.providers.get_mut(PROVIDER_ANTIGRAVITY) {
+        let covered_days = antigravity_covered_days(section);
+        section.entries.retain(|_, entry| {
+            let Some((session, daily)) = historical_antigravity_daily(&entry.payload) else {
+                return true;
+            };
+            if covered_days
+                .get(&session.to_ascii_lowercase())
+                .is_some_and(|days| daily.iter().all(|row| days.contains(&row.local_date)))
+            {
+                mutated = true;
+                return false;
+            }
+            true
+        });
+    }
+
     // Evict superseded vanished `CompactedDaily` entries for Codex / TRAE when a live raw
     // rollout with the same `logical_name` exists on disk (e.g. an archived `.jsonl` / `.jsonl.zst`
     // thread that was later unarchived/resumed under `sessions/`, or an older `.jsonl.zst` now
     // superseded by its uncompressed `.jsonl`), preventing both 2× double-counting and dropped turns.
     for plan in &batch.plans {
-        if plan.discovery_incomplete
+        if batch.incomplete_providers.contains(plan.provider) || plan.discovery_incomplete
             || !matches!(plan.provider, PROVIDER_CODEX | PROVIDER_TRAE)
         {
             continue;
@@ -2127,12 +2193,13 @@ fn apply_sync_results(
                 if plan.seen_keys.contains(key) {
                     return true;
                 }
-                if let IndexedPayload::CompactedDaily { session_key, .. } = &entry.payload {
-                    if !session_key.is_empty() && live_logical.contains(session_key) {
-                        return false;
-                    }
-                }
-                true
+                let logical = match &entry.payload {
+                    IndexedPayload::CompactedDaily { session_key, .. } => session_key,
+                    IndexedPayload::Codex { logical_name, .. }
+                    | IndexedPayload::Trae { logical_name, .. } => logical_name,
+                    _ => return true,
+                };
+                !live_logical.contains(logical)
             });
             if section.entries.len() < before {
                 mutated = true;
@@ -2143,7 +2210,7 @@ fn apply_sync_results(
     // Compact settled aged entries (>= 25d old) BEFORE retaining/pruning so even a file that
     // just vanished from upstream 30d GC is compacted into tiny post-dedup daily rollups first.
     for plan in &batch.plans {
-        if plan.discovery_incomplete {
+        if batch.incomplete_providers.contains(plan.provider) || plan.discovery_incomplete {
             continue;
         }
         if let Some(section) = index.providers.get_mut(plan.provider) {
@@ -2155,7 +2222,7 @@ fn apply_sync_results(
 
     let mut pruned_entries = 0u64;
     for plan in &batch.plans {
-        if plan.discovery_incomplete {
+        if batch.incomplete_providers.contains(plan.provider) || plan.discovery_incomplete {
             continue;
         }
         let Some(section) = index.providers.get_mut(plan.provider) else {
@@ -2169,6 +2236,10 @@ fn apply_sync_results(
             if !entry.modified_since(retention_cutoff_tuple) {
                 return false;
             }
+            if entry.parser_version != expected_parser_version(plan.provider) {
+                // A migration cannot reread a missing history file. Keep its known totals.
+                return true;
+            }
             if plan.provider == PROVIDER_MINIMAX {
                 // `minimax:dbs` is only absent from `seen_keys` when both SQLite files are gone.
                 return false;
@@ -2180,6 +2251,10 @@ fn apply_sync_results(
                 return true;
             }
             if entry.modified_since(plan.scan_cutoff_tuple) {
+                // A missing candidate can be a transient discovery failure.
+                if Path::new(key).is_absolute() && !matches!(Path::new(key).try_exists(), Ok(false)) {
+                    return true;
+                }
                 return false;
             }
             true
@@ -2222,6 +2297,155 @@ struct ProjectedData {
     commandcode_sessions: u64,
 }
 
+fn antigravity_covered_days(section: &ProviderIndexSection) -> HashMap<String, HashSet<NaiveDate>> {
+    let mut days: HashMap<String, HashSet<NaiveDate>> = HashMap::new();
+    for entry in section.entries.values() {
+        if let IndexedPayload::AntigravityRequests {
+            session_id,
+            requests,
+        } = &entry.payload
+        {
+            days.entry(session_id.clone())
+                .or_default()
+                .extend(requests.iter().map(|request| request.local_date));
+        }
+    }
+    days
+}
+
+fn historical_antigravity_daily(payload: &IndexedPayload) -> Option<(&str, &[DailyModelTotals])> {
+    match payload {
+        IndexedPayload::Antigravity { db_path, daily } => {
+            let session = Path::new(db_path).file_stem()?.to_str()?;
+            Some((session, daily))
+        }
+        IndexedPayload::CompactedDaily {
+            source,
+            session_key,
+            daily,
+        } if source == "antigravity" => Some((session_key, daily)),
+        _ => None,
+    }
+}
+
+// Resolve a message once across *all* dates before selecting a report range.
+// Entries are keyed by file path, so ties keep the same lexicographic owner
+// before and after compaction. Legacy daily rows lack IDs and stay additive.
+fn project_message_source<'a>(
+    section: &'a ProviderIndexSection,
+    provider: &'static str,
+    cutoff_date: NaiveDate,
+    cutoff: (i64, u32),
+    events: &mut Vec<UsageEvent>,
+) -> u64 {
+    type Position = (usize, usize, usize); // file, turn or daily row, price input
+    let mut winners: HashMap<&str, ((u64, u64), Position)> = HashMap::new();
+    let mut consider = |id: &'a str, score, pos| {
+        let best = winners.entry(id).or_insert((score, pos));
+        if score > best.0 {
+            *best = (score, pos);
+        }
+    };
+    for (file, entry) in section.entries.values().enumerate() {
+        if let Some((_, turns)) = message_file(provider, &entry.payload) {
+            for (i, turn) in turns.iter().enumerate() {
+                if let Some(id) = &turn.msg_id {
+                    let t = &turn.totals;
+                    let generated = t.output_tokens.saturating_add(t.reasoning_tokens);
+                    if t.total_tokens > 0 {
+                        consider(id, (generated, t.total_tokens), (file, i, 0));
+                    }
+                }
+            }
+        } else if let IndexedPayload::CompactedDaily { daily, .. } = &entry.payload {
+            for (i, row) in daily.iter().enumerate() {
+                for (slot, id, _) in &row.message_ids {
+                    if let Some(p) = row.totals.price_inputs.get(*slot) {
+                        let total = p.prompt.saturating_add(p.generated);
+                        consider(id, (p.generated, total), (file, i, *slot));
+                    }
+                }
+            }
+        }
+    }
+
+    let loses = |id: &str, pos| winners.get(id).is_some_and(|(_, winner)| *winner != pos);
+    let mut sessions = HashSet::new();
+    for (file, entry) in section.entries.values().enumerate() {
+        let before = events.len();
+        if let Some((path, turns)) = message_file(provider, &entry.payload) {
+            for (i, turn) in turns.iter().enumerate() {
+                if turn.local_date < cutoff_date
+                    || turn.totals.total_tokens == 0
+                    || turn
+                        .msg_id
+                        .as_deref()
+                        .is_some_and(|id| loses(id, (file, i, 0)))
+                {
+                    continue;
+                }
+                events.push(UsageEvent {
+                    local_date: turn.local_date,
+                    source: provider,
+                    model: turn.model.clone(),
+                    totals: turn.totals.clone(),
+                });
+            }
+            if events.len() > before {
+                sessions.insert(message_session_key(provider, path));
+            }
+        } else if let IndexedPayload::CompactedDaily {
+            session_key, daily, ..
+        } = &entry.payload
+        {
+            for (i, row) in daily.iter().enumerate() {
+                if row.local_date < cutoff_date
+                    || row.totals.total_tokens == 0
+                    || (row.message_ids.is_empty() && !entry.modified_since(cutoff))
+                {
+                    continue;
+                }
+                let mut totals = row.totals.clone();
+                // Strip only the losing contributions, including their price inputs.
+                // Other turns in the same day and model must survive.
+                for (slot, id, reasoning) in &row.message_ids {
+                    if !loses(id, (file, i, *slot)) {
+                        continue;
+                    }
+                    let Some(p) = totals.price_inputs.get_mut(*slot) else {
+                        continue;
+                    };
+                    totals.input_tokens = totals.input_tokens.saturating_sub(p.input);
+                    totals.cached_input_tokens =
+                        totals.cached_input_tokens.saturating_sub(p.cache_read);
+                    totals.output_tokens = totals
+                        .output_tokens
+                        .saturating_sub(p.generated.saturating_sub(*reasoning));
+                    totals.reasoning_tokens = totals.reasoning_tokens.saturating_sub(*reasoning);
+                    totals.total_tokens = totals
+                        .total_tokens
+                        .saturating_sub(p.prompt.saturating_add(p.generated));
+                    totals.turns = totals.turns.saturating_sub(p.requests);
+                    p.requests = 0;
+                }
+                totals.price_inputs.retain(|p| p.requests != 0);
+                if totals.total_tokens > 0 {
+                    events.push(UsageEvent {
+                        local_date: row.local_date,
+                        source: provider,
+                        model: row.model.clone(),
+                        totals,
+                    });
+                }
+            }
+            if events.len() > before && !session_key.is_empty() {
+                sessions.insert(session_key.clone());
+            }
+        }
+    }
+    sessions.len() as u64
+}
+
 fn project_from_index(
     index: &TokenIndex,
     filter: &str,
@@ -2257,30 +2481,50 @@ fn project_from_index(
                 }
             }
 
-            let mut seen_gemini_msgs: HashSet<(String, String)> = HashSet::new();
-            for entry in sec.entries.values() {
-                if !entry.modified_since(cutoff_tuple) {
+            let covered_days = antigravity_covered_days(sec);
+            let mut agy_sessions = HashSet::new();
+            let requests = sec
+                .entries
+                .values()
+                .filter_map(|entry| match &entry.payload {
+                    IndexedPayload::AntigravityRequests { requests, .. } => Some(requests.iter()),
+                    _ => None,
+                })
+                .flatten();
+            for request in token_usage::merge_antigravity_requests(requests) {
+                if request.local_date >= query_cutoff_date {
+                    agy_sessions.insert(request.session_id.clone());
+                    out.events.push(request.into_event());
+                }
+            }
+
+            let mut gemini_turns: HashMap<(&str, &str), &GeminiIndexedTurn> = HashMap::new();
+            let mut gemini_sessions = HashSet::new();
+            for (key, entry) in &sec.entries {
+                if let Some((session, daily)) = historical_antigravity_daily(&entry.payload) {
+                    let session = if session.is_empty() {
+                        key.clone()
+                    } else {
+                        session.to_ascii_lowercase()
+                    };
+                    let covered = covered_days.get(&session);
+                    for row in daily {
+                        if row.local_date < query_cutoff_date
+                            || covered.is_some_and(|days| days.contains(&row.local_date))
+                        {
+                            continue;
+                        }
+                        agy_sessions.insert(session.clone());
+                        out.events.push(UsageEvent {
+                            local_date: row.local_date,
+                            source: "antigravity",
+                            model: row.model.clone(),
+                            totals: row.totals.clone(),
+                        });
+                    }
                     continue;
                 }
                 match &entry.payload {
-                    IndexedPayload::Antigravity { daily, .. } => {
-                        let mut has_any = false;
-                        for row in daily {
-                            if row.local_date < query_cutoff_date {
-                                continue;
-                            }
-                            has_any = true;
-                            out.events.push(UsageEvent {
-                                local_date: row.local_date,
-                                source: "antigravity",
-                                model: row.model.clone(),
-                                totals: row.totals.clone(),
-                            });
-                        }
-                        if has_any {
-                            out.antigravity_sessions += 1;
-                        }
-                    }
                     IndexedPayload::Gemini {
                         path,
                         session_id,
@@ -2291,61 +2535,65 @@ fn project_from_index(
                                 continue;
                             }
                         }
-                        let mut session_has_event = false;
+                        let session = if session_id.is_empty() {
+                            path
+                        } else {
+                            session_id
+                        };
                         for turn in turns {
-                            if turn.local_date < query_cutoff_date {
-                                continue;
-                            }
-                            if let Some(ref msg_id) = turn.msg_id {
-                                if !session_id.is_empty()
-                                    && !seen_gemini_msgs
-                                        .insert((session_id.clone(), msg_id.clone()))
-                                {
-                                    continue;
+                            if let Some(msg_id) = turn.msg_id.as_deref() {
+                                let winner = gemini_turns.entry((session, msg_id)).or_insert(turn);
+                                if turn.totals.total_tokens > winner.totals.total_tokens {
+                                    *winner = turn;
                                 }
+                            } else if turn.local_date >= query_cutoff_date {
+                                gemini_sessions.insert(session.as_str());
+                                out.events.push(UsageEvent {
+                                    local_date: turn.local_date,
+                                    source: "gemini",
+                                    model: turn.model.clone(),
+                                    totals: turn.totals.clone(),
+                                });
                             }
-                            session_has_event = true;
-                            out.events.push(UsageEvent {
-                                local_date: turn.local_date,
-                                source: "gemini",
-                                model: turn.model.clone(),
-                                totals: turn.totals.clone(),
-                            });
-                        }
-                        if session_has_event {
-                            out.gemini_sessions += 1;
                         }
                     }
-                    IndexedPayload::CompactedDaily { source, daily, .. } => {
-                        let mut has_any = false;
-                        let src_static: &'static str = if source == "gemini" {
-                            "gemini"
-                        } else {
-                            "antigravity"
-                        };
+                    IndexedPayload::CompactedDaily {
+                        source,
+                        session_key,
+                        daily,
+                    } if source == "gemini" => {
                         for row in daily {
-                            if row.local_date < query_cutoff_date || row.totals.total_tokens == 0 {
-                                continue;
-                            }
-                            has_any = true;
-                            out.events.push(UsageEvent {
-                                local_date: row.local_date,
-                                source: src_static,
-                                model: row.model.clone(),
-                                totals: row.totals.clone(),
-                            });
-                        }
-                        if has_any {
-                            if src_static == "gemini" {
-                                out.gemini_sessions += 1;
-                            } else {
-                                out.antigravity_sessions += 1;
+                            if row.local_date >= query_cutoff_date && row.totals.total_tokens != 0 {
+                                gemini_sessions.insert(if session_key.is_empty() {
+                                    key
+                                } else {
+                                    session_key
+                                });
+                                out.events.push(UsageEvent {
+                                    local_date: row.local_date,
+                                    source: "gemini",
+                                    model: row.model.clone(),
+                                    totals: row.totals.clone(),
+                                });
                             }
                         }
                     }
                     _ => {}
                 }
             }
+            for ((session, _), turn) in gemini_turns {
+                if turn.local_date >= query_cutoff_date {
+                    gemini_sessions.insert(session);
+                    out.events.push(UsageEvent {
+                        local_date: turn.local_date,
+                        source: "gemini",
+                        model: turn.model.clone(),
+                        totals: turn.totals.clone(),
+                    });
+                }
+            }
+            out.antigravity_sessions = agy_sessions.len() as u64;
+            out.gemini_sessions = gemini_sessions.len() as u64;
         }
     }
 
@@ -2354,7 +2602,6 @@ fn project_from_index(
             let mut codex_entries: Vec<(&str, bool, &str, &[CodexIndexedTurn])> = sec
                 .entries
                 .values()
-                .filter(|e| e.modified_since(cutoff_tuple))
                 .filter_map(|e| match &e.payload {
                     IndexedPayload::Codex {
                         path,
@@ -2371,7 +2618,7 @@ fn project_from_index(
                 })
                 .collect();
 
-            codex_entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
+            codex_entries.sort_by_key(|row| codex_quota::rollout_preference(row.0, row.1));
 
             let mut seen_logical: HashSet<&str> = HashSet::new();
             let mut seen_resp_ids: HashSet<&str> = HashSet::new();
@@ -2385,13 +2632,16 @@ fn project_from_index(
                 }
                 let mut file_accepted = false;
                 for turn in turns {
-                    if turn.local_date < query_cutoff_date || turn.totals.total_tokens == 0 {
+                    if turn.totals.total_tokens == 0 {
                         continue;
                     }
                     if let Some(ref id) = turn.resp_id {
                         if !seen_resp_ids.insert(id.as_str()) {
                             continue;
                         }
+                    }
+                    if turn.local_date < query_cutoff_date {
+                        continue;
                     }
                     file_accepted = true;
                     out.events.push(UsageEvent {
@@ -2451,91 +2701,25 @@ fn project_from_index(
         }
     }
 
-    if want_claude {
-        if let Some(sec) = index.providers.get(PROVIDER_CLAUDE) {
-            // Deduplicate `msg_id` globally across ALL raw indexed files (deterministically sorted
-            // by path) BEFORE filtering by `query_cutoff_date` using zero-copy references so
-            // cross-midnight messages always pick the same winning record across Today..189D.
-            let mut claude_entries: Vec<(&str, &[ClaudeIndexedTurn])> = sec
-                .entries
-                .values()
-                .filter_map(|e| match &e.payload {
-                    IndexedPayload::Claude { path, turns } => {
-                        Some((path.as_str(), turns.as_slice()))
-                    }
-                    _ => None,
-                })
-                .collect();
-            claude_entries.sort_by(|a, b| a.0.cmp(b.0));
-
-            let mut deduped: Vec<(&str, &ClaudeIndexedTurn)> = Vec::new();
-            let mut id_to_idx: HashMap<&str, usize> = HashMap::new();
-
-            for (path, turns) in claude_entries {
-                for turn in turns {
-                    if turn.totals.total_tokens == 0 {
-                        continue;
-                    }
-                    if let Some(ref id) = turn.msg_id {
-                        if let Some(&idx) = id_to_idx.get(id.as_str()) {
-                            if claude_turn_wins(turn, deduped[idx].1) {
-                                deduped[idx] = (path, turn);
-                            }
-                        } else {
-                            id_to_idx.insert(id.as_str(), deduped.len());
-                            deduped.push((path, turn));
-                        }
-                    } else {
-                        deduped.push((path, turn));
-                    }
-                }
-            }
-
-            let mut seen_sessions: HashSet<String> = HashSet::new();
-            for (owner_path, turn) in deduped {
-                if turn.local_date < query_cutoff_date {
-                    continue;
-                }
-                seen_sessions.insert(
-                    claude_quota::claude_session_key(Path::new(owner_path))
-                        .to_string_lossy()
-                        .into_owned(),
+    for (wanted, provider, sessions) in [
+        (want_claude, PROVIDER_CLAUDE, &mut out.claude_sessions),
+        (
+            want_codebuddy,
+            PROVIDER_CODEBUDDY,
+            &mut out.codebuddy_sessions,
+        ),
+        (want_qoder, PROVIDER_QODER, &mut out.qoder_sessions),
+    ] {
+        if wanted {
+            if let Some(section) = index.providers.get(provider) {
+                *sessions = project_message_source(
+                    section,
+                    provider,
+                    query_cutoff_date,
+                    cutoff_tuple,
+                    &mut out.events,
                 );
-                out.events.push(UsageEvent {
-                    local_date: turn.local_date,
-                    source: "claude",
-                    model: turn.model.clone(),
-                    totals: turn.totals.clone(),
-                });
             }
-
-            for entry in sec.entries.values() {
-                if !entry.modified_since(cutoff_tuple) {
-                    continue;
-                }
-                if let IndexedPayload::CompactedDaily {
-                    session_key, daily, ..
-                } = &entry.payload
-                {
-                    let mut has_any = false;
-                    for row in daily {
-                        if row.local_date < query_cutoff_date || row.totals.total_tokens == 0 {
-                            continue;
-                        }
-                        has_any = true;
-                        out.events.push(UsageEvent {
-                            local_date: row.local_date,
-                            source: "claude",
-                            model: row.model.clone(),
-                            totals: row.totals.clone(),
-                        });
-                    }
-                    if has_any && !session_key.is_empty() {
-                        seen_sessions.insert(session_key.clone());
-                    }
-                }
-            }
-            out.claude_sessions = seen_sessions.len() as u64;
         }
     }
 
@@ -2660,182 +2844,11 @@ fn project_from_index(
         }
     }
 
-    if want_codebuddy {
-        if let Some(sec) = index.providers.get(PROVIDER_CODEBUDDY) {
-            // Deduplicate `msg_id` globally across ALL raw indexed files (sorted deterministically
-            // by path) BEFORE filtering by `query_cutoff_date`, matching Claude dedup semantics.
-            let mut codebuddy_entries: Vec<(&str, &[ClaudeIndexedTurn])> = sec
-                .entries
-                .values()
-                .filter_map(|e| match &e.payload {
-                    IndexedPayload::Codebuddy { path, turns } => {
-                        Some((path.as_str(), turns.as_slice()))
-                    }
-                    _ => None,
-                })
-                .collect();
-            codebuddy_entries.sort_by(|a, b| a.0.cmp(b.0));
-
-            let mut deduped: Vec<(&str, &ClaudeIndexedTurn)> = Vec::new();
-            let mut id_to_idx: HashMap<&str, usize> = HashMap::new();
-            for (path, turns) in codebuddy_entries {
-                for turn in turns {
-                    if turn.totals.total_tokens == 0 {
-                        continue;
-                    }
-                    if let Some(ref id) = turn.msg_id {
-                        if let Some(&idx) = id_to_idx.get(id.as_str()) {
-                            if claude_turn_wins(turn, deduped[idx].1) {
-                                deduped[idx] = (path, turn);
-                            }
-                        } else {
-                            id_to_idx.insert(id.as_str(), deduped.len());
-                            deduped.push((path, turn));
-                        }
-                    } else {
-                        deduped.push((path, turn));
-                    }
-                }
-            }
-
-            let mut seen_sessions: HashSet<String> = HashSet::new();
-            for (owner_path, turn) in deduped {
-                if turn.local_date < query_cutoff_date {
-                    continue;
-                }
-                seen_sessions.insert(
-                    codebuddy_quota::codebuddy_session_key(Path::new(owner_path))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-                out.events.push(UsageEvent {
-                    local_date: turn.local_date,
-                    source: "codebuddy",
-                    model: turn.model.clone(),
-                    totals: turn.totals.clone(),
-                });
-            }
-
-            for entry in sec.entries.values() {
-                if !entry.modified_since(cutoff_tuple) {
-                    continue;
-                }
-                if let IndexedPayload::CompactedDaily {
-                    session_key, daily, ..
-                } = &entry.payload
-                {
-                    let mut has_any = false;
-                    for row in daily {
-                        if row.local_date < query_cutoff_date || row.totals.total_tokens == 0 {
-                            continue;
-                        }
-                        has_any = true;
-                        out.events.push(UsageEvent {
-                            local_date: row.local_date,
-                            source: "codebuddy",
-                            model: row.model.clone(),
-                            totals: row.totals.clone(),
-                        });
-                    }
-                    if has_any && !session_key.is_empty() {
-                        seen_sessions.insert(session_key.clone());
-                    }
-                }
-            }
-            out.codebuddy_sessions = seen_sessions.len() as u64;
-        }
-    }
-
-    if want_qoder {
-        if let Some(sec) = index.providers.get(PROVIDER_QODER) {
-            let mut qoder_entries: Vec<(&str, &[ClaudeIndexedTurn])> = sec
-                .entries
-                .values()
-                .filter_map(|e| match &e.payload {
-                    IndexedPayload::Qoder { path, turns } => {
-                        Some((path.as_str(), turns.as_slice()))
-                    }
-                    _ => None,
-                })
-                .collect();
-            qoder_entries.sort_by(|a, b| a.0.cmp(b.0));
-
-            let mut deduped: Vec<(&str, &ClaudeIndexedTurn)> = Vec::new();
-            let mut id_to_idx: HashMap<&str, usize> = HashMap::new();
-            for (path, turns) in qoder_entries {
-                for turn in turns {
-                    if turn.totals.total_tokens == 0 {
-                        continue;
-                    }
-                    if let Some(ref id) = turn.msg_id {
-                        if let Some(&idx) = id_to_idx.get(id.as_str()) {
-                            if claude_turn_wins(turn, deduped[idx].1) {
-                                deduped[idx] = (path, turn);
-                            }
-                        } else {
-                            id_to_idx.insert(id.as_str(), deduped.len());
-                            deduped.push((path, turn));
-                        }
-                    } else {
-                        deduped.push((path, turn));
-                    }
-                }
-            }
-
-            let mut seen_sessions: HashSet<String> = HashSet::new();
-            for (owner_path, turn) in deduped {
-                if turn.local_date < query_cutoff_date {
-                    continue;
-                }
-                seen_sessions.insert(
-                    qoder_quota::qoder_session_key(Path::new(owner_path))
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-                out.events.push(UsageEvent {
-                    local_date: turn.local_date,
-                    source: "qoder",
-                    model: turn.model.clone(),
-                    totals: turn.totals.clone(),
-                });
-            }
-
-            for entry in sec.entries.values() {
-                if !entry.modified_since(cutoff_tuple) {
-                    continue;
-                }
-                if let IndexedPayload::CompactedDaily {
-                    session_key, daily, ..
-                } = &entry.payload
-                {
-                    let mut has_any = false;
-                    for row in daily {
-                        if row.local_date < query_cutoff_date || row.totals.total_tokens == 0 {
-                            continue;
-                        }
-                        has_any = true;
-                        out.events.push(UsageEvent {
-                            local_date: row.local_date,
-                            source: "qoder",
-                            model: row.model.clone(),
-                            totals: row.totals.clone(),
-                        });
-                    }
-                    if has_any && !session_key.is_empty() {
-                        seen_sessions.insert(session_key.clone());
-                    }
-                }
-            }
-            out.qoder_sessions = seen_sessions.len() as u64;
-        }
-    }
-
     if want_trae {
         if let Some(sec) = index.providers.get(PROVIDER_TRAE) {
             let mut trae_entries: Vec<(&str, bool, &str, &[CodexIndexedTurn])> = sec
                 .entries
                 .values()
-                .filter(|e| e.modified_since(cutoff_tuple))
                 .filter_map(|e| match &e.payload {
                     IndexedPayload::Trae {
                         path,
@@ -2852,7 +2865,7 @@ fn project_from_index(
                 })
                 .collect();
 
-            trae_entries.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
+            trae_entries.sort_by_key(|row| codex_quota::rollout_preference(row.0, row.1));
 
             let mut seen_logical: HashSet<&str> = HashSet::new();
             let mut seen_resp_ids: HashSet<&str> = HashSet::new();
@@ -2866,13 +2879,16 @@ fn project_from_index(
                 }
                 let mut file_accepted = false;
                 for turn in turns {
-                    if turn.local_date < query_cutoff_date || turn.totals.total_tokens == 0 {
+                    if turn.totals.total_tokens == 0 {
                         continue;
                     }
                     if let Some(ref id) = turn.resp_id {
                         if !seen_resp_ids.insert(id.as_str()) {
                             continue;
                         }
+                    }
+                    if turn.local_date < query_cutoff_date {
+                        continue;
                     }
                     file_accepted = true;
                     out.events.push(UsageEvent {
@@ -3030,8 +3046,8 @@ struct ManagerInner {
     sync_meta: BTreeMap<String, RuntimeSyncMeta>,
     last_today_sync: Option<(Instant, NaiveDate)>,
     sync_epoch: u64,
-    saved_heatmap_epoch: u64,
-    saved_token_epochs: BTreeMap<String, u64>,
+    saved_heatmap_epoch: (u64, u64),
+    saved_token_epochs: BTreeMap<String, (u64, u64)>,
     scan_in_flight: bool,
     pending_max_days: i64,
     active_listeners: Vec<ProgressListener>,
@@ -3065,7 +3081,7 @@ impl TokenIndexManager {
                     sync_meta: BTreeMap::new(),
                     last_today_sync: None,
                     sync_epoch: 0,
-                    saved_heatmap_epoch: 0,
+                    saved_heatmap_epoch: (0, 0),
                     saved_token_epochs: BTreeMap::new(),
                     scan_in_flight: false,
                     pending_max_days: 0,
@@ -3367,18 +3383,23 @@ impl TokenIndexManager {
         let cutoff_date = today - Days::days(SCAN_DAYS - 1);
         let cutoff_sys = cutoff_sys_for_horizon(today, SCAN_DAYS, SystemTime::now());
 
-        let (projected, should_save) = {
+        let catalog = crate::api_pricing::current();
+        let pricing_version = catalog.cache_version();
+        let (mut projected, should_save) = {
             let mut guard = self.inner.0.lock().unwrap();
             let proj = project_from_index(&guard.index, filter, cutoff_date, cutoff_sys);
             let epoch = guard.sync_epoch;
-            let save = epoch > 0 && guard.saved_token_epochs.get(filter).copied() != Some(epoch);
+            let save = epoch > 0
+                && guard.saved_token_epochs.get(filter).copied() != Some((epoch, pricing_version));
             if save {
-                guard.saved_token_epochs.insert(filter.to_string(), epoch);
+                guard.saved_token_epochs.insert(filter.to_string(), (epoch, pricing_version));
             }
             (proj, save)
         };
 
+        token_usage::reprice_events(&mut projected.events, &catalog);
         let report = LocalTokenUsageReport {
+            pricing_version,
             provider_filter: filter.to_string(),
             scanned_at: Utc::now().to_rfc3339(),
             scan_duration_ms: started.elapsed().as_millis() as u64,
@@ -3426,17 +3447,18 @@ impl TokenIndexManager {
         let cutoff_date = today - Days::days(clamped_days - 1);
         let cutoff_sys = cutoff_sys_for_horizon(today, sync_horizon, SystemTime::now());
 
-        let projected = {
+        let mut projected = {
             let guard = self.inner.0.lock().unwrap();
             project_from_index(&guard.index, filter, cutoff_date, cutoff_sys)
         };
+        token_usage::reprice_events(&mut projected.events, &crate::api_pricing::current());
 
         LocalTokenRangeReport {
             provider_filter: filter.to_string(),
             days: clamped_days as u32,
             scanned_at: Utc::now().to_rfc3339(),
             scan_duration_ms: started.elapsed().as_millis() as u64,
-            summary: token_usage::aggregate_range(&projected.events, today, clamped_days),
+            summary: token_usage::aggregate_model_range(&projected.events, today, clamped_days, usize::MAX),
         }
     }
 
@@ -3465,18 +3487,22 @@ impl TokenIndexManager {
         let cutoff_date = today - Days::days(HEATMAP_SCAN_DAYS - 1);
         let cutoff_sys = cutoff_sys_for_horizon(today, HEATMAP_SCAN_DAYS, SystemTime::now());
 
-        let (projected, should_save) = {
+        let catalog = crate::api_pricing::current();
+        let pricing_version = catalog.cache_version();
+        let (mut projected, should_save) = {
             let mut guard = self.inner.0.lock().unwrap();
             let proj = project_from_index(&guard.index, "all", cutoff_date, cutoff_sys);
             let epoch = guard.sync_epoch;
-            let save = epoch > 0 && guard.saved_heatmap_epoch != epoch;
+            let save = epoch > 0 && guard.saved_heatmap_epoch != (epoch, pricing_version);
             if save {
-                guard.saved_heatmap_epoch = epoch;
+                guard.saved_heatmap_epoch = (epoch, pricing_version);
             }
             (proj, save)
         };
 
+        token_usage::reprice_events(&mut projected.events, &catalog);
         let report = HeatmapUsageReport {
+            pricing_version,
             schema_version: HEATMAP_SCHEMA_VERSION,
             today: today.format("%Y-%m-%d").to_string(),
             days_scanned: HEATMAP_SCAN_DAYS as u32,
@@ -3630,6 +3656,147 @@ mod tests {
         assert_eq!(total2, total1);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn v1_token_index_migration_preserves_history_and_replaces_covered_antigravity_days() {
+        let root = make_temp_test_dir("usage-v1-compatibility");
+        let home = root.join("home");
+        let index_path = root.join(TOKEN_INDEX_FILENAME);
+        let now = Local::now();
+        let today = now.date_naive();
+        let older = today - Days::days(40);
+        let mtime = system_time_to_tuple(SystemTime::now() - Duration::from_secs(40 * 86_400));
+        let daily = |date, tokens| DailyModelTotals {
+            local_date: date,
+            model: "gemini".to_owned(),
+            message_ids: Vec::new(),
+            totals: TokenTotals {
+                input_tokens: tokens,
+                total_tokens: tokens,
+                turns: 1,
+                ..Default::default()
+            },
+        };
+        let entry = |payload| IndexedEntry {
+            parser_version: 0,
+            stamp: Vec::new(),
+            mtime_secs: mtime.0,
+            mtime_nanos: mtime.1,
+            hot_on_last_scan: false,
+            payload,
+        };
+        let mut index = TokenIndex::default();
+        index.format_version = 1;
+        let section = index.providers.get_mut(PROVIDER_ANTIGRAVITY).unwrap();
+        section.parser_version = 2;
+        section.covered_days = 30;
+        section.entries.insert(
+            "agy:mirror".to_owned(),
+            entry(IndexedPayload::Antigravity {
+                db_path: home
+                    .join(".gemini/antigravity/conversations/mirror.db")
+                    .to_string_lossy()
+                    .into_owned(),
+                daily: vec![daily(today, 95), daily(older, 45)],
+            }),
+        );
+        section.entries.insert(
+            "gem:expired".to_owned(),
+            entry(IndexedPayload::CompactedDaily {
+                source: "gemini".to_owned(),
+                session_key: "expired".to_owned(),
+                daily: vec![daily(older, 125)],
+            }),
+        );
+        save_index_json_to_disk(&index_path, &serde_json::to_vec(&index).unwrap()).unwrap();
+
+        for directory in ["antigravity", "antigravity-cli"] {
+            let log = home
+                .join(".gemini")
+                .join(directory)
+                .join("brain/mirror/.system_generated/logs/transcript.jsonl");
+            let contents = serde_json::json!({
+                "type":"PLANNER_RESPONSE", "step_index":10, "created_at":now.to_rfc3339(),
+                "model":"gemini", "input_tokens":100, "cache_read_tokens":200, "output_tokens":10
+            })
+            .to_string();
+            write_backdated_file(&log, &contents, 0);
+        }
+
+        let manager = || {
+            TokenIndexManager::with_config(
+                index_path.clone(),
+                Some(ScanRoots::under_home(&home)),
+                Duration::from_secs(0),
+            )
+        };
+        let first = manager();
+        assert_eq!(first.scan_today_totals(true).1.total_tokens, 310);
+        assert!(first.stats().files_parsed >= 2);
+        let resumed = manager();
+        let (short, _) = resumed.local_token_usage(Some(PROVIDER_ANTIGRAVITY), true);
+        assert_eq!(short.today.totals.total_tokens, 310);
+        assert_eq!(short.last_30d.totals.total_tokens, 310);
+        assert_eq!(short.antigravity_sessions, 1);
+        let long = resumed.range_token_usage(Some(PROVIDER_ANTIGRAVITY), Some(180), true);
+        assert_eq!(long.summary.antigravity.total_tokens, 355);
+        assert_eq!(long.summary.gemini.total_tokens, 125);
+        let (heatmap, _) = resumed.heatmap_token_usage(false, |_| {});
+        assert_eq!(heatmap.daily.last().unwrap().antigravity.total_tokens, 310);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recent_codex_reopen_uses_the_live_rollout_when_the_archive_still_exists() {
+        let root = make_temp_test_dir("usage-recent-codex-unarchive");
+        let home = root.join("home");
+        let index_path = root.join(TOKEN_INDEX_FILENAME);
+        let codex = home.join(".codex");
+        let name = "rollout-2026-12-07-reopened.jsonl";
+        let archived = codex.join("archived_sessions").join(name);
+        let active = codex.join("sessions").join(name);
+        let line = |id: &str, input: u64| {
+            serde_json::json!({
+                "type":"token_usage_record","timestamp":Utc::now().to_rfc3339(),
+                "payload":{"response_id":id,"usage":{"input_tokens":input,"total_tokens":input}}
+            })
+            .to_string()
+                + "\n"
+        };
+        let first = line("resp-shared", 300);
+        write_backdated_file(&archived, &first, 30);
+        let manager = TokenIndexManager::with_config(
+            index_path,
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(0),
+        );
+        assert_eq!(
+            manager
+                .local_token_usage(Some(PROVIDER_CODEX), true)
+                .0
+                .today
+                .codex
+                .total_tokens,
+            300
+        );
+        write_backdated_file(&active, &(first + &line("resp-new", 120)), 15);
+        assert_eq!(
+            codex_quota::collect_codex_rollout_candidates(&codex, SystemTime::UNIX_EPOCH),
+            [active]
+        );
+        manager.inner.0.lock().unwrap().last_today_sync = None;
+        assert_eq!(manager.scan_today_totals(true).1.total_tokens, 420);
+        assert_eq!(
+            manager
+                .local_token_usage(Some(PROVIDER_CODEX), true)
+                .0
+                .last_30d
+                .codex
+                .total_tokens,
+            420
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -4565,7 +4732,136 @@ mod tests {
         assert_eq!(range180.summary.models.len(), 1);
         assert_eq!(range180.summary.models[0].model, "claude-sonnet-4");
 
+        // A newly discovered 26-day-old fork repeats a message from the vanished
+        // archive. It should only contribute its own 200-token message.
+        let fork = home.join(".claude/projects/proj_a/late-fork.jsonl");
+        let fork_ts = (Local::now() - Days::days(26)).to_rfc3339();
+        write_backdated_file(
+            &fork,
+            &format!(
+                "{}{}",
+                sample_claude_line_at(&aged_ts, "msg_dup_old", "claude-sonnet-4", 500, 1000, 900),
+                sample_claude_line_at(&fork_ts, "msg_fork", "claude-sonnet-4", 100, 0, 100),
+            ),
+            26 * 86_400,
+        );
+        let rescanned = mgr2.range_token_usage(Some("claude"), Some(180), true);
+        assert_eq!(rescanned.summary.claude.total_tokens, 3200);
+        assert_eq!(rescanned.summary.claude.turns, 3);
+
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn compacted_message_ids_survive_late_forks_owner_changes_and_date_filters() {
+        let today = Local::now().date_naive();
+        let old = today - Days::days(30);
+        for provider in [PROVIDER_CLAUDE, PROVIDER_CODEBUDDY, PROVIDER_QODER] {
+            let mut index = TokenIndex::default();
+            let turn = |date, id: &str, generated: u64| ClaudeIndexedTurn {
+                local_date: date,
+                msg_id: Some(id.to_owned()),
+                model: "test-model".to_owned(),
+                totals: TokenTotals {
+                    input_tokens: 100,
+                    cached_input_tokens: 50,
+                    output_tokens: generated - 10,
+                    reasoning_tokens: 10,
+                    total_tokens: 150 + generated,
+                    turns: 1,
+                    ..Default::default()
+                },
+            };
+            let entry = |path: &str, mtime_secs, turns| {
+                let path = path.to_owned();
+                IndexedEntry {
+                    parser_version: 0,
+                    stamp: Vec::new(),
+                    mtime_secs,
+                    mtime_nanos: 0,
+                    hot_on_last_scan: false,
+                    payload: match provider {
+                        PROVIDER_CLAUDE => IndexedPayload::Claude { path, turns },
+                        PROVIDER_CODEBUDDY => IndexedPayload::Codebuddy { path, turns },
+                        _ => IndexedPayload::Qoder { path, turns },
+                    },
+                }
+            };
+            let project = |index: &TokenIndex, date| {
+                let view = project_from_index(index, provider, date, SystemTime::UNIX_EPOCH);
+                let mut totals = TokenTotals::default();
+                for event in &view.events {
+                    totals.add(&event.totals);
+                    if !event.totals.price_inputs.is_empty() {
+                        assert_eq!(event.totals.price_inputs.len() as u64, event.totals.turns);
+                        let generated: u64 =
+                            event.totals.price_inputs.iter().map(|p| p.generated).sum();
+                        assert_eq!(
+                            generated,
+                            event.totals.output_tokens + event.totals.reasoning_tokens
+                        );
+                    }
+                }
+                totals
+            };
+            let section = index.providers.get_mut(provider).unwrap();
+            section.entries.insert(
+                "a".into(),
+                entry(
+                    "a",
+                    1,
+                    vec![turn(old, "shared", 100), turn(old, "unique", 30)],
+                ),
+            );
+            assert!(compact_settled_provider(provider, section, (10, 0)));
+            let bytes = serde_json::to_vec(&index).unwrap();
+            let mut index: TokenIndex = serde_json::from_slice(&bytes).unwrap();
+
+            // A new fork repeats the same message across midnight. The old row
+            // still wins ties, even if a short range does not include its day.
+            index
+                .providers
+                .get_mut(provider)
+                .unwrap()
+                .entries
+                .insert("b".into(), entry("b", 20, vec![turn(today, "shared", 100)]));
+            assert_eq!(project(&index, old).total_tokens, 430);
+            assert_eq!(project(&index, today).total_tokens, 0);
+
+            // A more complete copy replaces just its own ID, also after settling.
+            index
+                .providers
+                .get_mut(provider)
+                .unwrap()
+                .entries
+                .insert("b".into(), entry("b", 20, vec![turn(today, "shared", 200)]));
+            let totals = project(&index, old);
+            assert_eq!(
+                (totals.total_tokens, totals.turns, totals.reasoning_tokens),
+                (530, 2, 20)
+            );
+            assert_eq!(project(&index, today).total_tokens, 350);
+            assert!(compact_settled_provider(
+                provider,
+                index.providers.get_mut(provider).unwrap(),
+                (30, 0)
+            ));
+            assert_eq!(project(&index, old), totals);
+            index
+                .providers
+                .get_mut(provider)
+                .unwrap()
+                .entries
+                .remove("b");
+            assert_eq!(project(&index, old).total_tokens, 430);
+
+            // Pre-upgrade archives have no keys. Preserve their aggregate.
+            let mut legacy = serde_json::to_value(&index).unwrap();
+            let row = &mut legacy["providers"][provider]["entries"]["a"]["payload"]["daily"][0];
+            assert!(row.as_object_mut().unwrap().remove("message_ids").is_some());
+            let restored: TokenIndex = serde_json::from_value(legacy).unwrap();
+            assert_eq!(project(&restored, old).total_tokens, 430);
+        }
     }
 
     #[test]

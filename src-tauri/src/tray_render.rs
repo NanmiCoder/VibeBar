@@ -507,6 +507,7 @@ mod tests {
 
     fn make_window(pct: f64, status: &str) -> QuotaWindow {
         QuotaWindow {
+            cycle: None,
             remaining_percent: pct,
             used_percent: (100.0 - pct).max(0.0),
             status_text: status.to_string(),
@@ -521,6 +522,7 @@ mod tests {
         weekly: Option<f64>,
     ) -> QuotaSnapshot {
         QuotaSnapshot {
+            account_observed_since_ms: None,
             provider: provider.to_string(),
             source: "test".to_string(),
             agy_binary: provider.to_string(),

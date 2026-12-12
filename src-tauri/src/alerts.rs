@@ -248,12 +248,22 @@ pub struct AlertTracker {
     /// `(provider, group, window)` during the current low-quota episode.
     /// Scoped per provider so refreshing one CLI never clears another CLI's dedup state.
     notified_tier: HashMap<(String, String, QuotaWindowKind), u32>,
+    identities: HashMap<String, String>,
+    windows: HashMap<(String, String, QuotaWindowKind), (i64, i64)>,
     test_cycle: usize,
 }
 
 impl AlertTracker {
     pub fn reset(&mut self) {
         self.notified_tier.clear();
+        self.identities.clear();
+        self.windows.clear();
+    }
+
+    pub fn forget_provider(&mut self, provider: &str) {
+        self.identities.remove(provider);
+        self.notified_tier.retain(|(id, _, _), _| id != provider);
+        self.windows.retain(|(id, _, _), _| id != provider);
     }
 
     /// Evaluate a fresh live quota snapshot against configured thresholds.
@@ -274,6 +284,12 @@ impl AlertTracker {
         }
 
         let provider_id = normalize_provider(&snapshot.provider);
+        if let Some(identity) = snapshot.account.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if self.identities.get(provider_id).is_some_and(|old| !old.eq_ignore_ascii_case(identity)) {
+                self.forget_provider(provider_id);
+            }
+            self.identities.insert(provider_id.to_owned(), identity.to_owned());
+        }
         let mut triggered: Vec<QuotaAlertItem> = Vec::new();
 
         for group in &snapshot.groups {
@@ -288,6 +304,28 @@ impl AlertTracker {
                 };
                 let key = (provider_id.to_string(), group.name.clone(), kind);
 
+                use crate::quota_cycle::{cycle_for, CycleSlot, QuotaCycle};
+                let slot = match kind {
+                    QuotaWindowKind::Weekly => CycleSlot::Weekly,
+                    QuotaWindowKind::FiveHour => CycleSlot::FiveHour,
+                };
+                if let Some(QuotaCycle::Anchored { end_ms, precision_ms, .. }
+                    | QuotaCycle::ResetOnly { end_ms, precision_ms }) = cycle_for(snapshot, group, win, slot)
+                {
+                    if crate::quota_cycle::observation_ms(snapshot).is_some_and(|ts| ts >= end_ms) {
+                        continue;
+                    }
+                    // Keep the first anchor rather than accumulating countdown jitter.
+                    match self.windows.get(&key) {
+                        Some(&(old, precision)) if end_ms.saturating_sub(old)
+                            <= precision_ms.max(precision).saturating_add(2_000) => {}
+                        _ => {
+                            if self.windows.insert(key.clone(), (end_ms, precision_ms)).is_some() {
+                                self.notified_tier.remove(&key);
+                            }
+                        }
+                    }
+                }
                 let remaining = win.remaining_percent.clamp(0.0, 100.0);
                 let Some(matched) = lowest_breached_threshold(remaining, thresholds) else {
                     // Recovered above all configured thresholds -> re-arm for future drops.
@@ -431,6 +469,7 @@ mod tests {
         weekly: Option<f64>,
     ) -> QuotaSnapshot {
         QuotaSnapshot {
+            account_observed_since_ms: None,
             provider: provider.to_string(),
             source: format!("official-{provider}-cli"),
             agy_binary: format!("/usr/local/bin/{provider}"),
@@ -443,12 +482,14 @@ mod tests {
                 name: group_name.to_string(),
                 models: vec![],
                 five_hour: five_h.map(|rem| QuotaWindow {
+                    cycle: None,
                     remaining_percent: rem,
                     used_percent: 100.0 - rem,
                     status_text: "Refreshes in 2h 10m".to_string(),
                     resets_in: Some("2h 10m".to_string()),
                 }),
                 weekly: weekly.map(|rem| QuotaWindow {
+                    cycle: None,
                     remaining_percent: rem,
                     used_percent: 100.0 - rem,
                     status_text: "Refreshes in 3d".to_string(),
@@ -472,6 +513,20 @@ mod tests {
         assert_eq!(sanitize_thresholds(vec![5, 10, 10, 0, 99, 20]), vec![20, 10, 5]);
         assert_eq!(sanitize_thresholds(vec![]), vec![10, 5]);
         assert_eq!(sanitize_thresholds(vec![0, 100]), vec![10, 5]);
+    }
+
+    #[test]
+    fn low_quota_rearms_on_new_window_but_not_countdown_jitter() {
+        let mut tracker = AlertTracker::default();
+        let mut snap = make_snapshot(4.0, 80.0);
+        let end = Utc::now().timestamp_millis() + 3_600_000;
+        for (delta, expected) in [(0, 1), (58_000, 0), (-61_000, 0), (18_000_000, 1), (18_000_000, 0)] {
+            snap.groups[0].five_hour.as_mut().unwrap().cycle = Some(crate::quota_cycle::QuotaCycle::ResetOnly {
+                end_ms: end + delta,
+                precision_ms: 60_000,
+            });
+            assert_eq!(tracker.evaluate(&snap, true, &[10, 5]).len(), expected);
+        }
     }
 
     #[test]
@@ -636,6 +691,7 @@ mod tests {
             models: vec![],
             five_hour: None,
             weekly: Some(QuotaWindow {
+                cycle: None,
                 remaining_percent: 7.0,
                 used_percent: 93.0,
                 status_text: "Refreshes in 3d".to_string(),

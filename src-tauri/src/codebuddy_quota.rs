@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
@@ -36,6 +36,7 @@ pub const CODEBUDDY_LOCAL_SOURCE: &str = "official_codebuddy_cli_local";
 
 #[derive(Debug, Clone)]
 pub struct CodebuddyUsageRecord {
+    pub cache_write_tokens: u64,
     pub local_date: NaiveDate,
     pub model: String,
     pub input_tokens: u64,
@@ -63,30 +64,7 @@ pub(crate) fn expand_tilde(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
-pub(crate) fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path)
-            .map(|meta| (meta.permissions().mode() & 0o111) != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(windows)]
-    {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase());
-        matches!(ext.as_deref(), Some("exe" | "cmd" | "bat" | "com"))
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        true
-    }
-}
+pub(crate) use crate::cli_guard::is_executable_file;
 
 pub(crate) fn find_in_path(binary_name: &str) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
@@ -275,29 +253,6 @@ fn augmented_path_for(binary: &Path) -> OsString {
     env::join_paths(paths).unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default())
 }
 
-fn force_kill_probe_child(child: &mut std::process::Child) {
-    let pid = child.id();
-    #[cfg(windows)]
-    if pid > 0 {
-        use std::os::windows::process::CommandExt;
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-    }
-    let _ = child.kill();
-    #[cfg(unix)]
-    if pid > 1 {
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
-        }
-    }
-    let _ = child.wait();
-}
-
 pub(crate) fn probe_cli_raw_version_output_with_env(
     binary: &Path,
     timeout: Duration,
@@ -315,7 +270,7 @@ pub(crate) fn probe_cli_raw_version_output_with_env(
             Some("cmd" | "bat")
         );
         let mut c = if is_batch {
-            let comspec = env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+            let comspec = crate::cli_guard::system_cmd();
             let mut inner = Command::new(comspec);
             let raw_cmd = crate::pty_quota::format_windows_cmd_c_raw_arg(
                 &binary.to_string_lossy(),
@@ -354,8 +309,8 @@ pub(crate) fn probe_cli_raw_version_output_with_env(
         cmd.env(k, v);
     }
 
-    let mut child = cmd.spawn().ok()?;
-    let stdout_pipe = child.stdout.take();
+    let mut guard = crate::cli_guard::ProbeChild::spawn(&mut cmd, binary).ok()?;
+    let stdout_pipe = guard.child.stdout.take();
     let buf = Arc::new(Mutex::new(Vec::new()));
     let buf_clone = Arc::clone(&buf);
     let (eof_tx, eof_rx) = mpsc::channel::<()>();
@@ -384,11 +339,12 @@ pub(crate) fn probe_cli_raw_version_output_with_env(
 
     let deadline = Instant::now() + timeout.min(Duration::from_secs(6));
     loop {
-        match child.try_wait() {
+        crate::check_refresh_allowed().ok()?;
+        match guard.child.try_wait() {
             Ok(Some(st)) => {
                 let eof_reached = eof_rx.recv_timeout(PIPE_JOIN_TIMEOUT).is_ok();
                 if !eof_reached {
-                    force_kill_probe_child(&mut child);
+                    guard.force_kill();
                 }
                 if !st.success() {
                     return None;
@@ -401,7 +357,7 @@ pub(crate) fn probe_cli_raw_version_output_with_env(
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    force_kill_probe_child(&mut child);
+                    guard.force_kill();
                     // Detach reader thread rather than blocking indefinitely if a grandchild kept stdout open.
                     drop(eof_rx);
                     return None;
@@ -409,7 +365,7 @@ pub(crate) fn probe_cli_raw_version_output_with_env(
                 thread::sleep(Duration::from_millis(30));
             }
             Err(_) => {
-                force_kill_probe_child(&mut child);
+                guard.force_kill();
                 drop(eof_rx);
                 return None;
             }
@@ -474,6 +430,7 @@ pub fn fetch_codebuddy_quota(
     };
 
     Ok(QuotaSnapshot {
+        account_observed_since_ms: None,
         provider: "codebuddy".to_string(),
         source: CODEBUDDY_LOCAL_SOURCE.to_string(),
         agy_binary: binary_display,
@@ -981,6 +938,7 @@ fn parse_codebuddy_line_core(
         msg_id,
         ts_ms,
         CodebuddyUsageRecord {
+            cache_write_tokens: cache_create,
             local_date,
             model,
             input_tokens,
@@ -1015,42 +973,29 @@ pub(crate) fn parse_codebuddy_line_with_ts(
     Some((msg_id, ts_ms, rec))
 }
 
-/// Parse a single CodeBuddy JSONL file into compact per-file records for incremental indexing.
-/// Deduplicates multi-item updates of the same `messageId` within the file (even across local
-/// midnight) using `codebuddy_record_wins` and aggregates unkeyed (`None`) records by
-/// `(local_date, model)`.
+/// Deduplicate keyed updates even across local midnight.
 pub(crate) fn parse_codebuddy_jsonl_file(
     path: &Path,
     cutoff_date: NaiveDate,
 ) -> Vec<(Option<String>, CodebuddyUsageRecord)> {
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
+    try_parse_codebuddy_jsonl_file(path, cutoff_date).unwrap_or_default()
+}
+
+/// Keep anonymous requests separate until their per-request price inputs have been recorded.
+pub(crate) fn try_parse_codebuddy_jsonl_file(
+    path: &Path,
+    cutoff_date: NaiveDate,
+) -> std::io::Result<Vec<(Option<String>, CodebuddyUsageRecord)>> {
+    let file = fs::File::open(path)?;
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut raw_line = Vec::new();
     let mut out: Vec<(Option<String>, CodebuddyUsageRecord)> = Vec::new();
     let mut keyed_idx: HashMap<String, usize> = HashMap::new();
-    let mut unkeyed_idx: HashMap<(NaiveDate, String), usize> = HashMap::new();
 
-    loop {
-        raw_line.clear();
-        let Ok(n) = (&mut reader)
-            .take((MAX_JSONL_LINE_BYTES + 1) as u64)
-            .read_until(b'\n', &mut raw_line)
-        else {
-            break;
-        };
-        if n == 0 {
-            break;
-        }
-        if raw_line.len() > MAX_JSONL_LINE_BYTES {
-            while !raw_line.ends_with(b"\n") {
-                raw_line.clear();
-                match (&mut reader).take(64 * 1024).read_until(b'\n', &mut raw_line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
+    while let Some(ok_len) =
+        crate::request_metrics::try_read_capped_line(&mut reader, &mut raw_line)?
+    {
+        if !ok_len {
             continue;
         }
         let Ok(line) = std::str::from_utf8(&raw_line) else {
@@ -1070,25 +1015,10 @@ pub(crate) fn parse_codebuddy_jsonl_file(
                 out.push((Some(id), record));
             }
         } else {
-            let key = (record.local_date, record.model.clone());
-            if let Some(&idx) = unkeyed_idx.get(&key) {
-                let dst = &mut out[idx].1;
-                dst.input_tokens = dst.input_tokens.saturating_add(record.input_tokens);
-                dst.cached_input_tokens = dst
-                    .cached_input_tokens
-                    .saturating_add(record.cached_input_tokens);
-                dst.output_tokens = dst.output_tokens.saturating_add(record.output_tokens);
-                dst.reasoning_tokens = dst.reasoning_tokens.saturating_add(record.reasoning_tokens);
-                dst.total_tokens = dst.total_tokens.saturating_add(record.total_tokens);
-                dst.turns = dst.turns.saturating_add(record.turns);
-            } else {
-                unkeyed_idx.insert(key, out.len());
-                out.push((None, record));
-            }
+            out.push((None, record));
         }
     }
-
-    out
+    Ok(out)
 }
 
 /// Resolve the canonical parent session key for a CodeBuddy JSONL transcript so that
@@ -1403,6 +1333,7 @@ mod tests {
         let d2 = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
 
         let existing = CodebuddyUsageRecord {
+            cache_write_tokens: 0,
             local_date: d1,
             model: "deepseek-r2".to_string(),
             input_tokens: 1000,
@@ -1413,6 +1344,7 @@ mod tests {
             turns: 1,
         };
         let candidate = CodebuddyUsageRecord {
+            cache_write_tokens: 0,
             local_date: d1,
             model: "deepseek-r2".to_string(),
             input_tokens: 1000,
