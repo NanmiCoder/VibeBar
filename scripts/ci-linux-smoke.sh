@@ -20,7 +20,8 @@ mkdir -m 700 -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME/vibebar"
 # Simulate a saved tray-only preference on a desktop that no longer has a panel.
 cat > "$XDG_CONFIG_HOME/vibebar/settings.json" <<JSON
 {"refresh_mode":"manual","auto_check_updates":false,"hide_dock_icon":true,
- "language":"en","tray_quota_providers":["codex"],"custom_codebuddy_path":"$scratch/version-probe"}
+ "language":"en","active_provider":"codebuddy","tray_quota_providers":["codex"],
+ "custom_codebuddy_path":"$scratch/version-probe"}
 JSON
 # An offline version probe fails to reach its first line if Python inherits
 # AppRun's PYTHONHOME. Also check that the bundle flags have been cleared.
@@ -64,8 +65,6 @@ check_taskbar() {
 }
 
 wait_state Normal
-timeout 10 bash -c 'until [[ -e "$1" ]]; do sleep 0.1; done' _ "$scratch/probe-ok"
-echo 'Host Python probe passed.'
 wmctrl -ic "$window"
 check_taskbar
 # The second process must exit and bring the original window back.
@@ -107,9 +106,25 @@ wait_state Normal
 
 start_panel accept
 wait_tray_only
-menu=$(gdbus call --session --dest "$(head -1 "$scratch/item")" --object-path /MenuBar \
-  --method com.canonical.dbusmenu.GetLayout 0 1 "['label']")
-[[ $menu == *"Codex · Weekly"* && $menu == *"Quit VibeBar"* ]]
+# Local-only CLIs run --version only on an explicit refresh. Exercise the real
+# tray action for the active provider without starting any installed CLI.
+[[ ! -e "$scratch/probe-ok" ]] || { echo 'Unexpected CLI probe before manual refresh.' >&2; exit 1; }
+/usr/bin/python3 - "$(head -1 "$scratch/item")" <<'PY'
+import sys
+import dbus
+
+menu = dbus.Interface(dbus.SessionBus().get_object(sys.argv[1], "/MenuBar"), "com.canonical.dbusmenu")
+_, (_, _, items) = menu.GetLayout(0, 1, ["label"])
+labels = {props["label"]: item_id for item_id, props, _ in items if "label" in props}
+assert any("Codex · Weekly" in label for label in labels), labels
+assert "Quit VibeBar" in labels, labels
+menu.Event(labels["Refresh Quota Now"], "clicked", dbus.Int32(0, variant_level=1), 0)
+PY
+timeout 10 bash -c 'until [[ -e "$1" ]]; do sleep 0.1; done' _ "$scratch/probe-ok" || {
+  echo 'Host Python version probe did not complete after manual refresh.' >&2
+  exit 1
+}
+echo 'Host Python probe passed.'
 
 # The watcher can stay alive while the host goes away and comes back.
 close_to_tray
