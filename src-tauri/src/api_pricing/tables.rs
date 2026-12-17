@@ -372,13 +372,23 @@ fn tencent(rows: &Table, out: &mut Groups) {
 }
 
 fn ark(doc: &str) -> Prices {
-    let Some((_, body)) = doc.split_once("## 在线推理（常规）") else {
+    // The standard, low-latency and batch tables can be sibling H2 or H3 sections.
+    let mut lines = doc.lines();
+    let Some(heading) = lines.find(|s| s.trim_start_matches('#').trim() == "在线推理（常规）")
+    else {
         return Prices::new();
     };
+    let depth = heading.bytes().take_while(|&b| b == b'#').count();
+    if !(2..=3).contains(&depth) {
+        return Prices::new();
+    }
     let mut groups = Groups::new();
     let mut model = None;
     let mut standard = false;
-    for line in body.lines().take_while(|line| !line.starts_with("## ")) {
+    for line in lines.take_while(|line| {
+        let n = line.bytes().take_while(|&b| b == b'#').count();
+        n == 0 || n > depth
+    }) {
         let line = line.trim().trim_end_matches('\\').trim_end();
         if !line.starts_with('|') || !line.ends_with('|') {
             continue;
@@ -577,6 +587,11 @@ mod tests {
                 | |输入长度 (32, 128]|2|x|1|x|3|x|\n## 其他\n"
             );
             let data = parse("volcengine", &page);
+            let nested = page
+                .replace("## ", "### ")
+                .replace("### 其他", "### 批量推理");
+            let with_batch = format!("{nested}|Doubao-Seed-new|-|8|x|4|x|8|x|");
+            assert_eq!(parse("volcengine", &with_batch), data);
             let rates = &data["volcengine:doubao-seed-new"];
             assert_eq!(rates.len(), 2);
             assert_eq!(rates[0].max_prompt_tokens, Some(32_000));

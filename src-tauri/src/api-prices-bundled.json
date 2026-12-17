@@ -1,96 +1,96 @@
 {
   "schema": 1,
-  "revision": 1797050267,
-  "checked_at": "2026-12-12T04:37:47.811620Z",
+  "revision": 1797477281,
+  "checked_at": "2026-12-17T03:14:41.539505200Z",
   "sources": [
     {
       "name": "OpenAI",
       "status": "ok",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
       "models": 24
     },
     {
       "name": "Anthropic",
       "status": "ok",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
       "models": 21
     },
     {
       "name": "Google Gemini API",
       "status": "ok",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
       "models": 6
     },
     {
       "name": "Grok API",
       "status": "ok",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
       "models": 7
     },
     {
       "name": "Kimi API",
       "status": "ok",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
       "models": 3
     },
     {
       "name": "MiniMax API",
       "status": "ok",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
-      "models": 2
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
+      "models": 3
     },
     {
       "name": "Alibaba Cloud Model Studio",
       "status": "ok",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
       "models": 17
     },
     {
       "name": "Volcano Engine Ark",
       "status": "ok",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
-      "models": 9
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
+      "models": 10
     },
     {
       "name": "Tencent Cloud TokenHub",
       "status": "ok",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
       "models": 5
     },
     {
       "name": "DeepSeek API",
       "status": "ok",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
       "models": 2
     },
     {
       "name": "Z.AI API",
       "status": "ok",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
       "models": 10
     },
     {
       "name": "Command Code",
       "status": "ok",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
-      "models": 105
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
+      "models": 104
     },
     {
       "name": "Qoder",
       "status": "unverified",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
       "models": 0
     },
     {
       "name": "CodeBuddy",
       "status": "unverified",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
       "models": 0
     },
     {
       "name": "TRAE",
       "status": "unverified",
-      "last_success_at": "2026-12-12T04:37:47.811620Z",
+      "last_success_at": "2026-12-17T03:14:41.539505200Z",
       "models": 0
     }
   ],
@@ -1050,6 +1050,22 @@
     "commandcode:deepseek-v4.1-flash": [
       {
         "observed_from": "2026-12-11",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 150,
+            "cache_read": 3,
+            "cache_write": null,
+            "output": 600
+          }
+        ]
+      }
+    ],
+    "commandcode:deepseek-v4.1-flash-1214": [
+      {
+        "observed_from": "2026-12-17",
         "effective_from": null,
         "currency": "USD",
         "tiers": [
@@ -2597,6 +2613,22 @@
         ]
       }
     ],
+    "gemini-3.5-flash-lite": [
+      {
+        "observed_from": "2026-12-17",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 300,
+            "cache_read": 30,
+            "cache_write": null,
+            "output": 2500
+          }
+        ]
+      }
+    ],
     "gemini-3.6-flash": [
       {
         "observed_from": "2026-12-12",
@@ -3583,6 +3615,22 @@
         ]
       }
     ],
+    "minimax-m4-highspeed": [
+      {
+        "observed_from": "2026-12-17",
+        "effective_from": null,
+        "currency": "USD",
+        "tiers": [
+          {
+            "max_prompt_tokens": null,
+            "input": 1600,
+            "cache_read": 100,
+            "cache_write": null,
+            "output": 6200
+          }
+        ]
+      }
+    ],
     "tencent:hy-role": [
       {
         "observed_from": "2026-12-11",
@@ -3801,6 +3849,22 @@
         ]
       }
     ],
+    "volcengine:doubao-seed-2.2-turbo": [
+      {
+        "observed_from": "2026-12-17",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1024000,
+            "input": 3000,
+            "cache_read": 150,
+            "cache_write": null,
+            "output": 15000
+          }
+        ]
+      }
+    ],
     "volcengine:doubao-seed-character": [
       {
         "observed_from": "2026-12-11",
@@ -3836,6 +3900,20 @@
             "cache_read": 1200,
             "cache_write": null,
             "output": 30000
+          }
+        ]
+      },
+      {
+        "observed_from": "2026-12-17",
+        "effective_from": null,
+        "currency": "CNY",
+        "tiers": [
+          {
+            "max_prompt_tokens": 1024000,
+            "input": 3000,
+            "cache_read": 150,
+            "cache_write": null,
+            "output": 15000
           }
         ]
       }

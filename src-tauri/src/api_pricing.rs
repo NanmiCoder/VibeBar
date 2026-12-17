@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock, RwLock};
 
 pub(crate) mod documents;
 
-pub const BUNDLED_DATE: &str = "2026-12-12";
+pub const BUNDLED_DATE: &str = "2026-12-17";
 pub const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

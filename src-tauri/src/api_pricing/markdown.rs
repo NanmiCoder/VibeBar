@@ -125,10 +125,14 @@ fn token_count(digits: &str, scale: &str) -> Option<u64> {
 
 fn short_limit(doc: &str) -> Option<u64> {
     static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)short context:\s*(≤|<=|<)\s*([\d,]+)([km]?)\s+input tokens").unwrap()
+        Regex::new(
+            r"(?i)(?:short context:\s*(≤|<=|<)|use\s+(?:\*\*short\*\*|short)\s+for\s+up to)\s*([\d,]+)([km]?)\s+input tokens\b",
+        )
+        .unwrap()
     });
     let cap = LIMIT.captures(doc)?;
-    token_count(&cap[2], &cap[3])?.checked_sub(u64::from(&cap[1] == "<"))
+    token_count(&cap[2], &cap[3])?
+        .checked_sub(u64::from(cap.get(1).is_some_and(|op| op.as_str() == "<")))
 }
 
 fn parse_row(
@@ -273,12 +277,24 @@ fn google(doc: &str, day: NaiveDate) -> Prices {
         LazyLock::new(|| Regex::new(r"models/(gemini-[a-zA-Z0-9._-]+)\)").unwrap());
     let mut prices = Prices::new();
     for section in doc.split("## ") {
-        let Some((desc, tab)) = section.split_once(r#"{% tab title="Standard" %}"#) else {
-            continue;
-        };
-        let Some((tab, _)) = tab.split_once("{% /tab %}") else {
-            continue;
-        };
+        let (desc, tab, html) =
+            if let Some((desc, body)) = section.split_once(r#"{% tab title="Standard" %}"#) {
+                let Some((tab, _)) = body.split_once("{% /tab %}") else {
+                    continue;
+                };
+                (desc, tab, false)
+            } else if let Some((desc, body)) = section.split_once("\nStandard\n") {
+                let Some((tab, _)) = body
+                    .trim_start()
+                    .strip_prefix("<table>")
+                    .and_then(|s| s.split_once("</table>"))
+                else {
+                    continue;
+                };
+                (desc, tab, true)
+            } else {
+                continue;
+            };
         let Some(model) = LINK.captures(desc) else {
             continue;
         };
@@ -298,7 +314,18 @@ fn google(doc: &str, day: NaiveDate) -> Prices {
         {
             continue;
         }
+        let table = if html {
+            let Some(table) = google_paid_cells(tab) else {
+                continue;
+            };
+            Some(table)
+        } else {
+            None
+        };
         let field = |name: &str| {
+            if let Some(table) = &table {
+                return google_rate(table.get(name.strip_prefix("* ")?)?, day);
+            }
             let value = tab
                 .split("---")
                 .find(|row| row.trim_start().starts_with(name))?;
@@ -319,6 +346,38 @@ fn google(doc: &str, day: NaiveDate) -> Prices {
         }
     }
     prices
+}
+
+// The newer Markdown uses an HTML table. Keep line breaks in paid cells
+// so the hourly storage rate and dated promotions remain separate.
+fn google_paid_cells(tab: &str) -> Option<BTreeMap<&'static str, &str>> {
+    static CELL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?s)<t[hd]>(.*?)</t[hd]>").unwrap());
+    let mut rows = tab.split("<tr>").skip(1).map(|row| {
+        CELL.captures_iter(row)
+            .take(4)
+            .map(|c| c.get(1).unwrap().as_str().trim())
+            .collect::<Vec<_>>()
+    });
+    if rows.next()? != ["Feature", "Free Tier", "Paid Tier, per 1M tokens in USD"] {
+        return None;
+    }
+    let mut paid = BTreeMap::new();
+    for cells in rows {
+        let [label, _, value] = cells.as_slice() else {
+            continue;
+        };
+        let key = match *label {
+            "Input price" => "Input price",
+            "Output price" | "Output price (including thinking tokens)" => "Output price",
+            "Context caching price" => "Context caching price",
+            _ => continue,
+        };
+        if paid.insert(key, *value).is_some() {
+            return None;
+        }
+    }
+    Some(paid)
 }
 
 // Only the text-token line is eligible. A separate explicitly named storage
@@ -354,7 +413,11 @@ fn google_rate(raw: &str, day: NaiveDate) -> Option<String> {
         return Some(dates[if day < first { 1 } else { 3 }].to_owned());
     }
     // Parent's exact decimal parser rejects any remaining unit or qualifier.
-    Some(price)
+    Some(
+        price
+            .trim_end_matches(" (text / image / video / audio)")
+            .to_owned(),
+    )
 }
 
 #[cfg(test)]
@@ -377,6 +440,14 @@ mod tests {
 | gpt-new-mini | $40 | $2 | $10 |
 Short context: ≤272K input tokens. Long context: >272K input tokens."#;
         let prices = parse("openai", doc);
+        let updated = format!(
+            "Use **Short** for up to 272,000 input tokens.\n{}",
+            doc.split_once("Short context:").unwrap().0
+        );
+        assert_eq!(parse("openai", &updated), prices);
+        assert!(
+            !parse("openai", &updated.replace("272,000", "27,20")).contains_key("gpt-6.3-astra")
+        );
         let astra = &prices["gpt-6.3-astra"];
         assert_eq!(astra[0].max_prompt_tokens, Some(272_000));
         assert_eq!(astra[0].cache_read, Some(400));
@@ -449,6 +520,33 @@ Short context: ≤272K input tokens. Long context: >272K input tokens."#;
             assert!(google(&doc.replace("$6", invalid), day).is_empty());
         }
         assert!(google(&doc.replace("gemini-5-test", "gemini-5-image"), day).is_empty());
+    }
+
+    #[test]
+    fn google_html_uses_only_the_standard_paid_column() {
+        let doc = r#"## Example
+[model](/docs/models/gemini-5-text)
+Standard
+
+<table>
+<tr><th>Feature</th><th>Free Tier</th><th>Paid Tier, per 1M tokens in USD</th></tr>
+<tr><th>Input price</th><th>Free</th><th>$3.00</th></tr>
+<tr><td>Output price (including thinking tokens)</td><td>Free</td><td>$15</td></tr>
+<tr><td>Context caching price</td><td>-</td><td>$0.15
+Implicit caching only (explicit caching is not supported).</td></tr>
+</table>
+Batch
+<table><tr><th>Input price</th><th>Free</th><th>$1</th></tr></table>"#;
+        let day = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
+        let prices = google(doc, day);
+        let row = &prices["gemini-5-text"][0];
+        assert_eq!(
+            (row.input, row.output, row.cache_read, row.cache_write),
+            (3000, 15000, Some(150), Some(3000))
+        );
+        assert!(google(&doc.replace("1M tokens", "1K tokens"), day).is_empty());
+        assert!(google(&doc.replace("Standard", "Batch"), day).is_empty());
+        assert!(google(&doc.replace("Free Tier", "Paid Tier"), day).is_empty());
     }
 
     #[test]
