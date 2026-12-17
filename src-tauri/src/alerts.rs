@@ -6,7 +6,7 @@ use crate::pty_quota::{QuotaSnapshot, QuotaWindow};
 use crate::storage::{
     normalize_provider, normalize_theme, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEBUDDY,
     PROVIDER_CODEX, PROVIDER_COMMANDCODE, PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX,
-    PROVIDER_QODER, PROVIDER_TRAE,
+    PROVIDER_QODER, PROVIDER_TRAE, PROVIDER_WORKBUDDY, PROVIDER_DOUBAOWORK,
 };
 
 pub const DEFAULT_ALERT_THRESHOLDS: &[u32] = &[10, 5];
@@ -417,6 +417,8 @@ impl AlertTracker {
             PROVIDER_QODER => ("QODER", "Qoder", QuotaWindowKind::Weekly),
             PROVIDER_TRAE => ("TRAE CLI", "TRAE CLI", QuotaWindowKind::Weekly),
             PROVIDER_COMMANDCODE => ("COMMAND CODE", "Command Code", QuotaWindowKind::Weekly),
+            PROVIDER_WORKBUDDY => ("WORKBUDDY", "WorkBuddy", QuotaWindowKind::Weekly),
+            PROVIDER_DOUBAOWORK => ("DOUBAO WORK", "Doubao Work", QuotaWindowKind::Weekly),
             _ => ("GEMINI MODELS", "Gemini", QuotaWindowKind::FiveHour),
         };
 
@@ -473,6 +475,7 @@ mod tests {
             provider: provider.to_string(),
             source: format!("official-{provider}-cli"),
             agy_binary: format!("/usr/local/bin/{provider}"),
+            balance: None,
             cli_version: Some("1.5.21".to_string()),
             account: Some("dev@example.com".to_string()),
             plan: Some("Pro".to_string()),

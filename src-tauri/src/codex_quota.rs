@@ -22,6 +22,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Normalized local token usage record produced by offline session scanning.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderTokenRecord {
+    // None indicates a cumulative delta, not a measured request.
+    pub request_cache_writes: Option<u64>,
     pub local_date: NaiveDate,
     pub model: String,
     pub input_tokens: u64,
@@ -1273,6 +1275,7 @@ fn parse_rpc_responses(
                 provider: "codex".to_string(),
                 source: "official-codex-app-server".to_string(),
                 agy_binary: codex_binary.to_string(),
+                balance: None,
                 cli_version,
                 account: email,
                 plan: non_quota_plan,
@@ -1351,6 +1354,7 @@ fn parse_rpc_responses(
         provider: "codex".to_string(),
         source: "official-codex-app-server".to_string(),
         agy_binary: codex_binary.to_string(),
+        balance: None,
         cli_version,
         account: email,
         plan,
@@ -1793,7 +1797,7 @@ fn parse_session_reader_tagged_with_default_model<R: BufRead>(
     cutoff_date: NaiveDate,
     default_model: &str,
 ) -> std::io::Result<Vec<(Option<String>, ProviderTokenRecord)>> {
-    let events = crate::request_metrics::try_parse_codex_reader(
+    let events = crate::request_metrics::try_parse_codex_records(
         reader,
         "overview",
         i64::MIN,
@@ -1802,7 +1806,8 @@ fn parse_session_reader_tagged_with_default_model<R: BufRead>(
     )?;
     Ok(events
         .into_iter()
-        .filter_map(|event| {
+        .filter_map(|record| {
+            let event = record.event;
             let local_date = DateTime::<Utc>::from_timestamp_millis(event.ts_ms)?
                 .with_timezone(&Local)
                 .date_naive();
@@ -1817,6 +1822,7 @@ fn parse_session_reader_tagged_with_default_model<R: BufRead>(
                 response_id,
                 ProviderTokenRecord {
                     local_date,
+                    request_cache_writes: record.measured.then_some(event.cache_write_tokens.unwrap_or(0)),
                     model: event.model,
                     input_tokens: event.input_tokens,
                     cached_input_tokens: event.cached_input_tokens,
@@ -2478,6 +2484,19 @@ mod tests {
         assert_eq!(records[1].output_tokens, 100);
         assert_eq!(records[1].reasoning_tokens, 50);
         assert_eq!(records[1].total_tokens, 1650);
+    }
+
+    #[test]
+    fn replay_excludes_cumulative_writes_without_losing_them_from_usage() {
+        let jsonl = [
+            r#"{"type":"event_msg","timestamp":"2026-12-01T10:01:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cache_write_input_tokens":75,"output_tokens":10,"total_tokens":1010}}}}"#,
+            r#"{"type":"token_usage_record","timestamp":"2026-12-01T10:02:00Z","payload":{"response_id":"measured","usage":{"input_tokens":300,"output_tokens":20,"total_tokens":320}}}"#,
+        ].join("\n");
+        let rows = parse_session_reader_tagged(jsonl.as_bytes(), NaiveDate::MIN);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].1.cache_write_tokens, Some(75));
+        assert_eq!(rows[0].1.request_cache_writes, None);
+        assert_eq!(rows[1].1.request_cache_writes, Some(0));
     }
 
     #[test]

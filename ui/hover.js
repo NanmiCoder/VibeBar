@@ -52,6 +52,9 @@
     qoder: "./icons/qoder-color.svg",
     trae: "./icons/trae-color.svg",
     commandcode: "./icons/commandcode-color.svg",
+    workbuddy: "./icons/workbuddy-color.png",
+    doubaowork: "./icons/doubaowork-color.png",
+    dsh: "./icons/dsh-color.svg",
   };
 
   const SHORT_NAMES = {
@@ -65,6 +68,9 @@
     qoder: "Qoder",
     trae: "TRAE",
     commandcode: "Cmd",
+    workbuddy: "Work",
+    doubaowork: "Doubao",
+    dsh: "DSH",
   };
 
   const TEXT = {
@@ -82,6 +88,9 @@
       minsAgo: (n) => `${n}m ago`,
       hoursAgo: (n) => `${n}h ago`,
       daysAgo: (n) => `${n}d ago`,
+      recharge: "Cash balance",
+      bonus: "Bonus",
+      noWallets: "No wallets",
       apiKeyBadge: "API Key",
       apiKeyNote: "API Key mode · Offline local token analytics active",
       teamBadge: "Team",
@@ -112,6 +121,9 @@
       minsAgo: (n) => `${n}m 前`,
       hoursAgo: (n) => `${n}h 前`,
       daysAgo: (n) => `${n}d 前`,
+      recharge: "充值余额",
+      bonus: "赠金",
+      noWallets: "暂无钱包",
       apiKeyBadge: "API Key",
       apiKeyNote: "API Key 模式 · 本地离线 Token 统计正常运行",
       teamBadge: "Team",
@@ -242,6 +254,11 @@
       valEl.textContent = formatPct(pct);
       valEl.classList.add(levelClass(pct));
       unitEl.textContent = dict.left;
+    } else if (payload.mode_kind === "balance") {
+      valEl.textContent = window.formatWallets(payload.balance?.recharge) ||
+        (payload.balance?.bonus?.length ? "—" : dict.noWallets);
+      valEl.classList.add("level-tag");
+      unitEl.textContent = dict.recharge;
     } else if (payload.mode_kind === "api_key") {
       valEl.textContent = dict.apiKeyBadge;
       valEl.classList.add("level-tag");
@@ -280,7 +297,9 @@
     } else {
       let note = dict.uncheckedNote;
       let isErr = false;
-      if (payload.mode_kind === "api_key") note = dict.apiKeyNote;
+      if (payload.mode_kind === "balance") {
+        note = dict.bonus + "  " + (window.formatWallets(payload.balance?.bonus) || "—");
+      } else if (payload.mode_kind === "api_key") note = dict.apiKeyNote;
       else if (payload.mode_kind === "team") note = dict.teamNote;
       else if (payload.mode_kind === "local_only") note = dict.localNote;
       else if (payload.mode_kind === "refreshing") note = dict.refreshingNote;

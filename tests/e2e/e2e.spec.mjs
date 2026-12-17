@@ -15,6 +15,7 @@ const MIME = {
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".mp3": "audio/mpeg",
   ".json": "application/json; charset=utf-8",
 };
 
@@ -55,6 +56,7 @@ function installMockTauriInitScript(mockOptions = {}) {
   ] : [];
   let quotaCycleRefreshed = false;
   let quotaCycleGate = null;
+  if (opts.platform) Object.defineProperty(navigator, "platform", { value: opts.platform });
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const pad = (n) => String(n).padStart(2, "0");
@@ -63,17 +65,16 @@ function installMockTauriInitScript(mockOptions = {}) {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   })();
 
-  const makeTotals = (input, cached, output, reasoning, requests, sessions) => ({
+  const makeTotals = (input, cached, output, reasoning, turns, sessions) => ({
     input_tokens: input,
     cached_input_tokens: cached,
     output_tokens: output,
     reasoning_tokens: reasoning,
     total_tokens: input + cached + output + reasoning,
-    requests,
+    turns,
     sessions,
     ...(opts.requestTimingGaps ? {
-      turns: requests,
-      api_estimate: { input_nanos: 100_000_000, output_nanos: 200_000_000, priced_requests: requests },
+      api_estimate: { input_nanos: 100_000_000, output_nanos: 200_000_000, priced_requests: turns },
     } : {}),
   });
 
@@ -234,7 +235,53 @@ function installMockTauriInitScript(mockOptions = {}) {
       cooldown_remaining_secs: null,
       detected_path: "/usr/local/bin/command-code",
     },
+    dsh: {
+      provider: "dsh",
+      snapshot: {
+        provider: "dsh",
+        source: opts.dshSignedOut ? "official_dsh_cli_local" : "official_dsh_cli",
+        agy_binary: "/usr/local/bin/dsh",
+        cli_version: "0.3.0",
+        account: null,
+        plan: opts.dshSignedOut ? null : "API Balance",
+        balance: opts.dshSignedOut ? null : opts.dshBalance ?? {
+          recharge: [{ currency: "CNY", balance: "42.1875000000000000" }, { currency: "USD", balance: "0E-16" }],
+          bonus: [{ currency: "CNY", balance: "7.50" }],
+        },
+        fetched_at: nowIso,
+        cached: false,
+        groups: [],
+      },
+      refreshing: false,
+      last_error: null,
+      cooldown_remaining_secs: null,
+      detected_path: "/usr/local/bin/dsh",
+    },
   };
+
+  for (const [id, dir] of [
+    ["workbuddy", "/Users/demo/.workbuddy"],
+    ["doubaowork", "/Users/demo/Library/Application Support/DoubaoWork"],
+  ]) {
+    providers[id] = {
+      provider: id,
+      snapshot: {
+        provider: id,
+        source: `${id}_desktop_local`,
+        agy_binary: dir,
+        cli_version: null,
+        account: null,
+        plan: "Local Tokens",
+        fetched_at: nowIso,
+        cached: false,
+        groups: [],
+      },
+      refreshing: false,
+      last_error: null,
+      cooldown_remaining_secs: null,
+      detected_path: dir,
+    };
+  }
 
   const missingSet = new Set(Array.isArray(opts.missingProviders) ? opts.missingProviders : []);
   for (const pid of missingSet) {
@@ -284,13 +331,14 @@ function installMockTauriInitScript(mockOptions = {}) {
     custom_qoder_path: null,
     custom_trae_path: null,
     custom_commandcode_path: null,
+    custom_dsh_path: null,
     show_tray_title: true,
     show_tray_tokens: true,
     tray_provider: "active",
     tray_quota_providers: [],
     tray_quota_metric: "weekly",
     pinned: false,
-    hide_dock_icon: false,
+    hide_dock_icon: !!opts.trayOnly,
     mask_account: false,
     low_quota_alert_enabled: true,
     alert_thresholds: [10, 5],
@@ -373,6 +421,10 @@ function installMockTauriInitScript(mockOptions = {}) {
         qoder_tokens: 0,
         trae_tokens: 0,
         commandcode_tokens: 0,
+        workbuddy_tokens: 3200 * wave,
+        doubaowork_tokens: 321 * wave,
+        dsh_tokens: 1_500 * wave * scale,
+        dsh: makeTotals(800 * wave * scale, 500 * wave * scale, 200 * wave * scale, 0, wave, 0),
         totals: tot,
         antigravity: agyTok,
         gemini: zeroTok(),
@@ -384,12 +436,32 @@ function installMockTauriInitScript(mockOptions = {}) {
         codebuddy: makeTotals(0, 0, 0, 0, 0, 0),
         qoder: makeTotals(1_000 * wave * scale, 4_000 * wave * scale, 400 * wave * scale, 100 * wave * scale, wave, 0),
         trae: makeTotals(900 * wave * scale, 3_500 * wave * scale, 350 * wave * scale, 120 * wave * scale, wave, 0),
+        workbuddy: makeTotals(1000 * wave, 2000 * wave, 200 * wave, 0, wave, 0),
+        doubaowork: makeTotals(321 * wave, 0, 0, 0, wave, 0),
         commandcode: makeTotals(700 * wave * scale, 2_500 * wave * scale, 250 * wave * scale, 50 * wave * scale, wave, 0),
       };
     });
   };
 
-  const makeRangeSummary = (mult, days = 7) => ({
+  const makeRangeSummary = (mult, days = 7, provider = "all") => {
+    const daily = makeCalendarDaily(days, 1);
+    const bySource = {};
+    for (const [id, model] of [["workbuddy", "hy4dev"], ["doubaowork", "doubao-model-38"], ["dsh", "deepseek-flash"]]) {
+      const sum = (key) => daily.reduce((n, day) => n + day[id][key], 0);
+      const totals = makeTotals(sum("input_tokens"), sum("cached_input_tokens"), sum("output_tokens"), 0, sum("turns"), 0);
+      bySource[id] = totals;
+      if (provider === id) {
+        return {
+          [id]: totals, totals,
+          models: [{ source: id, model, totals }],
+          daily: daily.map(day => ({ ...day, totals: day[id], total_tokens: day[id].total_tokens })),
+        };
+      }
+    }
+    return makeCombinedSummary(mult, bySource, daily);
+  };
+
+  const makeCombinedSummary = (mult, bySource, daily) => ({
     totals: {
       ...makeTotals(120_000 * mult, 980_000 * mult, 45_000 * mult, 12_000 * mult, 48 * mult, 6 * mult),
       ...(opts.leaderboardPricing ? {
@@ -417,6 +489,7 @@ function installMockTauriInitScript(mockOptions = {}) {
     codebuddy: makeTotals(0, 0, 0, 0, 0, 0),
     qoder: makeTotals(4_000 * mult, 18_000 * mult, 1_200 * mult, 300 * mult, 3 * mult, 0),
     trae: makeTotals(3_500 * mult, 14_000 * mult, 1_100 * mult, 400 * mult, 2 * mult, 0),
+    ...bySource,
     commandcode: makeTotals(2_500 * mult, 9_000 * mult, 900 * mult, 150 * mult, 2 * mult, 0),
     models: [
       {
@@ -449,12 +522,19 @@ function installMockTauriInitScript(mockOptions = {}) {
         source: "commandcode",
         totals: makeTotals(2_500 * mult, 9_000 * mult, 900 * mult, 150 * mult, 2 * mult, 0),
       },
+      { model: "hy4dev", source: "workbuddy", totals: bySource.workbuddy },
+      { model: "doubao-model-38", source: "doubaowork", totals: bySource.doubaowork },
+      {
+        model: "deepseek-flash",
+        source: "dsh",
+        totals: bySource.dsh,
+      },
     ],
-    daily: makeCalendarDaily(days, 1),
+    daily,
   });
 
   const makeScopedRange = (mult, days, providerFilter) => {
-    const range = makeRangeSummary(mult, days);
+    const range = makeRangeSummary(mult, days, providerFilter);
     if (opts.vendorRanking) {
       const all = [
         // Two CLIs using the same price source. Only one request on the second row has a price.
@@ -525,6 +605,9 @@ function installMockTauriInitScript(mockOptions = {}) {
     qoder_sessions: 4,
     trae_sessions: 3,
     commandcode_sessions: 2,
+    dsh_sessions: 8,
+    workbuddy_sessions: 8,
+    doubaowork_sessions: 6,
     today: makeScopedRange(1, 1, providerFilter),
     last_7d: makeScopedRange(5, 7, providerFilter),
     last_30d: makeScopedRange(18, 30, providerFilter),
@@ -533,7 +616,7 @@ function installMockTauriInitScript(mockOptions = {}) {
   const makeHeatmapReport = () => {
     const baseNow = new Date(nowMs);
     return {
-      schema_version: 8,
+      schema_version: 10,
       today: todayStr,
       days_scanned: 189,
       scanned_at: nowIso,
@@ -582,6 +665,9 @@ function installMockTauriInitScript(mockOptions = {}) {
           qoder: qoderTok,
           trae: traeTok,
           commandcode: ccTok,
+          workbuddy: makeTotals(1000, 2000, 200, 0, 1, 0),
+          doubaowork: makeTotals(321, 0, 0, 0, 1, 0),
+          dsh: makeTotals(800 * base, 500 * base, 200 * base, 0, base, 0),
         };
       }),
       models_30d: makeRangeSummary(18, 30).models,
@@ -972,6 +1058,15 @@ function installMockTauriInitScript(mockOptions = {}) {
 
   const getResolvedTheme = () => (settings.theme === "dark" ? "dark" : "light");
 
+  // Use each smart tier's lower bound so the mock deadline is deterministic.
+  const nextRefreshAt = () => {
+    if (settings.refresh_mode === "manual") return null;
+    const minutes = settings.refresh_mode === "fixed"
+      ? settings.refresh_interval_minutes
+      : { rapid: 2, quick: 5, active: 12, balanced: 20, relaxed: 40 }[settings.random_refresh_tier];
+    return new Date(nowMs + minutes * 60_000).toISOString();
+  };
+
   const getAppState = () => ({
     active_provider: settings.active_provider,
     providers: settings.refresh_mode === "local"
@@ -986,12 +1081,17 @@ function installMockTauriInitScript(mockOptions = {}) {
     last_error: null,
     cooldown_remaining_secs: null,
     agy_detected_path: providers.antigravity?.detected_path || null,
-    next_refresh_at: new Date(nowMs + 1_200_000).toISOString(),
+    next_refresh_at: nextRefreshAt(),
     refresh_gradient_level: 0,
     launch_at_login: launchAtLogin,
+    tray_available: opts.trayAvailable !== false,
   });
 
   window.__VIBEBAR_E2E_LOG__ = [];
+  window.__VIBEBAR_E2E_SET_TRAY__ = (available) => {
+    opts.trayAvailable = available;
+    emit("quota-state-updated", getAppState());
+  };
   window.__VIBEBAR_E2E_INSTALL_PROVIDER__ = (pid) => {
     if (!providers[pid]) return;
     providers[pid].detected_path = `/usr/local/bin/${pid === "antigravity" ? "agy" : pid}`;
@@ -1025,6 +1125,52 @@ function installMockTauriInitScript(mockOptions = {}) {
       invoke: async (cmd, args = {}) => {
         window.__VIBEBAR_E2E_LOG__.push({ cmd, args });
         switch (cmd) {
+          case "cancel_replay":
+            return null;
+          case "reveal_replay_video":
+            if (window.replayRevealError) throw window.replayRevealError;
+            return null;
+          case "save_replay_video": {
+            const data = atob(args.chunk);
+            if (!args.offset) {
+              window.replayUpload = {
+                id: args.uploadId, size: 0, chunks: 0,
+                signature: [...data.slice(0, 8)].map(c => c.charCodeAt(0)),
+              };
+            }
+            const upload = window.replayUpload;
+            if (upload.id !== args.uploadId || upload.size !== args.offset) throw new Error("Invalid chunk");
+            upload.chunks++;
+            upload.size += data.length;
+            if (upload.size < args.total) return null;
+            window.replayVideo = { size: upload.size, chunks: upload.chunks, signature: upload.signature };
+            return opts.replayPath || "Downloads/VibeBar-Replay.mp4";
+          }
+          case "build_replay": {
+            if (opts.replayEmpty) return { sources: [] };
+            if (opts.replayError) throw new Error("Unavailable");
+            if (opts.replayDelay) await new Promise(r => setTimeout(r, opts.replayDelay));
+            const year = args.year, priced = !opts.replayUnpriced;
+            return {
+              year, first: year+"-01-02", last: year+"-12-03", through: year+"-12-12",
+              exactTokens: "1280456789", activeDays: 243,
+              months: [23, 143, 69, 72, 86, 107, 90, 54, 108, 188, 228].map(n=>n*1000000).concat(112456789),
+              peak: [year+"-02-17", 21123456],
+              models: opts.noModelNames ? [] : [
+                { model: "gpt-5.4", source: "codex", tokens: "1024000000", rank: 1 },
+                { model: "claude-opus-4-6", source: "claude", tokens: "150000000", rank: 2 },
+                { model: "claude-sonnet-4-6", source: "claude", tokens: "106456789", rank: 3 },
+              ],
+              sources: [{id:"codex",activeDays:176,tokens:1024000000},{id:"claude",activeDays:104,tokens:256456789}],
+              totals: {input_tokens:300000000, cached_input_tokens:724000000, output_tokens:216456789, reasoning_tokens:40000000},
+              rateDate: "2026-12-12", incomplete:false,
+              estimate: {
+                pricedTokens: priced ? "1024000000" : "0", unmatchedTokens: priced ? "256456789" : "1280456789", lowNanos: "931000000000", highNanos: "931000000000",
+                lines: priced ? { "gpt-5.4": { rates:[2500,250,15000,0,0], counts:[300000000,724000000,0,0,0,0], lowNanos:"931000000000", highNanos:"931000000000" }} : {},
+              },
+              moments: args.stories ? {night:{date:"10/18",time:"02:17",source:"codex"},longest:{source:"claude",messages:86}} : {},
+            };
+          }
           case "get_state":
             return getAppState();
           case "set_active_provider":
@@ -1216,8 +1362,9 @@ function installMockTauriInitScript(mockOptions = {}) {
             };
           }
           case "get_update_status":
+            if (opts.updateStatus) return opts.updateStatus;
             return {
-              current_version: "0.1.15",
+              current_version: "0.1.17",
               status: "idle",
               latest_version: null,
               release_notes: null,
@@ -1246,6 +1393,12 @@ function installMockTauriInitScript(mockOptions = {}) {
               weekly: { remaining_percent: 78, resets_in: "4d 6h" },
               five_hour: { remaining_percent: 84, resets_in: "2h 15m" },
               mode_kind: "quota",
+              ...(opts.hoverDsh ? {
+                provider: "dsh", provider_name: "DeepSeek Harness",
+                mode_kind: "balance", plan: "API Balance", group_name: null,
+                primary_remaining_percent: null, weekly: null, five_hour: null,
+                balance: providers.dsh.snapshot.balance,
+              } : {}),
               refreshing: false,
               stale: Boolean(opts.hoverStale || opts.hoverErrorHint),
               error_hint: opts.hoverErrorHint || null,
@@ -1501,7 +1654,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       assert.equal(await card.locator(".model-leader-row").count(), 11);
       assert.doesNotMatch(await card.textContent(), /Gemini|claude-opus/i);
       await scope("all").click();
-      await page.waitForFunction(() => document.querySelectorAll("#leaderboard-card .model-leader-row").length === 16);
+      await page.waitForFunction(() => document.querySelectorAll("#leaderboard-card .model-leader-row").length === 19);
       await range("quota_cycle").click();
       await card.locator(".leader-period").waitFor();
       assert.match(await card.textContent(), /各自周期/);
@@ -1913,6 +2066,182 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       await context.close();
     }
   });
+  it("opens Replay without scanning, then reports exact annual tokens independently of price coverage", async () => {
+    const {context,page,errors} = await openPage("index.html", {width:720,height:440});
+    try {
+      const scans = () => page.evaluate(() => window.__VIBEBAR_E2E_LOG__.filter(e=>e.cmd==="build_replay"));
+      await page.click("#btn-replay");
+      assert.equal((await scans()).length,0);
+      assert.equal(await page.isChecked("#replay-stories"),false);
+      await page.selectOption("#replay-year","2024");
+      await page.check("#replay-stories");
+      const selected = await page.$$eval("#replay-sources input:checked",nodes=>nodes.map(n=>n.value));
+      await page.click("#replay-build");
+      await page.waitForSelector("#replay-screen canvas",{timeout:6000});
+      assert.deepEqual((await scans()).map(s=>s.args),[{year:2024,providers:selected,stories:true}]);
+      assert.match(await page.innerText("#replay-summary"),/12\.8 亿/);
+      assert.doesNotMatch(await page.innerText("#replay-summary"),/1,280,456,789/);
+      assert.deepEqual(await page.evaluate(() =>
+        ["0","9999","10000","50000000","99999949","99999950","500000000","2000000000",
+          "10000000000","122294864661","1000000000000","9007199254740993"]
+          .map(n => window.formatReplayTokens(n, true))
+      ), ["0","9999","1 万","5000 万","9999.99 万","1 亿","5 亿","20 亿",
+        "100 亿","1,222.95 亿","1 万亿","9,007.2 万亿"]);
+      assert.match(await page.innerText("#replay-summary"),/79.9%/);
+      assert.match(await page.innerText("#replay-summary"),/\$931.00/);
+      assert.equal(await page.getAttribute("#replay-seek","max"),"36");
+      await page.click("#replay-ranking");
+      assert.equal(await page.inputValue("#replay-seek"),"24.28");
+      await page.click("#replay-details-title");
+      assert.match(await page.innerText("#replay-breakdown"),/#1  ?gpt-5.4 · 10\.24 亿/);
+      assert.match(await page.innerText("#replay-breakdown"),/2\.56 亿/);
+      await page.check("#replay-breakdown input");
+      assert.match(await page.innerText("#replay-breakdown"),/1,280,456,789/);
+      assert.match(await page.innerText("#replay-breakdown"),/#1  ?gpt-5.4 · 1,024,000,000/);
+      assert.match(await page.innerText("#replay-breakdown"),/256,456,789/);
+      await page.uncheck("#replay-breakdown input");
+      assert.doesNotMatch(await page.innerText("#replay-breakdown"),/1,280,456,789/);
+      await page.click("#replay-details-title");
+      await page.uncheck("#replay-cost");
+      await page.check("#replay-portrait");
+      await page.waitForSelector("#replay-screen canvas[height='1920']");
+      assert.equal(await page.getAttribute("#replay-seek","max"),"19");
+      await page.click("#replay-ranking");
+      assert.equal(await page.inputValue("#replay-seek"),"13.16");
+      await page.evaluate(()=>{
+        const slider=document.getElementById("replay-seek");
+        for(const value of [1,2,4,5,7.9,9.8,10.7,11.7,13,14.8,15.5,17,18.9]){
+          slider.value=value;
+          slider.dispatchEvent(new Event("input"));
+        }
+      });
+      await page.check("#replay-wide");
+      await page.waitForSelector("#replay-screen canvas[width='1920']");
+      assert.equal(await page.getAttribute("#replay-seek","max"),"36");
+      assert.equal((await scans()).length,1);
+      await page.click("#replay-back");
+      for(const box of await page.$$("#replay-sources input:checked")) await box.uncheck();
+      assert.equal(await page.isDisabled("#replay-build"),true);
+      await page.keyboard.press("Escape");
+      await page.waitForSelector("#replay-dialog",{state:"hidden"});
+      assert.deepEqual(errors,[]);
+    } finally { await context.close(); }
+  });
+
+  it("keeps tokens when no price matches, and discards a cancelled scan", async () => {
+    const {context,page,errors}=await openPage("index.html",undefined,{language:"en",replayUnpriced:true,replayDelay:300,noModelNames:true});
+    try {
+      await page.click("#btn-replay");
+      await page.click("#replay-build");
+      await page.click("#replay-cancel");
+      await page.waitForSelector("#replay-build:enabled");
+      assert.equal(await page.isVisible("#replay-result"),false);
+      await page.click("#replay-build");
+      await page.waitForSelector("#replay-screen canvas",{timeout:6000});
+      assert.match(await page.innerText("#replay-summary"),/1\.28B/);
+      assert.match(await page.innerText("#replay-summary"),/No matching rates/);
+      assert.equal(await page.isVisible("#replay-cost"),false);
+      assert.match(await page.innerText("#replay-ranking"),/Top agents/);
+      await page.click("#replay-ranking");
+      assert.equal(await page.inputValue("#replay-seek"),"24.28");
+      assert.deepEqual(errors,[]);
+    } finally { await context.close(); }
+  });
+
+  for (const [platform, label, replayPath] of [
+    ["Linux x86_64", "打开所在文件夹", "/home/test/下载/VibeBar-Replay.mp4"],
+    ["MacIntel", "在 Finder 中显示", "/Users/Test User/Downloads/VibeBar-Replay.mp4"],
+    ["Win32", "在文件资源管理器中显示", "C:\\Users\\Test User\\Downloads\\我的视频\\VibeBar-Replay.mp4"],
+  ]) {
+    it(`reveals only successful exports on request and never saves cancelled videos on ${platform}`, async () => {
+      const viewport = platform === "Win32" ? { width: 720, height: 440 } : undefined;
+      const { context, page, errors } = await openPage("index.html", viewport, { platform, replayPath });
+      try {
+        const reveals = () => page.evaluate(() => window.__VIBEBAR_E2E_LOG__
+          .filter(e => e.cmd === "reveal_replay_video").map(e => e.args));
+        // Exercise the real canvas and soundtrack with a short timeline. Browser
+        // codecs differ across CI hosts, so mock only the MediaRecorder boundary.
+        await page.evaluate(() => {
+          const makeFilm = window.createReplayFilm;
+          window.createReplayFilm = async (options) => ({ ...await makeFilm(options), duration: 0.6 });
+          window.MediaRecorder = class {
+            static isTypeSupported(type) { return type === "video/mp4"; }
+            constructor(stream) {
+              window.replayTracks = stream.getTracks().map(track => track.kind).sort();
+              this.mimeType = "video/mp4";
+            }
+            start() { this.state = "recording"; }
+            stop() {
+              this.state = "inactive";
+              const data = new Blob([new Uint8Array(4), "ftyp", new Uint8Array(1024 * 1024 + 32)]);
+              this.ondataavailable({ data });
+              this.onstop();
+            }
+          };
+        });
+        await page.click("#btn-replay");
+        await page.click("#replay-build");
+        await page.waitForSelector("#replay-save:enabled");
+        assert.equal(await page.isVisible("#replay-reveal"), false);
+        await page.click("#replay-save");
+        await page.waitForFunction(() => !!window.replayTracks);
+        assert.equal(await page.isDisabled("#replay-portrait"), true);
+        await page.click("#replay-cancel");
+        assert.equal(await page.evaluate(() => !!window.replayVideo), false);
+        assert.equal(await page.isVisible("#replay-reveal"), false);
+        await page.click("#replay-save");
+        await page.waitForFunction(() => !!window.replayVideo, null, { timeout: 5000 });
+        assert.deepEqual(await page.evaluate(() => window.replayTracks), ["audio", "video"]);
+        assert.deepEqual(await page.evaluate(() => window.replayVideo), {
+          size: 1024 * 1024 + 40, chunks: 2, signature: [0, 0, 0, 0, 102, 116, 121, 112],
+        });
+        await page.waitForSelector("#replay-reveal");
+        assert.equal(await page.innerText("#replay-reveal"), label);
+        assert.equal(await page.innerText("#replay-status"), "已保存到 " + replayPath);
+        assert.ok(await page.evaluate(() => {
+          const dialog = document.querySelector("#replay-dialog").getBoundingClientRect();
+          const button = document.querySelector("#replay-reveal").getBoundingClientRect();
+          const screen = document.querySelector("#replay-screen").getBoundingClientRect();
+          return button.bottom <= dialog.bottom && button.right <= dialog.right && screen.height > 140;
+        }), "preview and reveal button should fit together without scrolling");
+        assert.deepEqual(await reveals(), []);
+        const first = await page.evaluate(() => window.replayUpload.id);
+        await page.evaluate(() => { window.replayRevealError = "Missing"; });
+        await page.click("#replay-reveal");
+        assert.match(await page.innerText("#replay-status"), /已移动或删除.*VibeBar-Replay\.mp4/);
+        await page.evaluate(() => { window.replayRevealError = null; });
+        await page.click("#replay-reveal");
+        assert.match(await page.innerText("#replay-status"), /^已保存到 .*VibeBar-Replay\.mp4/);
+        assert.deepEqual(await reveals(), [{ uploadId: first }, { uploadId: first }]);
+        await page.click("#replay-save");
+        assert.equal(await page.isVisible("#replay-reveal"), false);
+        await page.waitForSelector("#replay-reveal");
+        const second = await page.evaluate(() => window.replayUpload.id);
+        assert.notEqual(first, second);
+        await page.click("#replay-reveal");
+        assert.deepEqual((await reveals()).at(-1), { uploadId: second });
+        await page.click("#replay-back");
+        assert.equal(await page.isVisible("#replay-reveal"), false);
+        assert.deepEqual(errors, []);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  for (const scenario of ["replayEmpty","replayError"]) {
+    it("keeps the user in the source picker for "+scenario,async()=>{
+      const {context,page,errors}=await openPage("index.html",undefined,{[scenario]:true,language:"en"});
+      try {
+        await page.click("#btn-replay");
+        await page.click("#replay-build");
+        await page.waitForSelector("#replay-build:enabled");
+        assert.match(await page.innerText("#replay-status"),/No records|Could not read/);
+        assert.equal(await page.isVisible("#replay-save"),false);
+        assert.deepEqual(errors,[]);
+      } finally {await context.close();}
+    });
+  }
 
   it("renders main workspace, nav order, models speed badges, requests drilldown, share, settings & dark mode cleanly", async () => {
     const { context, page, errors } = await openPage("index.html");
@@ -2105,7 +2434,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       const shareRailClipped = await page.evaluate(() => {
         const rail = document.querySelector(".share-rail");
         const railRect = rail.getBoundingClientRect();
-        // `#share-scope-seg` intentionally scrolls horizontally across 10 CLIs when narrow,
+        // `#share-scope-seg` intentionally scrolls horizontally across 13 sources when narrow,
         // while the scope container itself and every range / theme / copy / save control must stay unclipped.
         const items = [
           document.querySelector("#share-scope-seg"),
@@ -2186,8 +2515,8 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       "index.html",
       { width: 984, height: 584 },
       {
-        hiddenProviders: ["grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode"],
-        missingProviders: ["antigravity", "grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode"],
+        hiddenProviders: ["grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh"],
+        missingProviders: ["antigravity", "grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh"],
         activeProvider: "antigravity",
         language: "zh",
       },
@@ -2201,7 +2530,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
         (els) => els.map((el) => el.dataset.provider),
       );
       assert.deepEqual(visibleProviders, ["antigravity", "codex", "claude"]);
-      assert.equal(await page.textContent("#btn-manage-providers"), "+7 更多");
+      assert.equal(await page.textContent("#btn-manage-providers"), "+10 更多");
       await page.waitForSelector("#btn-add-more-providers:not(.hidden)");
       assert.equal(
         await page.locator("#sidebar-add-more-icons .sidebar-add-more-icon").count(),
@@ -2265,7 +2594,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       await page.waitForSelector("#settings-panel-clis:not(.hidden)");
       await page.click('#provider-vis-chips [data-vis-provider="kimi"]');
       await page.waitForSelector("#prov-kimi:not(.hidden)");
-      assert.equal(await page.textContent("#btn-manage-providers"), "+6 更多");
+      assert.equal(await page.textContent("#btn-manage-providers"), "+9 更多");
 
       // 5. Simulate installing Antigravity CLI, return to Overview, click Re-check -> live quota gauge!
       await page.click("#prov-antigravity");
@@ -2317,6 +2646,116 @@ describe("VibeBar UI Headless Chromium E2E", () => {
         () => (document.getElementById("dt-pct")?.textContent || "").includes("8.0%"),
       );
       assert.deepEqual(errors, [], `Alert toast errors:\n${errors.join("\n")}`);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("saves shorter auto-refresh presets and shows the selected cadence in settings and status", async () => {
+    const { context, page, errors } = await openPage("index.html");
+    try {
+      await page.click("#nav-settings");
+      const policy = page.locator("#opt-refresh-policy");
+      assert.equal(await policy.inputValue(), "random:balanced");
+
+      for (const [value, label, help, status] of [
+        ["random:rapid", "高频 · 2–5m", "2–5m 随机刷新，空闲放缓至 12m", "随机刷新（高频）· 约 2 分钟后"],
+        ["random:quick", "快速 · 5–10m", "5–10m 随机刷新，空闲放缓至 24m", "随机刷新（快速）· 约 5 分钟后"],
+        ...[2, 5, 10].map((m) => [
+          `fixed:${m}`,
+          `每 ${m} 分钟`,
+          `每 ${m} 分钟固定刷新`,
+          `固定刷新（每 ${m} 分钟）· 约 ${m} 分钟后`,
+        ]),
+      ]) {
+        await policy.selectOption({ label });
+        await page.waitForFunction(
+          (expected) => document.querySelector("#status-text").textContent === expected,
+          status,
+        );
+        assert.equal(await policy.inputValue(), value);
+        assert.equal(await page.textContent("#help-refresh"), help);
+        const saved = await page.evaluate(() =>
+          window.__VIBEBAR_E2E_LOG__.filter((e) => e.cmd === "update_settings").at(-1).args.settings,
+        );
+        const [mode, preset] = value.split(":");
+        assert.equal(saved.refresh_mode, mode);
+        if (mode === "fixed") assert.equal(saved.refresh_interval_minutes, Number(preset));
+        else assert.equal(saved.random_refresh_tier, preset);
+      }
+
+      await page.click('#language-segmented [data-lang="en"]');
+      await policy.selectOption({ label: "Rapid · 2–5m" });
+      assert.equal(await page.textContent("#help-refresh"), "2–5m smart jitter · slows to 12m when idle");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("offers a manual download for an extracted Linux AppImage", async () => {
+    const { context, page, errors } = await openPage("index.html", undefined, {
+      platform: "Linux x86_64",
+      updateStatus: {
+        current_version: "0.1.16", status: "available",
+        available_version: "0.1.17", can_auto_install: false,
+      },
+    });
+    try {
+      await page.click("#nav-settings");
+      await page.click("#tab-settings-clis");
+      await page.waitForSelector("#btn-open-release");
+      assert.equal(await page.isVisible("#btn-install-update"), false);
+      assert.match(await page.textContent("#update-status-text"), /0\.1\.17.*Release/);
+      await page.click("#btn-open-release");
+      const calls = await page.evaluate(() => window.__VIBEBAR_E2E_LOG__.map((event) => event.cmd));
+      assert.ok(calls.includes("open_release_page"));
+      assert.ok(!calls.includes("download_and_install_update"));
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("keeps Linux accessible when the panel disappears and restores the tray preference", async () => {
+    const { context, page, errors } = await openPage("index.html", undefined, {
+      platform: "Linux x86_64", trayAvailable: false, trayOnly: true,
+    });
+    try {
+      await page.click("#nav-settings");
+      const toggle = page.locator("#opt-hide-dock-icon");
+      assert.equal(await toggle.isDisabled(), true);
+      assert.equal(await toggle.isChecked(), false);
+      assert.match(await page.textContent("#sub-hide-dock-icon"), /未检测到系统托盘/);
+      assert.equal(await page.getAttribute("#btn-hide", "title"), "最小化窗口");
+      assert.equal(await page.isVisible("#btn-minimize"), true);
+      await page.click("#tab-settings-menubar");
+      assert.equal(await page.textContent("#lbl-tab-menubar"), "系统托盘");
+      assert.equal(await page.textContent("#lbl-tray-preview"), "托盘摘要");
+      assert.match(await page.textContent("#help-tray-display"), /最小化到任务栏/);
+      await page.evaluate(() => window.__VIBEBAR_E2E_SET_TRAY__(true));
+      await page.waitForSelector("#btn-minimize.hidden", { state: "hidden" });
+      assert.equal(await toggle.isEnabled(), true);
+      assert.equal(await toggle.isChecked(), true);
+      assert.equal(await page.getAttribute("#btn-hide", "title"), "收起到托盘");
+      await page.click("#tab-settings-general");
+      await page.click('#language-segmented [data-lang="en"]');
+      await page.waitForFunction(() => document.querySelector("#lbl-tab-menubar").textContent === "System Tray");
+      const screenshots = process.env.VIBEBAR_SCREENSHOT_DIR;
+      await page.click("#tab-settings-menubar");
+      if (screenshots) {
+        await page.screenshot({ path: path.join(screenshots, "linux-tray.png"), animations: "disabled" });
+      }
+      await page.click("#tab-settings-general");
+      await page.evaluate(() => window.__VIBEBAR_E2E_SET_TRAY__(false));
+      await page.waitForSelector("#btn-minimize:not(.hidden)");
+      assert.equal(await toggle.isDisabled(), true);
+      assert.match(await page.textContent("#sub-hide-dock-icon"), /No system tray/);
+      assert.equal(await page.getAttribute("#btn-hide", "title"), "Minimize window");
+      if (screenshots) {
+        await page.screenshot({ path: path.join(screenshots, "linux-no-tray.png"), animations: "disabled" });
+      }
+      assert.deepEqual(errors, []);
     } finally {
       await context.close();
     }
@@ -2613,15 +3052,156 @@ describe("VibeBar UI Headless Chromium E2E", () => {
     }
   });
 
-  it("renders Qoder, TRAE CLI, and Command Code local token analytics across all views", async () => {
-    const { context, page, errors } = await openPage("index.html", { width: 984, height: 640 });
+  it("shows separate DeepSeek Harness wallets and keeps offline usage when signed out", async () => {
+    for (const dshSignedOut of [false, true]) {
+      const { context, page, errors } = await openPage(
+        "index.html", { width: 984, height: 584 },
+        { activeProvider: "dsh", language: "zh", dshSignedOut },
+      );
+      try {
+        await page.waitForSelector("#view-overview:not(.hidden)");
+        const gauge = await page.innerText("#gauge-card");
+        const kpis = await page.innerText("#inline-kpis");
+        if (dshSignedOut) {
+          assert.match(gauge, /登录平台账号/);
+          assert.doesNotMatch(gauge, /¥|赠金余额/);
+          assert.match(kpis, /本地会话/);
+        } else {
+          assert.match(gauge, /¥42\.18 · \$0\.00/);
+          assert.match(gauge, /赠金余额 · ¥7\.50/);
+          assert.match(kpis, /充值余额/);
+          assert.match(kpis, /¥7\.50/);
+          assert.doesNotMatch(kpis, /5小时|周额度|无限制/);
+          assert.equal(await page.locator("#prov-bar-dsh").evaluate((el) => el.style.width), "0%");
+          await assertNoHorizontalOverflow(page, "DSH wallets");
+          await page.click('.nav-pill[data-view="models"]');
+          await page.waitForSelector("#pools-card .gauge-balance-amount");
+          assert.match(await page.innerText("#pools-card"), /赠金余额 · ¥7\.50/);
+          await page.click("#nav-overview");
+        }
+        await page.click('.scope-link-btn[data-scope="all"]');
+        await page.click('.source-pill[data-src="dsh"]');
+        await page.waitForSelector('.source-pill[data-src="dsh"].active');
+        assert.deepEqual(errors, []);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
+  it("distinguishes an empty Harness account from a failed lookup or signed-out state", async () => {
+    const options = { activeProvider: "dsh", language: "zh", dshBalance: { recharge: [], bonus: [] } };
+    const { context, page, errors } = await openPage("index.html", { width: 1220, height: 740 }, options);
+    try {
+      await page.waitForSelector("#view-overview:not(.hidden)");
+      assert.match(await page.innerText("#gauge-card"), /暂无钱包/);
+      assert.match(await page.innerText("#inline-kpis"), /暂无钱包/);
+      assert.equal(await page.locator("#gauge-stale-badge, #inline-kpis .critical").count(), 0);
+      assert.doesNotMatch(await page.innerText("#gauge-card"), /登录平台账号|¥|\$/);
+      assert.equal(await page.textContent('[data-share-scope="dsh"] .share-seg-label'), "DSH");
+      assert.equal(await page.textContent('[data-req-scope="dsh"] .share-seg-label'), "DSH");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+    const tray = await openPage("hover.html", { width: 320, height: 304 }, { ...options, hoverDsh: true });
+    try {
+      assert.equal(await tray.page.innerText("#hp-primary-val"), "暂无钱包");
+      assert.deepEqual(tray.errors, []);
+    } finally {
+      await tray.context.close();
+    }
+  });
+
+  it("matches Harness decimal, sub-cent, exponent and debt display rules", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 984, height: 584 }, {
+      activeProvider: "dsh", language: "en",
+      dshBalance: {
+        recharge: [{ currency: "CNY", balance: "1.9999999999999999" }],
+        bonus: [{ currency: "USD", balance: "0.00999999" }],
+      },
+    });
+    try {
+      await page.waitForSelector("#gauge-card .gauge-balance-amount");
+      assert.match(await page.innerText("#gauge-card"), /¥1\.99/);
+      assert.match(await page.innerText("#gauge-card"), /Bonus · <\$0\.01/);
+      const result = await page.evaluate(() =>
+        ["0E-16", "1e-16", ".02", "1.999e1", "23.4567890000000000", "-.00001", "-1.005"]
+          .map((balance) => window.formatWallets([{ balance, currency: "CNY" }]))
+      );
+      assert.deepEqual(result, ["¥0.00", "<¥0.01", "¥0.02", "¥19.99", "¥23.45", "-¥0.01", "-¥1.01"]);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("keeps WorkBuddy independent of CodeBuddy and guides users without desktop logs", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 984, height: 584 }, {
+      language: "zh", activeProvider: "doubaowork", missingProviders: ["doubaowork"],
+    });
+    try {
+      await page.waitForSelector("#btn-inline-install");
+      assert.match(await page.innerText("#gauge-card"), /未检测到豆包工作本地数据/);
+      assert.ok(await page.evaluate(() => {
+        const item = document.querySelector("#prov-doubaowork").getBoundingClientRect();
+        const list = document.querySelector("#provider-pills").getBoundingClientRect();
+        return item.top >= list.top - 1 && item.bottom <= list.bottom + 1;
+      }), "the selected desktop source should be visible on first render");
+      assert.equal(await page.locator("#gauge-card [data-copy-cmd]").count(), 0);
+      assert.equal(await page.isVisible("#btn-inline-settings"), false);
+      await page.click("#btn-inline-install");
+      const install = await page.evaluate(() => window.__VIBEBAR_E2E_LOG__.find(e => e.cmd === "open_provider_install_page"));
+      assert.equal(install.args.provider, "doubaowork");
+      await page.click("#prov-workbuddy");
+      await page.waitForFunction(() => document.querySelector("#gauge-card").innerText.includes("workbuddy.db"));
+      await page.click("#nav-settings");
+      await page.click("#tab-settings-clis");
+      await page.click('[data-vis-provider="codebuddy"]');
+      await page.waitForSelector("#prov-codebuddy.hidden", { state: "hidden" });
+      assert.equal(await page.isVisible("#prov-workbuddy"), true);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("marks a stale Harness balance and renders both wallets in the tray preview", async () => {
+    const cached = await openPage("index.html", { width: 984, height: 584 }, {
+      activeProvider: "dsh", language: "en",
+      staleProviders: { dsh: { last_error: "Balance unavailable", fetched_at: "2026-01-01T00:00:00Z" } },
+    });
+    try {
+      await cached.page.waitForSelector("#gauge-stale-badge");
+      assert.match(await cached.page.innerText("#gauge-card"), /Bonus · ¥7\.50/);
+      assert.deepEqual(cached.errors, []);
+    } finally {
+      await cached.context.close();
+    }
+    const tray = await openPage("hover.html", { width: 320, height: 304 }, {
+      hoverDsh: true, language: "zh",
+    });
+    try {
+      assert.match(await tray.page.innerText("#hp-primary-val"), /¥42\.18/);
+      assert.match(await tray.page.innerText("#hp-metrics"), /赠金.*¥7\.50/);
+      assert.deepEqual(tray.errors, []);
+    } finally {
+      await tray.context.close();
+    }
+  });
+
+  it("renders offline CLI and desktop token analytics across all views", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 984, height: 640 }, { language: "en" });
     try {
       await page.waitForSelector("#view-overview:not(.hidden)");
 
+      await page.click('.scope-link-btn[data-scope="current"]');
       // 1. Verify each new local-only CLI renders provider-specific Local Token Analytics & session count
       const cases = [
         { pid: "qoder", descMatch: "qoder-cn", sessions: "4" },
         { pid: "trae", descMatch: "trae/cli", sessions: "3" },
+        { pid: "workbuddy", descMatch: "workbuddy.db", sessions: "8", tokens: "89.6K" },
+        { pid: "doubaowork", descMatch: "Input tokens only", sessions: "6", tokens: "9.0K" },
         { pid: "commandcode", descMatch: "commandcode", sessions: "2" },
       ];
       for (const c of cases) {
@@ -2630,6 +3210,13 @@ describe("VibeBar UI Headless Chromium E2E", () => {
           (match) => (document.getElementById("gauge-card")?.textContent || "").includes(match),
           c.descMatch,
         );
+        if (c.tokens) {
+          await page.waitForFunction(
+            total => document.querySelector(".chart-hero-total")?.textContent === total, c.tokens,
+          );
+          assert.doesNotMatch(await page.getAttribute("#btn-refresh", "title"), /quota/i);
+          assert.equal(await page.locator("#inline-kpis .kpi-val").nth(1).textContent(), "28");
+        }
         const kpiText = await page.textContent("#inline-kpis");
         assert.ok(
           kpiText && kpiText.includes(c.sessions),
@@ -2638,43 +3225,49 @@ describe("VibeBar UI Headless Chromium E2E", () => {
         await assertNoHorizontalOverflow(page, `overview (${c.pid})`);
       }
 
-      // 2. Switch Token Analytics to "All" scope and verify Qoder / TRAE / CmdCode source pills work
+      // 2. Check per-source totals in the All view
       await page.click('.scope-link-btn[data-scope="all"]');
       await page.waitForSelector('.source-pill[data-src="qoder"]');
       await page.waitForSelector('.source-pill[data-src="trae"]');
       await page.waitForSelector('.source-pill[data-src="commandcode"]');
+      for (const pid of ["workbuddy", "doubaowork"]) {
+        await page.click(`.source-pill[data-src="${pid}"]`);
+        await page.waitForSelector(`.source-pill[data-src="${pid}"].active`);
+        assert.doesNotMatch(await page.getAttribute(`.source-pill[data-src="${pid}"]`, "title"), /: 0 /);
+      }
       await page.click('.source-pill[data-src="qoder"]');
       await page.waitForSelector('.source-pill[data-src="qoder"].active');
 
-      // 3. Share Studio scope pills work for all three new CLIs without overflow or runtime errors
+      // 3. Share Studio scope pills work for the local providers without overflow or runtime errors
       await page.click("#nav-share");
       await page.waitForSelector("#view-share:not(.hidden)");
-      for (const pid of ["qoder", "trae", "commandcode"]) {
+      for (const pid of ["qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh"]) {
         await page.click(`#share-scope-seg [data-share-scope="${pid}"]`);
         await page.waitForSelector(`#share-scope-seg [data-share-scope="${pid}"].active`);
       }
-      await assertNoHorizontalOverflow(page, "share (10 providers)");
+      await assertNoHorizontalOverflow(page, "share (13 providers)");
 
-      // 4. Requests view scope pills work for all three new CLIs without overflow
+      // 4. Requests view scope pills work for the local providers without overflow
       await page.click("#nav-requests");
       await page.waitForSelector("#view-requests:not(.hidden)");
-      for (const pid of ["qoder", "trae", "commandcode"]) {
+      for (const pid of ["qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh"]) {
         await page.click(`#req-scope-seg [data-req-scope="${pid}"]`);
         await page.waitForSelector(`#req-scope-seg [data-req-scope="${pid}"].active`);
       }
-      await assertNoHorizontalOverflow(page, "requests (10 providers)");
+      await assertNoHorizontalOverflow(page, "requests (13 providers)");
 
-      // 5. Settings -> CLIs & Updates lists 10/10 visible providers and persists custom CLI paths
+      // 5. Settings -> CLIs & Updates lists 13/13 visible providers and persists custom CLI paths
       await page.click("#nav-settings");
       await page.click("#tab-settings-clis");
       await page.waitForSelector("#settings-panel-clis:not(.hidden)");
-      assert.equal(await page.textContent("#badge-visible-count"), "10/10");
+      assert.equal(await page.textContent("#badge-visible-count"), "13/13");
       await page.evaluate(() => {
         const d = document.getElementById("cli-paths-disclosure");
         if (d) d.open = true;
       });
       await page.fill("#opt-qoder-path", "/opt/bin/qodercli");
       await page.fill("#opt-trae-path", "/opt/bin/traecli");
+      await page.fill("#opt-dsh-path", "/opt/bin/dsh");
       await page.fill("#opt-commandcode-path", "/opt/bin/command-code");
       await page.click("#btn-save-paths");
       const lastSaved = await page.evaluate(() => {
@@ -2683,6 +3276,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       });
       assert.equal(lastSaved.custom_qoder_path, "/opt/bin/qodercli");
       assert.equal(lastSaved.custom_trae_path, "/opt/bin/traecli");
+      assert.equal(lastSaved.custom_dsh_path, "/opt/bin/dsh");
       assert.equal(lastSaved.custom_commandcode_path, "/opt/bin/command-code");
 
       assert.deepEqual(errors, [], `New local-token providers E2E errors:\n${errors.join("\n")}`);

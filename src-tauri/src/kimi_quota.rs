@@ -834,6 +834,7 @@ pub fn fetch_kimi_quota(
         provider: "kimi".to_string(),
         source: "official-kimi-cli".to_string(),
         agy_binary: binary.to_string_lossy().into_owned(),
+        balance: None,
         cli_version,
         account: None,
         plan: parsed.plan,

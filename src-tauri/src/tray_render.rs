@@ -526,6 +526,7 @@ mod tests {
             provider: provider.to_string(),
             source: "test".to_string(),
             agy_binary: provider.to_string(),
+            balance: None,
             cli_version: None,
             account: None,
             plan: None,

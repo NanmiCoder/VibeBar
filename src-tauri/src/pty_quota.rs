@@ -53,6 +53,18 @@ pub struct QuotaGroup {
     pub five_hour: Option<QuotaWindow>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AccountBalance {
+    pub recharge: Vec<Wallet>,
+    pub bonus: Vec<Wallet>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Wallet {
+    pub currency: String,
+    pub balance: String,
+}
+
 fn default_provider_id() -> String {
     "antigravity".to_string()
 }
@@ -68,6 +80,8 @@ pub struct QuotaSnapshot {
     pub cli_version: Option<String>,
     pub account: Option<String>,
     pub plan: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<AccountBalance>,
     pub fetched_at: String,
     pub cached: bool,
     pub groups: Vec<QuotaGroup>,
@@ -571,6 +585,7 @@ pub fn parse_usage_screen(
         provider: "antigravity".to_string(),
         source: "official_agy_cli_usage".to_string(),
         agy_binary: agy_binary.to_string(),
+        balance: None,
         cli_version,
         account,
         plan,
@@ -956,6 +971,7 @@ pub(crate) fn parse_agy_usage_json(
         provider: "antigravity".to_string(),
         source: "official_agy_cli_usage".to_string(),
         agy_binary: agy_binary.to_string(),
+        balance: None,
         cli_version,
         account,
         plan,

@@ -18,9 +18,17 @@ const MAX_SANITY_TOKENS: u64 = 1_000_000_000;
 const CLAUDE_PROJECTS_MAX_DEPTH: usize = 8;
 const PIPE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Cache writes are included in input_tokens. Preserve their TTL for local pricing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheWrites {
+    pub total: u64,
+    pub short: u64,
+    pub long: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderTokenRecord {
-    pub cache_write_tokens: u64,
+    pub cache_writes: CacheWrites,
     pub local_date: chrono::NaiveDate,
     pub model: String,
     pub input_tokens: u64,
@@ -1344,6 +1352,7 @@ fn build_snapshot(
         provider: "claude".to_string(),
         source: "official-claude-cli".to_string(),
         agy_binary: claude_display.to_string(),
+        balance: None,
         cli_version,
         account,
         plan,
@@ -1617,6 +1626,8 @@ struct JsonlUsage {
     #[serde(default)]
     cache_creation_input_tokens: Option<u64>,
     #[serde(default)]
+    cache_creation: Option<serde_json::Value>,
+    #[serde(default)]
     cache_read_input_tokens: Option<u64>,
     #[serde(default)]
     output_tokens: Option<u64>,
@@ -1766,6 +1777,20 @@ fn parse_claude_assistant_line(
 
     let raw_input = sane_tok(usage.input_tokens);
     let cache_create = sane_tok(usage.cache_creation_input_tokens);
+    let write_count = |field: &str| {
+        sane_tok(
+            usage
+                .cache_creation
+                .as_ref()
+                .and_then(|v| v.get(field))
+                .and_then(serde_json::Value::as_u64),
+        )
+    };
+    let cache_writes = CacheWrites {
+        total: cache_create,
+        short: write_count("ephemeral_5m_input_tokens"),
+        long: write_count("ephemeral_1h_input_tokens"),
+    };
     let cache_read = sane_tok(usage.cache_read_input_tokens);
     let raw_output = sane_tok(usage.output_tokens);
     let raw_reasoning = usage
@@ -1795,7 +1820,7 @@ fn parse_claude_assistant_line(
     Some((
         msg_id,
         ProviderTokenRecord {
-            cache_write_tokens: cache_create,
+            cache_writes,
             local_date,
             model,
             input_tokens,

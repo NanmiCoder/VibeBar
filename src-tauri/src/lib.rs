@@ -7,11 +7,19 @@ mod log_db;
 mod codebuddy_quota;
 mod codex_quota;
 mod commandcode_quota;
+mod desktop_usage;
+mod doubaowork_quota;
+mod dsh_quota;
 mod grok_quota;
 mod hover_preview;
 mod kimi_quota;
+#[cfg(not(any(target_os = "macos", windows)))]
+mod linux_env;
+#[cfg(any(target_os = "linux", test))]
+mod linux_tray;
 mod macos_window;
 mod minimax_quota;
+mod node_cli;
 mod pty_quota;
 mod qoder_quota;
 mod quota_cycle;
@@ -20,11 +28,13 @@ mod api_pricing;
 mod request_metrics;
 mod retention_audit;
 mod storage;
+mod replay;
 mod token_index;
 mod token_usage;
 mod trae_quota;
 mod tray_render;
 mod updater;
+mod workbuddy_quota;
 
 use alerts::{AlertTracker, QuotaAlertPayload};
 use chrono::{DateTime, Utc};
@@ -46,8 +56,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 use storage::{
     AppSettings, CachedHeatmapUsage, ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE,
-    PROVIDER_CODEBUDDY, PROVIDER_CODEX, PROVIDER_COMMANDCODE, PROVIDER_GROK, PROVIDER_KIMI,
-    PROVIDER_MINIMAX, PROVIDER_QODER, PROVIDER_TRAE,
+    PROVIDER_CODEBUDDY, PROVIDER_CODEX, PROVIDER_COMMANDCODE, PROVIDER_DSH, PROVIDER_GROK, PROVIDER_KIMI,
+    PROVIDER_MINIMAX, PROVIDER_QODER, PROVIDER_TRAE, PROVIDER_WORKBUDDY, PROVIDER_DOUBAOWORK,
 };
 use tauri::image::Image;
 #[cfg(target_os = "macos")]
@@ -102,6 +112,7 @@ pub struct AppStateSnapshot {
     pub next_refresh_at: Option<String>,
     pub refresh_gradient_level: u8,
     pub launch_at_login: bool,
+    pub tray_available: bool,
 }
 
 #[derive(Default)]
@@ -172,6 +183,7 @@ fn is_networked_provider(provider_id: &str) -> bool {
     !matches!(
         provider_id,
         PROVIDER_CODEBUDDY | PROVIDER_QODER | PROVIDER_TRAE | PROVIDER_COMMANDCODE
+            | PROVIDER_WORKBUDDY | PROVIDER_DOUBAOWORK
     )
 }
 
@@ -276,11 +288,18 @@ struct SharedState {
     last_tray_render_plan: Option<tray_render::TrayRenderPlan>,
     /// Cached OS launch-at-login state (OS LaunchAgent / Registry / XDG autostart is source of truth).
     launch_at_login: bool,
+    tray_available: bool,
+    #[cfg(target_os = "linux")]
+    last_tray_summary: Option<(String, Vec<String>)>,
     tray_hover: TrayHoverController,
     pending_hover_preview: Option<TrayHoverPreviewPayload>,
 }
 
 impl SharedState {
+    fn tray_only(&self) -> bool {
+        self.tray_available && self.settings.hide_dock_icon
+    }
+
     fn effective_theme(&self) -> String {
         resolve_effective_theme(&self.settings.theme, &self.observed_system_theme)
     }
@@ -476,7 +495,7 @@ async fn apply_app_theme_on_main_thread(app: &AppHandle, state: &AppStateHandle,
     }
 }
 
-fn detect_provider_binary(provider: &str, settings: &AppSettings) -> Option<String> {
+fn detect_provider_path(provider: &str, settings: &AppSettings) -> Option<String> {
     if settings.refresh_mode == REFRESH_MODE_LOCAL { return None; }
     let found = match provider {
         PROVIDER_ANTIGRAVITY => {
@@ -506,9 +525,13 @@ fn detect_provider_binary(provider: &str, settings: &AppSettings) -> Option<Stri
         PROVIDER_TRAE => {
             trae_quota::find_trae_binary(settings.custom_trae_path.as_deref()).ok()
         }
+        PROVIDER_DSH => dsh_quota::find_dsh_binary(settings.custom_dsh_path.as_deref()).ok(),
         PROVIDER_COMMANDCODE => {
             commandcode_quota::find_commandcode_binary(settings.custom_commandcode_path.as_deref())
                 .ok()
+        }
+        PROVIDER_WORKBUDDY | PROVIDER_DOUBAOWORK => {
+            desktop_usage::Roots::from_env().detected_path(provider)
         }
         _ => None,
     };
@@ -521,6 +544,9 @@ fn has_custom_provider_path(provider: &str, settings: &AppSettings) -> bool {
 
 fn local_quota_snapshot(provider: &str) -> Option<QuotaSnapshot> {
     let source = match provider {
+        PROVIDER_WORKBUDDY | PROVIDER_DOUBAOWORK => {
+            return desktop_usage::Roots::from_env().snapshot(provider).ok();
+        }
         PROVIDER_CODEBUDDY => codebuddy_quota::CODEBUDDY_LOCAL_SOURCE,
         PROVIDER_QODER => qoder_quota::QODER_LOCAL_SOURCE,
         PROVIDER_TRAE => trae_quota::TRAE_LOCAL_SOURCE,
@@ -529,6 +555,7 @@ fn local_quota_snapshot(provider: &str) -> Option<QuotaSnapshot> {
     };
     Some(QuotaSnapshot {
         account_observed_since_ms: None,
+        balance: None,
         provider: provider.into(),
         source: source.into(),
         agy_binary: String::new(),
@@ -548,6 +575,7 @@ fn has_local_provider_logs(provider: &str) -> bool {
         ).is_empty(),
         PROVIDER_QODER => qoder_quota::has_local_qoder_logs(),
         PROVIDER_TRAE => trae_quota::has_local_trae_logs(),
+        PROVIDER_DSH => dsh_quota::sessions_dir().is_some_and(|p| p.is_dir()),
         PROVIDER_COMMANDCODE => commandcode_quota::has_local_commandcode_logs(),
         _ => false,
     }
@@ -566,92 +594,25 @@ fn is_provider_refreshable_with(
 /// existing session logs on disk.
 fn is_provider_refreshable(provider: &str, settings: &AppSettings) -> bool {
     is_provider_refreshable_with(
-        detect_provider_binary(provider, settings).is_some(),
+        detect_provider_path(provider, settings).is_some(),
         has_custom_provider_path(provider, settings),
         has_local_provider_logs(provider),
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn choose_default_provider(
-    settings_exists: bool,
-    configured_provider: &str,
-    agy_detected: bool,
-    codex_detected: bool,
-    claude_detected: bool,
-    grok_detected: bool,
-    kimi_detected: bool,
-    minimax_detected: bool,
-    codebuddy_detected: bool,
-    qoder_detected: bool,
-    trae_detected: bool,
-    commandcode_detected: bool,
-) -> &'static str {
-    if settings_exists {
-        return storage::normalize_provider(configured_provider);
-    }
-    if agy_detected {
-        PROVIDER_ANTIGRAVITY
-    } else if codex_detected {
-        PROVIDER_CODEX
-    } else if claude_detected {
-        PROVIDER_CLAUDE
-    } else if grok_detected {
-        PROVIDER_GROK
-    } else if kimi_detected {
-        PROVIDER_KIMI
-    } else if minimax_detected {
-        PROVIDER_MINIMAX
-    } else if codebuddy_detected {
-        PROVIDER_CODEBUDDY
-    } else if qoder_detected {
-        PROVIDER_QODER
-    } else if trae_detected {
-        PROVIDER_TRAE
-    } else if commandcode_detected {
-        PROVIDER_COMMANDCODE
-    } else {
-        PROVIDER_ANTIGRAVITY
-    }
-}
-
-/// On a brand-new install (no persisted `settings.json`), keep the sidebar focused on the
-/// three major global CLIs (Antigravity, Codex, Claude Code) plus any other CLI that is
-/// already installed on this machine. Uninstalled secondary CLIs start hidden and can be
-/// enabled on demand from the sidebar's "Add more CLIs" button or Settings.
-#[allow(clippy::too_many_arguments)]
-fn choose_initial_hidden_providers(
-    grok_detected: bool,
-    kimi_detected: bool,
-    minimax_detected: bool,
-    codebuddy_detected: bool,
-    qoder_detected: bool,
-    trae_detected: bool,
-    commandcode_detected: bool,
-) -> Vec<String> {
-    let mut hidden = Vec::new();
-    if !grok_detected {
-        hidden.push(PROVIDER_GROK.to_string());
-    }
-    if !kimi_detected {
-        hidden.push(PROVIDER_KIMI.to_string());
-    }
-    if !minimax_detected {
-        hidden.push(PROVIDER_MINIMAX.to_string());
-    }
-    if !codebuddy_detected {
-        hidden.push(PROVIDER_CODEBUDDY.to_string());
-    }
-    if !qoder_detected {
-        hidden.push(PROVIDER_QODER.to_string());
-    }
-    if !trae_detected {
-        hidden.push(PROVIDER_TRAE.to_string());
-    }
-    if !commandcode_detected {
-        hidden.push(PROVIDER_COMMANDCODE.to_string());
-    }
-    hidden
+/// Keep the core three visible on first launch, then add installed CLIs and local desktop logs.
+fn configure_first_launch(settings: &mut AppSettings, detected: &[&str]) {
+    settings.active_provider = detected
+        .first()
+        .copied()
+        .unwrap_or(PROVIDER_ANTIGRAVITY)
+        .into();
+    settings.hidden_providers = ALL_PROVIDERS
+        .iter()
+        .copied()
+        .filter(|id| !storage::DEFAULT_VISIBLE_PROVIDERS.contains(id) && !detected.contains(id))
+        .map(str::to_owned)
+        .collect();
 }
 
 fn provider_display_name(provider: &str) -> &'static str {
@@ -665,6 +626,9 @@ fn provider_display_name(provider: &str) -> &'static str {
         PROVIDER_QODER => "Qoder",
         PROVIDER_TRAE => "TRAE CLI",
         PROVIDER_COMMANDCODE => "Command Code",
+        PROVIDER_WORKBUDDY => "WorkBuddy",
+        PROVIDER_DOUBAOWORK => "Doubao Work",
+        PROVIDER_DSH => "DeepSeek Harness",
         _ => "Antigravity",
     }
 }
@@ -716,6 +680,7 @@ impl AppStateHandle {
             next_refresh_at,
             refresh_gradient_level,
             launch_at_login,
+            tray_available,
         ) = {
             let guard = self.inner.0.lock().unwrap();
             let mut cloned = BTreeMap::new();
@@ -745,6 +710,7 @@ impl AppStateHandle {
                 guard.next_refresh_utc.map(|dt| dt.to_rfc3339()),
                 guard.refresh_gradient_level,
                 guard.launch_at_login,
+                guard.tray_available,
             )
         };
 
@@ -758,7 +724,7 @@ impl AppStateHandle {
                 .get(id)
                 .cloned()
                 .unwrap_or((None, false, None, None));
-            let detected_path = detect_provider_binary(id, &settings);
+            let detected_path = detect_provider_path(id, &settings);
             let snapshot = if !is_networked_provider(id) && settings.refresh_mode == REFRESH_MODE_LOCAL {
                 local_quota_snapshot(id)
             } else { snapshot };
@@ -804,6 +770,7 @@ impl AppStateHandle {
             next_refresh_at,
             refresh_gradient_level,
             launch_at_login,
+            tray_available,
         }
     }
 }
@@ -939,6 +906,7 @@ fn select_primary_group<'a>(
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn format_snapshot_parts(snapshot: &QuotaSnapshot) -> (Option<String>, Vec<String>) {
     let provider = storage::normalize_provider(&snapshot.provider);
     let mut parts: Vec<String> = Vec::new();
@@ -971,6 +939,7 @@ fn format_snapshot_parts(snapshot: &QuotaSnapshot) -> (Option<String>, Vec<Strin
     (short_title, parts)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn format_tray_summary(snapshot: &QuotaSnapshot) -> (Option<String>, String) {
     let provider = storage::normalize_provider(&snapshot.provider);
     let (short_title, parts) = format_snapshot_parts(snapshot);
@@ -989,6 +958,7 @@ fn format_tray_summary(snapshot: &QuotaSnapshot) -> (Option<String>, String) {
     (short_title, tooltip)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn format_multi_provider_tray(
     primary_provider: &str,
     snapshots: &BTreeMap<String, Option<QuotaSnapshot>>,
@@ -1046,6 +1016,7 @@ fn format_multi_provider_tray(
 fn build_tray_menu<R: tauri::Runtime, M: Manager<R>>(
     manager: &M,
     lang: &str,
+    summary: &[String],
 ) -> tauri::Result<Menu<R>> {
     let is_zh = lang == "zh";
     let toggle_label = if is_zh { "显示 / 隐藏主窗口" } else { "Show / Hide Window" };
@@ -1059,7 +1030,15 @@ fn build_tray_menu<R: tauri::Runtime, M: Manager<R>>(
         MenuItem::with_id(manager, "refresh_all", refresh_all_label, true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(manager)?;
     let quit_i = MenuItem::with_id(manager, "quit", quit_label, true, None::<&str>)?;
-    Menu::with_items(manager, &[&toggle_i, &refresh_i, &refresh_all_i, &sep, &quit_i])
+    let menu = Menu::new(manager)?;
+    for line in summary {
+        menu.append(&MenuItem::new(manager, line, false, None::<&str>)?)?;
+    }
+    if !summary.is_empty() {
+        menu.append(&PredefinedMenuItem::separator(manager)?)?;
+    }
+    menu.append_items(&[&toggle_i, &refresh_i, &refresh_all_i, &sep, &quit_i])?;
+    Ok(menu)
 }
 
 #[cfg(target_os = "macos")]
@@ -1201,6 +1180,7 @@ fn format_compact_tokens(tokens: u64, is_zh: bool) -> String {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn compose_tray_title(
     show_quota: bool,
     show_tokens: bool,
@@ -1234,6 +1214,7 @@ fn compose_tray_title(
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn format_today_token_tooltip_segment(today_tokens: Option<u64>, is_zh: bool) -> Option<String> {
     today_tokens.map(|n| {
         let val = format_compact_tokens(n, is_zh);
@@ -1245,6 +1226,7 @@ fn format_today_token_tooltip_segment(today_tokens: Option<u64>, is_zh: bool) ->
     })
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn append_today_tokens_to_tooltip(
     base_tooltip: String,
     today_tokens: Option<u64>,
@@ -1253,6 +1235,9 @@ fn append_today_tokens_to_tooltip(
     let Some(seg) = format_today_token_tooltip_segment(today_tokens, is_zh) else {
         return base_tooltip;
     };
+    if base_tooltip.is_empty() {
+        return seg;
+    }
     if let Some(rest) = base_tooltip.strip_prefix("VibeBar · ") {
         format!("VibeBar · {seg} | {rest}")
     } else {
@@ -1274,21 +1259,8 @@ fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
     let lang = state.effective_lang();
     let is_zh = lang == "zh";
     let today_ymd = local_today_ymd();
-    let (
-        settings,
-        tray_provider,
-        primary_refreshing,
-        snapshots,
-        refreshing_map,
-        today_tokens,
-    ) = {
+    let (settings, snapshots, refreshing_map, today_tokens) = {
         let guard = state.inner.0.lock().unwrap();
-        let tray_prov = resolve_tray_provider(&guard.settings);
-        let refreshing = guard
-            .providers
-            .get(tray_prov)
-            .map(|p| p.refreshing)
-            .unwrap_or(false);
         let mut snaps = BTreeMap::new();
         let mut ref_map = BTreeMap::new();
         for &id in ALL_PROVIDERS {
@@ -1308,65 +1280,41 @@ fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
         } else {
             None
         };
-        (
-            guard.settings.clone(),
-            tray_prov,
-            refreshing,
-            snaps,
-            ref_map,
-            tokens,
-        )
+        (guard.settings.clone(), snaps, ref_map, tokens)
     };
 
-    let (quota_title, quota_tooltip) = format_multi_provider_tray(tray_provider, &snapshots);
-    let rendered_title = compose_tray_title(
-        settings.show_tray_title,
-        settings.show_tray_tokens,
-        primary_refreshing,
-        quota_title.as_deref(),
-        today_tokens,
-        is_zh,
+    // Linux panels offer native tooltips and menu items. macOS renders the same
+    // selected data as an image. Windows uses the custom hover card.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let plan = tray_render::build_tray_render_plan(
+        &settings,
+        &snapshots,
+        &refreshing_map,
+        today_tokens.map(|n| format_compact_tokens(n, is_zh)),
     );
-
-    let tooltip = if primary_refreshing {
-        let name = provider_display_name(tray_provider);
-        let base = if is_zh {
-            format!("VibeBar · 正在通过官方 {name} CLI 查询额度…")
-        } else {
-            format!("VibeBar · Querying official {name} CLI…")
-        };
-        append_today_tokens_to_tooltip(base, today_tokens, is_zh)
-    } else if let Some(tip) = quota_tooltip {
-        append_today_tokens_to_tooltip(tip, today_tokens, is_zh)
-    } else if let Some(seg) = format_today_token_tooltip_segment(today_tokens, is_zh) {
-        format!("VibeBar · {seg}")
-    } else if is_zh {
-        "VibeBar · 点击通过官方 CLI 查看额度与本地用量".to_string()
-    } else {
-        "VibeBar · Click to check quota & local token usage".to_string()
-    };
-
-    // On macOS and Windows, our custom hover preview card replaces the native text tooltip
-    // so the OS never pops a clashing tooltip on top of the preview card. On Linux (where
-    // AppIndicator does not emit tray hover events), keep the rich native tooltip.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let _ = tray.set_tooltip(None::<&str>);
+    #[cfg(target_os = "linux")]
     {
-        let _ = tooltip;
-        let _ = tray.set_tooltip(None::<&str>);
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = tray.set_tooltip(Some(&tooltip));
+        let lines = linux_tray::summary(&plan, is_zh);
+        let changed = {
+            let guard = state.inner.0.lock().unwrap();
+            !matches!(&guard.last_tray_summary, Some((prev_lang, prev_lines))
+                if prev_lang == lang && prev_lines == &lines)
+        };
+        if changed {
+            let quotas = lines[..plan.quota_items.len()].join(" | ");
+            let tooltip = append_today_tokens_to_tooltip(quotas, today_tokens, is_zh);
+            let _ = tray.set_tooltip(Some(tooltip));
+            if let Ok(menu) = build_tray_menu(app, lang, &lines) {
+                if tray.set_menu(Some(menu)).is_ok() {
+                    state.inner.0.lock().unwrap().last_tray_summary = Some((lang.into(), lines));
+                }
+            }
+        }
     }
     #[cfg(target_os = "macos")]
     {
-        let formatted_tokens = today_tokens.map(|n| format_compact_tokens(n, is_zh));
-        let plan = tray_render::build_tray_render_plan(
-            &settings,
-            &snapshots,
-            &refreshing_map,
-            formatted_tokens,
-        );
         let needs_redraw = {
             let guard = state.inner.0.lock().unwrap();
             guard.last_tray_render_plan.as_ref() != Some(&plan)
@@ -1398,6 +1346,16 @@ fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
                     {
                         let _ = tray.set_icon_templated(Some(default_img));
                     }
+                    let tray_provider = resolve_tray_provider(&settings);
+                    let (quota_title, _) = format_multi_provider_tray(tray_provider, &snapshots);
+                    let rendered_title = compose_tray_title(
+                        settings.show_tray_title,
+                        settings.show_tray_tokens,
+                        refreshing_map.get(tray_provider).copied().unwrap_or(false),
+                        quota_title.as_deref(),
+                        today_tokens,
+                        is_zh,
+                    );
                     let _ = tray.set_title(Some(&rendered_title));
                     false
                 }
@@ -1408,10 +1366,8 @@ fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (&settings, &refreshing_map, &rendered_title);
-    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = (&settings, &snapshots, &refreshing_map, today_tokens, is_zh);
 }
 
 fn wake_tray_token_watcher(state: &AppStateHandle) {
@@ -1578,7 +1534,7 @@ fn emit_state(app: &AppHandle, state: &AppStateHandle) -> AppStateSnapshot {
 
 fn build_hover_preview_payload(state: &AppStateHandle, seq: u64) -> TrayHoverPreviewPayload {
     let today_ymd = local_today_ymd();
-    // Clone lightweight state and drop the mutex BEFORE running `detect_provider_binary` disk probes.
+    // Clone lightweight state and drop the mutex BEFORE running `detect_provider_path` disk probes.
     let (
         settings,
         lang,
@@ -1743,6 +1699,7 @@ fn build_hover_preview_payload(state: &AppStateHandle, seq: u64) -> TrayHoverPre
         provider: active_id.to_string(),
         provider_name: provider_display_name(active_id).to_string(),
         plan: snapshot.as_ref().and_then(|s| s.plan.clone()),
+        balance: snapshot.as_ref().and_then(|s| s.balance.clone()),
         group_name: primary_group.map(|g| compact_group_tag(active_id, &g.name)),
         primary_remaining_percent,
         weekly,
@@ -1770,7 +1727,17 @@ fn position_hover_preview_window(
     let target_h = compute_hover_card_height(other_count);
     let _ = window.set_size(tauri::LogicalSize::new(HOVER_CARD_WIDTH, target_h));
 
+    position_window_by_tray(app, window, tray_rect);
+}
+
+fn position_window_by_tray(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    tray_rect: Option<tauri::Rect>,
+) {
     let rect = tray_rect.or_else(|| {
+        // On macOS tray.rect() may describe the primary display even when
+        // the user is on another screen. Prefer the event rect when available.
         #[cfg(target_os = "macos")]
         {
             if let (Some(cursor_mon), Some(primary_mon)) = (
@@ -2401,6 +2368,10 @@ fn fetch_provider_quota_once(
         PROVIDER_QODER => qoder_quota::fetch_qoder_quota(custom_path, timeout),
         PROVIDER_TRAE => trae_quota::fetch_trae_quota(custom_path, timeout),
         PROVIDER_COMMANDCODE => commandcode_quota::fetch_commandcode_quota(custom_path, timeout),
+        PROVIDER_WORKBUDDY | PROVIDER_DOUBAOWORK => {
+            desktop_usage::Roots::from_env().snapshot(provider_id)
+        }
+        PROVIDER_DSH => dsh_quota::fetch_dsh_quota(custom_path, timeout),
         _ => pty_quota::fetch_live_quota(custom_path, timeout, manual),
     }
 }
@@ -2416,6 +2387,8 @@ fn provider_custom_path<'a>(settings: &'a AppSettings, provider_id: &str) -> Opt
         PROVIDER_QODER => settings.custom_qoder_path.as_deref(),
         PROVIDER_TRAE => settings.custom_trae_path.as_deref(),
         PROVIDER_COMMANDCODE => settings.custom_commandcode_path.as_deref(),
+        PROVIDER_WORKBUDDY | PROVIDER_DOUBAOWORK => None,
+        PROVIDER_DSH => settings.custom_dsh_path.as_deref(),
         _ => settings.custom_agy_path.as_deref(),
     };
     raw.map(str::trim).filter(|s| !s.is_empty())
@@ -2641,7 +2614,8 @@ fn trigger_refresh_provider(
                         .as_ref()
                         .map(|prev| refresh_policy::quota_usage_changed(prev, &snapshot));
 
-                    if networked {
+                    // A signed-out Harness probe can succeed entirely offline.
+                    if networked && snapshot.source != dsh_quota::LOCAL_SOURCE {
                         if in_auto_sweep {
                             guard.auto_sweep.any_succeeded = true;
                             match changed {
@@ -2902,7 +2876,7 @@ fn maybe_self_heal_errored_provider(app: &AppHandle, state: &AppStateHandle, pro
         guard.settings.clone()
     };
 
-    if detect_provider_binary(provider_id, &settings_for_detect).is_some() {
+    if detect_provider_path(provider_id, &settings_for_detect).is_some() {
         trigger_refresh_provider(
             app.clone(),
             state.clone(),
@@ -2912,12 +2886,12 @@ fn maybe_self_heal_errored_provider(app: &AppHandle, state: &AppStateHandle, pro
     }
 }
 
-/// Bootstrap a local-only provider (`codebuddy` / `qoder` / `trae` / `commandcode`) when it is
+/// Bootstrap a local-only provider when it is
 /// visible, has no snapshot or error yet, and either its binary or local logs are available.
 /// Purely offline (zero network calls) so it also heals upgraded installs and newly unhidden tabs.
 fn maybe_bootstrap_local_only_provider(app: &AppHandle, state: &AppStateHandle, provider: &str) {
     let provider_id = storage::normalize_provider(provider);
-    if is_networked_provider(provider_id) {
+    if is_networked_provider(provider_id) && provider_id != PROVIDER_DSH {
         return;
     }
     let settings = {
@@ -2934,6 +2908,11 @@ fn maybe_bootstrap_local_only_provider(app: &AppHandle, state: &AppStateHandle, 
         guard.settings.clone()
     };
 
+    // DSH may have retained sessions without a CLI. With a CLI, respect
+    // the usual network refresh policy, including manual-only settings.
+    if provider_id == PROVIDER_DSH && detect_provider_path(provider_id, &settings).is_some() {
+        return;
+    }
     if is_provider_refreshable(provider_id, &settings) {
         trigger_refresh_provider(
             app.clone(),
@@ -3302,34 +3281,13 @@ fn is_window_visible_on_any_monitor(
     }
 }
 
-fn center_main_window_on_active_monitor(window: &WebviewWindow) {
+fn position_main_window_on_open(window: &WebviewWindow, tray_rect: Option<tauri::Rect>) {
     #[cfg(target_os = "macos")]
-    {
-        let Some(monitor) = find_monitor_for_cursor(window)
-            .or_else(|| window.primary_monitor().ok().flatten())
-            .or_else(|| window.current_monitor().ok().flatten())
-        else {
-            let _ = window.center();
-            return;
-        };
-        ensure_popover_fits_work_area(window, &monitor);
-        let win_scale = window.scale_factor().unwrap_or(1.0);
-        let Ok(outer_size) = window.outer_size() else {
-            let _ = window.center();
-            return;
-        };
-        let win_size = outer_size.to_logical::<f64>(win_scale);
-        let area = monitor_to_logical(&monitor).work_area;
-        let (x, y) = macos_window::compute_centered_logical_position(
-            (win_size.width, win_size.height),
-            area,
-            12.0,
-        );
-        let _ = window.set_position(tauri::LogicalPosition::new(x, y));
-    }
+    position_window_by_tray(window.app_handle(), window, tray_rect);
 
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = tray_rect;
         let Some(monitor) = window
             .primary_monitor()
             .ok()
@@ -3379,22 +3337,28 @@ fn center_main_window_on_active_monitor(window: &WebviewWindow) {
     }
 }
 
-/// Position the main desktop window cleanly on first open or recover it when stranded off a
-/// disconnected monitor, while preserving the user's dragged position & resized dimensions.
-fn ensure_main_window_placed(window: &WebviewWindow, state: &AppStateHandle) {
+/// Restore the menu-bar anchor on macOS without moving a window that's
+/// merely regaining focus. Always recover windows left on disconnected screens.
+fn prepare_main_window_for_reveal(
+    window: &WebviewWindow,
+    state: &AppStateHandle,
+    tray_rect: Option<tauri::Rect>,
+    hide_dock_icon: bool,
+    pinned: bool,
+) {
     let has_positioned = state.inner.0.lock().unwrap().has_positioned_main_window;
-    let visible_on_monitor = if has_positioned {
-        window
+    let placed_on_screen = has_positioned
+        && window
             .outer_position()
-            .ok()
-            .map(|pos| is_window_visible_on_any_monitor(window, pos))
-            .unwrap_or(false)
-    } else {
-        false
-    };
+            .is_ok_and(|pos| is_window_visible_on_any_monitor(window, pos));
 
-    if !has_positioned || !visible_on_monitor {
-        center_main_window_on_active_monitor(window);
+    if macos_window::prepare_main_window_for_active_space(
+        window,
+        hide_dock_icon,
+        pinned,
+        placed_on_screen,
+    ) {
+        position_main_window_on_open(window, tray_rect);
         state.inner.0.lock().unwrap().has_positioned_main_window = true;
     }
 }
@@ -3433,15 +3397,61 @@ fn apply_dock_taskbar_policy(
     }
 }
 
+#[cfg(target_os = "linux")]
+fn watch_linux_tray(app: AppHandle, state: AppStateHandle) {
+    tauri::async_runtime::spawn(async move {
+        let update = |available: bool| {
+            let state = state.clone();
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let tray_only = {
+                    let mut guard = state.inner.0.lock().unwrap();
+                    if guard.tray_available == available {
+                        return;
+                    }
+                    guard.tray_available = available;
+                    guard.tray_only()
+                };
+                if let Some(window) = handle.get_webview_window("main") {
+                    if window.is_visible().unwrap_or(false) {
+                        let _ = window.set_skip_taskbar(tray_only);
+                    } else if !available {
+                        // The panel went away while VibeBar was hidden.
+                        restore_minimized(&window);
+                    }
+                }
+                let _ = handle.emit("quota-state-updated", state.view());
+            });
+        };
+        let _ = linux_tray::watch_panel(&update).await;
+        update(false);
+    });
+}
+
+fn restore_minimized(window: &WebviewWindow) {
+    macos_window::minimize_main_window_native(window);
+    if !window.is_visible().unwrap_or(false) {
+        let _ = window.show();
+    }
+}
+
 fn hide_main_window(app: &AppHandle, state: &AppStateHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        state.inner.0.lock().unwrap().last_focus_lost_at = None;
-        macos_window::hide_main_window_native(&window);
+        let tray_available = {
+            let mut guard = state.inner.0.lock().unwrap();
+            guard.last_focus_lost_at = None;
+            guard.tray_available
+        };
+        if tray_available {
+            macos_window::hide_main_window_native(&window);
+        } else {
+            restore_minimized(&window);
+        }
     }
 }
 
 fn minimize_main_window(app: &AppHandle, state: &AppStateHandle) {
-    let hide_dock_icon = state.inner.0.lock().unwrap().settings.hide_dock_icon;
+    let hide_dock_icon = state.inner.0.lock().unwrap().tray_only();
     if hide_dock_icon {
         // Without a Dock / Taskbar entry there is no place to minimize into; hide to tray cleanly.
         hide_main_window(app, state);
@@ -3457,6 +3467,7 @@ fn reveal_main_window(
     app: &AppHandle,
     state: &AppStateHandle,
     forward_pending_alert: bool,
+    tray_rect: Option<tauri::Rect>,
 ) {
     let Some(window) = app.get_webview_window("main") else {
         return;
@@ -3465,7 +3476,7 @@ fn reveal_main_window(
         let mut guard = state.inner.0.lock().unwrap();
         guard.start_hidden_pending = false;
         guard.last_focus_lost_at = None;
-        let hide_dock = guard.settings.hide_dock_icon;
+        let hide_dock = guard.tray_only();
         let pinned = guard.settings.pinned;
         let theme = guard.settings.theme.clone();
         let resolved_theme = guard.effective_theme();
@@ -3486,8 +3497,7 @@ fn reveal_main_window(
         );
         hide_toast_window_if_cleared(app, state);
     }
-    macos_window::prepare_main_window_for_active_space(&window, hide_dock_icon, pinned);
-    ensure_main_window_placed(&window, state);
+    prepare_main_window_for_reveal(&window, state, tray_rect, hide_dock_icon, pinned);
     macos_window::reveal_main_window_native(&window, hide_dock_icon, pinned);
     if forward_pending_alert {
         if let Some(payload) = pending_alert {
@@ -3496,7 +3506,9 @@ fn reveal_main_window(
     }
 }
 
-fn toggle_main_window(app: &AppHandle, state: &AppStateHandle, from_tray_menu: bool) {
+/// A direct click supplies the status item's screen rect. The tray menu's
+/// explicit Show/Hide command has no click rect and toggles regardless of focus.
+fn toggle_main_window(app: &AppHandle, state: &AppStateHandle, tray_rect: Option<tauri::Rect>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -3513,7 +3525,7 @@ fn toggle_main_window(app: &AppHandle, state: &AppStateHandle, from_tray_menu: b
         true
     };
 
-    let action = if from_tray_menu {
+    let action = if tray_rect.is_none() {
         if macos_window::is_effectively_visible_on_active_space(
             is_visible,
             is_minimized,
@@ -3548,7 +3560,7 @@ fn toggle_main_window(app: &AppHandle, state: &AppStateHandle, from_tray_menu: b
             hide_main_window(app, state);
         }
         macos_window::TrayToggleAction::Reveal => {
-            reveal_main_window(app, state, true);
+            reveal_main_window(app, state, true, tray_rect);
             let active_provider = state
                 .inner
                 .0
@@ -3600,7 +3612,7 @@ fn resolve_scheduler_anchor(
 
 /// Condvar-driven low-frequency scheduler:
 /// - Default `random` mode: organic randomized cadence with idle/error gradient backoff and wake jitter.
-/// - Optional `fixed` mode: low-frequency wall-clock interval (`15m` / `30m` / `60m`).
+/// - Optional `fixed` mode: wall-clock interval from `refresh_policy::ALLOWED_FIXED_INTERVALS`.
 /// - Optional `manual` mode: zero wakeups (0% CPU).
 /// - Uses wall-clock `Utc::now()` so waking from laptop sleep catches overdue intervals cleanly.
 /// - Refreshes all detected providers in parallel while respecting each provider's cooldown.
@@ -3907,6 +3919,7 @@ async fn update_settings(
     custom_qoder_path: Option<String>,
     custom_trae_path: Option<String>,
     custom_commandcode_path: Option<String>,
+    custom_dsh_path: Option<String>,
     show_tray_title: Option<bool>,
     show_tray_tokens: Option<bool>,
     pinned: Option<bool>,
@@ -4011,6 +4024,11 @@ async fn update_settings(
                 } else {
                     custom_commandcode_path.or(current.custom_commandcode_path)
                 },
+                custom_dsh_path: if is_full_flat_payload {
+                    custom_dsh_path
+                } else {
+                    custom_dsh_path.or(current.custom_dsh_path)
+                },
                 show_tray_title: show_tray_title.unwrap_or(current.show_tray_title),
                 show_tray_tokens: show_tray_tokens.unwrap_or(current.show_tray_tokens),
                 tray_provider: tray_provider.unwrap_or(current.tray_provider),
@@ -4044,7 +4062,8 @@ async fn update_settings(
 
         let mut invalidated = Vec::new();
         let pinned_val = clean.pinned;
-        let hide_dock_icon_val = clean.hide_dock_icon;
+        let hide_dock_icon_val =
+            clean.hide_dock_icon && state.inner.0.lock().unwrap().tray_available;
         let (
             notify_workers,
             lang_changed,
@@ -4073,6 +4092,8 @@ async fn update_settings(
             let trae_path_changed = guard.settings.custom_trae_path != clean.custom_trae_path;
             let commandcode_path_changed =
                 guard.settings.custom_commandcode_path != clean.custom_commandcode_path;
+            let dsh_path_changed =
+                guard.settings.custom_dsh_path != clean.custom_dsh_path;
             let lang_changed = guard.settings.language != clean.language;
             let theme_changed = guard.settings.theme != clean.theme;
             let pinned_changed = guard.settings.pinned != clean.pinned;
@@ -4098,6 +4119,7 @@ async fn update_settings(
                 (PROVIDER_QODER, qoder_path_changed),
                 (PROVIDER_TRAE, trae_path_changed),
                 (PROVIDER_COMMANDCODE, commandcode_path_changed),
+                (PROVIDER_DSH, dsh_path_changed),
             ] {
                 let visibility_changed = is_provider_hidden(&previous, provider_id)
                     != is_provider_hidden(&guard.settings, provider_id);
@@ -4165,10 +4187,10 @@ async fn update_settings(
         let _ = state.update_check_tx.try_send(());
     }
 
-    if lang_changed {
+    if lang_changed && !cfg!(target_os = "linux") {
         let lang = state.effective_lang();
         if let Some(tray) = app.tray_by_id(TRAY_ID) {
-            if let Ok(menu) = build_tray_menu(&app, lang) {
+            if let Ok(menu) = build_tray_menu(&app, lang, &[]) {
                 let _ = tray.set_menu(Some(menu));
             }
         }
@@ -4558,7 +4580,7 @@ async fn copy_png_to_clipboard(png_base64: String) -> Result<(), String> {
 
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            let wl = std::process::Command::new("wl-copy")
+            let wl = linux_env::host_command("wl-copy")
                 .args(["--type", "image/png"])
                 .stdin(
                     std::fs::File::open(&tmp_path)
@@ -4568,7 +4590,7 @@ async fn copy_png_to_clipboard(png_base64: String) -> Result<(), String> {
             if matches!(wl, Ok(s) if s.success()) {
                 return Ok(());
             }
-            let xclip = std::process::Command::new("xclip")
+            let xclip = linux_env::host_command("xclip")
                 .args(["-selection", "clipboard", "-t", "image/png", "-i"])
                 .arg(&tmp_path)
                 .status()
@@ -4640,7 +4662,7 @@ fn open_external_url(url: &str) -> Result<(), String> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        std::process::Command::new("xdg-open")
+        linux_env::host_command("xdg-open")
             .arg(url)
             .spawn()
             .map_err(|e| format!("Failed to open browser: {e}"))?;
@@ -4717,6 +4739,9 @@ fn provider_install_url(provider: &str, lang: &str) -> &'static str {
             }
         }
         PROVIDER_COMMANDCODE => "https://commandcode.ai/docs/quickstart",
+        PROVIDER_WORKBUDDY => "https://www.workbuddy.cn/",
+        PROVIDER_DOUBAOWORK => "https://www.doubao.com/work",
+        PROVIDER_DSH => "https://github.com/deepseek-ai/deepseek-harness",
         _ => "https://antigravity.google/download",
     }
 }
@@ -4909,9 +4934,10 @@ fn set_tray_hover_card_hovered(app: AppHandle, state: State<'_, AppStateHandle>,
 
 #[tauri::command]
 fn open_main_from_hover_preview(app: AppHandle, state: State<'_, AppStateHandle>) {
+    let tray_rect = state.inner.0.lock().unwrap().tray_hover.tray_rect;
     dismiss_tray_hover_preview(&app, state.inner(), true);
     if app.get_webview_window("main").is_some() {
-        reveal_main_window(&app, state.inner(), true);
+        reveal_main_window(&app, state.inner(), true, tray_rect);
         let active_provider = state
             .inner
             .0
@@ -5011,7 +5037,7 @@ fn open_main_from_toast(app: AppHandle, state: State<'_, AppStateHandle>) {
         }
     }
     if app.get_webview_window("main").is_some() {
-        reveal_main_window(&app, state.inner(), false);
+        reveal_main_window(&app, state.inner(), false, None);
         let _ = app.emit_to("main", "navigate-view", "models");
     } else {
         let seq = state.inner.0.lock().unwrap().pending_toast_alert.take().map(|p| p.seq);
@@ -5028,20 +5054,26 @@ fn open_main_from_toast(app: AppHandle, state: State<'_, AppStateHandle>) {
 
 #[tauri::command]
 fn show_main_window(app: AppHandle, state: State<'_, AppStateHandle>, initial: Option<bool>) {
-    let should_skip = {
+    let (should_skip, tray_available) = {
         let mut guard = state.inner.0.lock().unwrap();
-        should_skip_initial_startup_reveal(
+        let skip = should_skip_initial_startup_reveal(
             initial.unwrap_or(false),
             &mut guard.start_hidden_pending,
-        )
+        );
+        (skip, guard.tray_available)
     };
     if should_skip {
+        if !tray_available {
+            if let Some(window) = app.get_webview_window("main") {
+                restore_minimized(&window);
+            }
+        }
         return;
     }
     if let Some(window) = app.get_webview_window("main") {
         if !is_main_window_effectively_visible_here(&window) || !window.is_focused().unwrap_or(false)
         {
-            reveal_main_window(&app, state.inner(), true);
+            reveal_main_window(&app, state.inner(), true, None);
         }
     }
 }
@@ -5067,49 +5099,18 @@ pub fn run_statusline_capture_if_requested() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    linux_env::prepare_desktop_path();
+
     let settings_existed = storage::settings_file_exists();
     let mut initial_settings = storage::load_settings();
     if !settings_existed {
-        let agy_detected = detect_provider_binary(PROVIDER_ANTIGRAVITY, &initial_settings).is_some();
-        let codex_detected = detect_provider_binary(PROVIDER_CODEX, &initial_settings).is_some();
-        let claude_detected = detect_provider_binary(PROVIDER_CLAUDE, &initial_settings).is_some();
-        let grok_detected = detect_provider_binary(PROVIDER_GROK, &initial_settings).is_some();
-        let kimi_detected = detect_provider_binary(PROVIDER_KIMI, &initial_settings).is_some();
-        let minimax_detected =
-            detect_provider_binary(PROVIDER_MINIMAX, &initial_settings).is_some();
-        let codebuddy_detected = detect_provider_binary(PROVIDER_CODEBUDDY, &initial_settings).is_some()
-            || has_local_provider_logs(PROVIDER_CODEBUDDY);
-        let qoder_detected = detect_provider_binary(PROVIDER_QODER, &initial_settings).is_some()
-            || qoder_quota::has_local_qoder_logs();
-        let trae_detected = detect_provider_binary(PROVIDER_TRAE, &initial_settings).is_some()
-            || trae_quota::has_local_trae_logs();
-        let commandcode_detected =
-            detect_provider_binary(PROVIDER_COMMANDCODE, &initial_settings).is_some()
-                || commandcode_quota::has_local_commandcode_logs();
-        initial_settings.hidden_providers = choose_initial_hidden_providers(
-            grok_detected,
-            kimi_detected,
-            minimax_detected,
-            codebuddy_detected,
-            qoder_detected,
-            trae_detected,
-            commandcode_detected,
-        );
-        initial_settings.active_provider = choose_default_provider(
-            false,
-            &initial_settings.active_provider,
-            agy_detected,
-            codex_detected,
-            claude_detected,
-            grok_detected,
-            kimi_detected,
-            minimax_detected,
-            codebuddy_detected,
-            qoder_detected,
-            trae_detected,
-            commandcode_detected,
-        )
-        .to_string();
+        let detected: Vec<_> = ALL_PROVIDERS
+            .iter()
+            .copied()
+            .filter(|id| is_provider_refreshable(id, &initial_settings))
+            .collect();
+        configure_first_launch(&mut initial_settings, &detected);
         initial_settings = initial_settings.sanitize();
     }
 
@@ -5166,6 +5167,9 @@ pub fn run() {
         last_auto_sweep_utc: None,
         has_positioned_main_window: false,
         start_hidden_pending: started_from_autostart,
+        tray_available: !cfg!(target_os = "linux"),
+        #[cfg(target_os = "linux")]
+        last_tray_summary: None,
         last_focus_lost_at: None,
         schedule_epoch: 0,
         idle_streak: 0,
@@ -5209,12 +5213,14 @@ pub fn run() {
             let app_clone = app.clone();
             let state_clone = state_for_single_instance.clone();
             let _ = app.run_on_main_thread(move || {
-                reveal_main_window(&app_clone, &state_clone, true);
+                reveal_main_window(&app_clone, &state_clone, true, None);
             });
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(shared.clone())
         .manage(token_index)
+        .manage(replay::ReplayControl::default())
+        .manage(replay::ReplayVideo::default())
         .manage(request_metrics)
         .manage(update_manager)
         .manage(price_sync)
@@ -5236,7 +5242,7 @@ pub fn run() {
                 let state_for_app_menu = shared.clone();
                 app.on_menu_event(move |app_handle, event| match event.id.as_ref() {
                     "app_show" => {
-                        reveal_main_window(app_handle, &state_for_app_menu, true);
+                        reveal_main_window(app_handle, &state_for_app_menu, true, None);
                     }
                     "app_minimize" => {
                         minimize_main_window(app_handle, &state_for_app_menu);
@@ -5334,7 +5340,7 @@ pub fn run() {
             }
 
             // Build native system tray icon + localized context menu
-            let menu = build_tray_menu(app, shared.effective_lang())?;
+            let menu = build_tray_menu(app, shared.effective_lang(), &[]);
 
             // macOS uses monochrome template icon (auto-inverts for light/dark menu bar);
             // Windows & Linux use dark-backed colored icon so it stays visible on light taskbars.
@@ -5349,13 +5355,12 @@ pub fn run() {
             let state_for_menu = shared.clone();
             let state_for_click = shared.clone();
             let builder = TrayIconBuilder::with_id(TRAY_ID)
-                .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(move |app, event| {
                     dismiss_tray_hover_preview(app, &state_for_menu, true);
                     match event.id.as_ref() {
                         "toggle" => {
-                            toggle_main_window(app, &state_for_menu, true);
+                            toggle_main_window(app, &state_for_menu, None);
                         }
                         "refresh" => {
                             let active = state_for_menu
@@ -5393,11 +5398,12 @@ pub fn run() {
                         TrayIconEvent::Click {
                             button,
                             button_state,
+                            rect,
                             ..
                         } => {
                             dismiss_tray_hover_preview(app, &state_for_click, true);
                             if button == MouseButton::Left && button_state == expected_state {
-                                toggle_main_window(app, &state_for_click, false);
+                                toggle_main_window(app, &state_for_click, Some(rect));
                             }
                         }
                         TrayIconEvent::Enter { rect, .. } => {
@@ -5442,15 +5448,22 @@ pub fn run() {
                     }
                 });
 
-            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-            let builder = builder.tooltip("VibeBar · Official CLI");
+            #[cfg(target_os = "linux")]
+            let builder = builder.title("VibeBar");
 
             #[cfg(target_os = "macos")]
             let builder = builder.icon_templated(tray_image);
             #[cfg(not(target_os = "macos"))]
             let builder = builder.icon(tray_image);
 
-            builder.build(app)?;
+            let tray = menu.and_then(|menu| builder.menu(&menu).build(app));
+            #[cfg(not(target_os = "linux"))]
+            tray?;
+            #[cfg(target_os = "linux")]
+            match tray {
+                Ok(_) => watch_linux_tray(app.handle().clone(), shared.clone()),
+                Err(err) => eprintln!("System tray unavailable, using the taskbar: {err}"),
+            }
             update_tray_appearance(app.handle(), &shared);
             if initial_auto_bootstrap {
                 let _ = trigger_refresh_all_detected(app.handle().clone(), shared.clone(), false);
@@ -5460,6 +5473,7 @@ pub fn run() {
                 }
             }
             start_low_freq_scheduler(app.handle().clone(), shared.clone());
+            doubaowork_quota::start_watcher();
             start_tray_token_watcher(app.handle().clone(), shared.clone(), token_index_setup.clone());
 
             let price_app = app.handle().clone();
@@ -5540,6 +5554,10 @@ pub fn run() {
             get_request_metrics,
             copy_png_to_clipboard,
             save_share_png,
+            replay::build_replay,
+            replay::cancel_replay,
+            replay::save_replay_video,
+            replay::reveal_replay_video,
             update_settings,
             get_launch_at_login,
             set_launch_at_login,
@@ -5571,7 +5589,7 @@ pub fn run() {
     app.run(move |app_handle, event| {
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
-            reveal_main_window(app_handle, &state_for_run, true);
+            reveal_main_window(app_handle, &state_for_run, true, None);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (app_handle, event, &state_for_run);
@@ -5589,6 +5607,7 @@ mod tests {
             provider: provider.to_string(),
             source: format!("official-{provider}-cli"),
             agy_binary: format!("/bin/{provider}"),
+            balance: None,
             cli_version: Some("1.0.0".to_string()),
             account: None,
             plan: None,
@@ -5630,7 +5649,7 @@ mod tests {
         }.sanitize();
         assert_eq!(settings.refresh_mode, REFRESH_MODE_LOCAL);
         for provider in ALL_PROVIDERS {
-            assert!(detect_provider_binary(provider, &settings).is_none());
+            assert!(detect_provider_path(provider, &settings).is_none());
         }
         let mut entry = ProviderRuntimeState {
             refreshing: true,
@@ -5717,156 +5736,27 @@ mod tests {
 
     #[test]
     fn smart_startup_provider_selection() {
-        assert_eq!(
-            choose_default_provider(
-                false, "antigravity", true, true, true, true, true, true, true, true, true, true
-            ),
-            PROVIDER_ANTIGRAVITY
-        );
-        assert_eq!(
-            choose_default_provider(
-                false, "antigravity", false, true, true, true, true, true, true, true, true, true
-            ),
-            PROVIDER_CODEX
-        );
-        assert_eq!(
-            choose_default_provider(
-                false, "antigravity", false, false, true, true, true, true, true, true, true, true
-            ),
-            PROVIDER_CLAUDE
-        );
-        assert_eq!(
-            choose_default_provider(
-                false, "antigravity", false, false, false, true, true, true, true, true, true, true
-            ),
-            PROVIDER_GROK
-        );
-        assert_eq!(
-            choose_default_provider(
-                false, "antigravity", false, false, false, false, true, true, true, true, true, true
-            ),
-            PROVIDER_KIMI
-        );
-        assert_eq!(
-            choose_default_provider(
-                false, "antigravity", false, false, false, false, false, true, true, true, true, true
-            ),
-            PROVIDER_MINIMAX
-        );
-        assert_eq!(
-            choose_default_provider(
-                false, "antigravity", false, false, false, false, false, false, true, true, true, true
-            ),
-            PROVIDER_CODEBUDDY
-        );
-        assert_eq!(
-            choose_default_provider(
-                false, "antigravity", false, false, false, false, false, false, false, true, true, true
-            ),
-            PROVIDER_QODER
-        );
-        assert_eq!(
-            choose_default_provider(
-                false, "antigravity", false, false, false, false, false, false, false, false, true, true
-            ),
-            PROVIDER_TRAE
-        );
-        assert_eq!(
-            choose_default_provider(
-                false, "antigravity", false, false, false, false, false, false, false, false, false, true
-            ),
-            PROVIDER_COMMANDCODE
-        );
-        assert_eq!(
-            choose_default_provider(
-                false, "antigravity", false, false, false, false, false, false, false, false, false, false
-            ),
-            PROVIDER_ANTIGRAVITY
-        );
-        // Existing settings always respected even if CLI isn't detected
-        assert_eq!(
-            choose_default_provider(
-                true, "claude", true, true, false, false, false, false, false, false, false, false
-            ),
-            PROVIDER_CLAUDE
-        );
-        assert_eq!(
-            choose_default_provider(
-                true, "kimi", true, true, true, true, false, false, false, false, false, false
-            ),
-            PROVIDER_KIMI
-        );
-        assert_eq!(
-            choose_default_provider(
-                true, "minimax", true, true, true, true, true, false, false, false, false, false
-            ),
-            PROVIDER_MINIMAX
-        );
-        assert_eq!(
-            choose_default_provider(
-                true, "codebuddy", true, true, true, true, true, true, false, false, false, false
-            ),
-            PROVIDER_CODEBUDDY
-        );
-        assert_eq!(
-            choose_default_provider(
-                true, "qoder", true, true, true, true, true, true, true, false, false, false
-            ),
-            PROVIDER_QODER
-        );
-        assert_eq!(
-            choose_default_provider(
-                true, "trae", true, true, true, true, true, true, true, true, false, false
-            ),
-            PROVIDER_TRAE
-        );
-        assert_eq!(
-            choose_default_provider(
-                true, "commandcode", true, true, true, true, true, true, true, true, true, false
-            ),
-            PROVIDER_COMMANDCODE
-        );
-    }
-
-    #[test]
-    fn initial_hidden_providers_defaults_to_global_three_plus_detected() {
-        // Fresh machine with nothing installed: hide the 7 secondary CLIs, keep Antigravity/Codex/Claude visible.
-        assert_eq!(
-            choose_initial_hidden_providers(false, false, false, false, false, false, false),
-            vec!["grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode"]
-        );
-
-        // Machine with Kimi, CodeBuddy, Qoder, and TRAE detected: surface those automatically alongside the global 3.
-        assert_eq!(
-            choose_initial_hidden_providers(false, true, false, true, true, true, false),
-            vec!["grok", "minimax", "commandcode"]
-        );
-
-        // Machine with all secondary CLIs installed: nothing hidden by default.
-        assert!(choose_initial_hidden_providers(true, true, true, true, true, true, true).is_empty());
-
-        // Ensure chosen active_provider is never hidden after sanitize().
-        let mut s = AppSettings::default();
-        s.hidden_providers =
-            choose_initial_hidden_providers(false, true, false, false, false, false, false);
-        s.active_provider = choose_default_provider(
-            false,
-            &s.active_provider,
-            false,
-            false,
-            false,
-            false,
-            true,
-            false,
-            false,
-            false,
-            false,
-            false,
-        )
-        .to_string();
-        let clean = s.sanitize();
-        assert_eq!(clean.active_provider, PROVIDER_KIMI);
-        assert!(!clean.hidden_providers.contains(&clean.active_provider));
+        let mut settings = AppSettings::default();
+        configure_first_launch(&mut settings, &[]);
+        assert_eq!(settings.active_provider, PROVIDER_ANTIGRAVITY);
+        assert_eq!(settings.hidden_providers.len(), ALL_PROVIDERS.len() - 3);
+        for (i, &provider) in ALL_PROVIDERS.iter().enumerate() {
+            configure_first_launch(&mut settings, &ALL_PROVIDERS[i..]);
+            assert_eq!(settings.active_provider, provider);
+            assert_eq!(storage::normalize_provider(provider), provider);
+            for (j, &id) in ALL_PROVIDERS.iter().enumerate() {
+                assert_eq!(
+                    settings.hidden_providers.iter().any(|p| p == id),
+                    j < i && !storage::DEFAULT_VISIBLE_PROVIDERS.contains(&id)
+                );
+            }
+        }
+        configure_first_launch(&mut settings, &[PROVIDER_WORKBUDDY, PROVIDER_DOUBAOWORK]);
+        assert!(settings
+            .hidden_providers
+            .iter()
+            .any(|id| id == PROVIDER_CODEBUDDY));
+        assert_eq!(settings.sanitize().active_provider, PROVIDER_WORKBUDDY);
     }
 
     #[test]
@@ -6073,8 +5963,11 @@ mod tests {
         assert!(!is_networked_provider(PROVIDER_QODER));
         assert!(!is_networked_provider(PROVIDER_TRAE));
         assert!(!is_networked_provider(PROVIDER_COMMANDCODE));
+        assert!(!is_networked_provider(PROVIDER_WORKBUDDY));
+        assert!(!is_networked_provider(PROVIDER_DOUBAOWORK));
         assert!(is_networked_provider(PROVIDER_ANTIGRAVITY));
         assert!(is_networked_provider(PROVIDER_MINIMAX));
+        assert!(is_networked_provider(PROVIDER_DSH));
         assert!(is_networked_provider(PROVIDER_GROK));
 
         let t0 = DateTime::parse_from_rfc3339("2026-12-03T10:00:00Z")
@@ -6268,6 +6161,7 @@ mod tests {
             "VibeBar · Today 1.23M | Gemini 7d:93% 5h:100%"
         );
         assert_eq!(append_today_tokens_to_tooltip(base.clone(), None, true), base);
+        assert_eq!(append_today_tokens_to_tooltip(String::new(), Some(0), false), "Today 0");
     }
 
     #[test]
@@ -6315,6 +6209,9 @@ mod tests {
             last_auto_sweep_utc: None,
             has_positioned_main_window: false,
             start_hidden_pending: false,
+            tray_available: true,
+            #[cfg(target_os = "linux")]
+            last_tray_summary: None,
             last_focus_lost_at: None,
             schedule_epoch: 0,
             idle_streak: 0,
@@ -6551,6 +6448,9 @@ mod tests {
             last_auto_sweep_utc: None,
             has_positioned_main_window: false,
             start_hidden_pending: false,
+            tray_available: true,
+            #[cfg(target_os = "linux")]
+            last_tray_summary: None,
             last_focus_lost_at: None,
             schedule_epoch: 0,
             idle_streak: 0,

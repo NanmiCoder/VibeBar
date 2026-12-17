@@ -34,14 +34,16 @@ use crate::claude_quota;
 use crate::codebuddy_quota;
 use crate::codex_quota;
 use crate::commandcode_quota;
+use crate::desktop_usage;
+use crate::dsh_quota;
 use crate::grok_quota;
 use crate::kimi_quota;
 use crate::minimax_quota;
 use crate::qoder_quota;
 use crate::storage::{
     self, ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEBUDDY, PROVIDER_CODEX,
-    PROVIDER_COMMANDCODE, PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX, PROVIDER_QODER,
-    PROVIDER_TRAE,
+    PROVIDER_COMMANDCODE, PROVIDER_DSH, PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX, PROVIDER_QODER,
+    PROVIDER_TRAE, PROVIDER_WORKBUDDY, PROVIDER_DOUBAOWORK,
 };
 use crate::token_index::ScanRoots;
 use crate::token_usage;
@@ -105,6 +107,8 @@ fn expected_parser_version(provider: &str) -> i64 {
         PROVIDER_QODER => 4,
         PROVIDER_TRAE => 3,
         PROVIDER_COMMANDCODE => 4,
+        PROVIDER_WORKBUDDY => 4,
+        PROVIDER_DSH => 3,
         _ => 2,
     }
 }
@@ -112,7 +116,7 @@ fn expected_parser_version(provider: &str) -> i64 {
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct RequestMetricsQuery {
-    /// "all" or one of the 7 provider IDs.
+    /// "all" or an individual provider ID.
     pub provider: Option<String>,
     /// Providers hidden by the user (excluded when `provider == "all"`).
     pub hidden_providers: Vec<String>,
@@ -767,10 +771,11 @@ impl RequestMetricsManager {
                 return Ok(());
             }
 
+            let replaced = replaced_request_files(&existing, &batches);
             // Stage 3: short write lock only for the batched SQLite WAL transaction.
             let _write_guard = self.0.db_rwlock.write().unwrap_or_else(|e| e.into_inner());
             let mut conn = open_or_recreate_metrics_db(&self.0.db_path)?;
-            match commit_sync_batches(&mut conn, cutoff_ms, &stale_file_keys, batches, next_horizon) {
+            match commit_sync_batches(&mut conn, cutoff_ms, &stale_file_keys, &replaced, batches, next_horizon) {
                 Ok(()) => Ok(()),
                 Err(err) if is_sqlite_corrupt_msg(&err) => {
                     drop(conn);
@@ -779,7 +784,7 @@ impl RequestMetricsManager {
                     let (c2, s2, b2) =
                         prepare_sync_batches(&HashMap::new(), &roots, target_horizon);
                     achieved_horizon = if b2.iter().all(|b| b.commit_stamp) { target_horizon } else { 0 };
-                    commit_sync_batches(&mut fresh, c2, &s2, b2, target_horizon)
+                    commit_sync_batches(&mut fresh, c2, &s2, &[], b2, target_horizon)
                 }
                 Err(err) => Err(err),
             }
@@ -900,6 +905,21 @@ fn open_metrics_db(path: &Path) -> Result<Connection, String> {
              file_key TEXT PRIMARY KEY,
              data TEXT NOT NULL
          );
+         CREATE TABLE IF NOT EXISTS workbuddy_candidates (
+             request_id TEXT NOT NULL,
+             file_key TEXT NOT NULL,
+             model TEXT NOT NULL,
+             ts_ms INTEGER NOT NULL,
+             input_tokens INTEGER NOT NULL,
+             cached_input_tokens INTEGER NOT NULL,
+             output_tokens INTEGER NOT NULL,
+             reasoning_tokens INTEGER NOT NULL,
+             total_tokens INTEGER NOT NULL,
+             cache_write_tokens INTEGER,
+             priority BLOB NOT NULL,
+             PRIMARY KEY (request_id, file_key)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS idx_wb_file ON workbuddy_candidates(file_key);
          CREATE TABLE IF NOT EXISTS request_events (
              request_id TEXT PRIMARY KEY,
              provider TEXT NOT NULL,
@@ -928,17 +948,18 @@ fn open_metrics_db(path: &Path) -> Result<Connection, String> {
          CREATE INDEX IF NOT EXISTS idx_req_file_key ON request_events(file_key);",
     )
     .map_err(|e| format!("Failed initializing request metrics schema: {e}"))?;
-    for (column, declaration) in [
-        ("timing_gap", "TEXT NOT NULL DEFAULT 'unknown'"),
-        ("cache_write_tokens", "INTEGER"),
+    for (table, column, declaration) in [
+        ("request_events", "timing_gap", "TEXT NOT NULL DEFAULT 'unknown'"),
+        ("request_events", "cache_write_tokens", "INTEGER"),
+        ("workbuddy_candidates", "cache_write_tokens", "INTEGER"),
     ] {
-        if !sqlite_table_columns(&conn, "request_events").map_err(|e| e.to_string())?.contains(column) {
+        if !sqlite_table_columns(&conn, table).map_err(|e| e.to_string())?.contains(column) {
             if let Err(error) = conn.execute(
-                &format!("ALTER TABLE request_events ADD COLUMN {column} {declaration}"),
+                &format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"),
                 [],
             ) {
-                if !sqlite_table_columns(&conn, "request_events").map_err(|e| e.to_string())?.contains(column) {
-                    return Err(format!("Failed migrating request metrics column {column}: {error}"));
+                if !sqlite_table_columns(&conn, table).map_err(|e| e.to_string())?.contains(column) {
+                    return Err(format!("Failed migrating request metrics column {table}.{column}: {error}"));
                 }
             }
         }
@@ -1067,6 +1088,12 @@ fn stamp_unchanged(existing: Option<&FileSyncStamp>, current: &FileSyncStamp) ->
 }
 
 enum ParseJob {
+    Desktop {
+        provider: &'static str,
+        file_key: String,
+        stamp: FileSyncStamp,
+        file: desktop_usage::SourceFile,
+    },
     Antigravity {
         file_key: String,
         stamp: FileSyncStamp,
@@ -1116,6 +1143,11 @@ enum ParseJob {
         ledger: Arc<qoder_quota::QoderMigrationLedger>,
     },
     Trae {
+        file_key: String,
+        stamp: FileSyncStamp,
+        path: PathBuf,
+    },
+    Dsh {
         file_key: String,
         stamp: FileSyncStamp,
         path: PathBuf,
@@ -1333,6 +1365,31 @@ fn prepare_sync_batches(
         }
     }
 
+    for provider in [PROVIDER_WORKBUDDY, PROVIDER_DOUBAOWORK] {
+        for file in roots.desktop.files(provider, cutoff_sys) {
+            let file_key = format!("{provider}:{}", file.path.to_string_lossy());
+            let prev = existing.get(&file_key);
+            let previous = prev.map_or(0, |s| s.aux_byte_len as u64);
+            if let Some(stamp) = build_stamp_with_aux_aggregate(
+                &file.path,
+                0,
+                file.model_stamp(previous) as i64,
+                expected_parser_version(provider),
+                scan_now_secs,
+            ) {
+                seen_file_keys.insert(file_key.clone());
+                if !stamp_unchanged(prev, &stamp) {
+                    jobs.push(ParseJob::Desktop {
+                        provider,
+                        file_key,
+                        stamp,
+                        file,
+                    });
+                }
+            }
+        }
+    }
+
     // 7. CodeBuddy
     if !roots.codebuddy_projects_dirs.is_empty() {
         let ver = expected_parser_version(PROVIDER_CODEBUDDY);
@@ -1440,6 +1497,18 @@ fn prepare_sync_batches(
         }
     }
 
+    let mut dsh_candidates = Vec::new();
+    if let Some(root) = &roots.dsh_sessions_dir {
+        let ver = expected_parser_version(PROVIDER_DSH);
+        for path in dsh_quota::candidates(root, cutoff_sys) {
+            let file_key = format!("dsh:{}", path.to_string_lossy());
+            if let Some(stamp) = build_stamp(&path, None, ver, scan_now_secs) {
+                seen_file_keys.insert(file_key.clone());
+                dsh_candidates.push((file_key, stamp, path));
+            }
+        }
+    }
+
     // When running a short-horizon scan (< RETENTION_DAYS), only prune missing files whose last
     // observed mtime fell inside the collector window so older 3..35d indexed files stay intact.
     let stale_file_keys: Vec<String> = existing
@@ -1483,6 +1552,17 @@ fn prepare_sync_batches(
                 stamp,
                 path,
             });
+        }
+    }
+
+    // DSH appends to one generation. If a log disappears, a surviving
+    // fork can become the owner of a request previously attributed to it.
+    if !dsh_candidates.is_empty() {
+        let deleted = stale_file_keys.iter().any(|k| k.starts_with("dsh:"));
+        for (file_key, stamp, path) in dsh_candidates {
+            if deleted || !stamp_unchanged(existing.get(&file_key), &stamp) {
+                jobs.push(ParseJob::Dsh { file_key, stamp, path });
+            }
         }
     }
 
@@ -1669,10 +1749,133 @@ fn retire_event_source(tx: &Connection, file_key: &str) -> rusqlite::Result<()> 
     Ok(())
 }
 
+// A larger file can still be a rewrite that dropped the winning copy.
+// Keep one normalized candidate per file and ID, so unchanged siblings can
+// take over without reparsing the entire history on every append.
+fn sync_workbuddy_candidates(
+    tx: &rusqlite::Transaction<'_>,
+    stale: &[String],
+    batches: &[ParsedFileBatch],
+    cutoff_ms: i64,
+) -> rusqlite::Result<()> {
+    let changed = batches
+        .iter()
+        .filter(|b| b.provider == PROVIDER_WORKBUDDY && b.commit_stamp);
+    let mut files = stale
+        .iter()
+        .filter(|k| k.starts_with("workbuddy:"))
+        .chain(changed.clone().map(|b| &b.file_key))
+        .peekable();
+    if files.peek().is_none() {
+        return Ok(());
+    }
+    let mut affected = HashSet::<String>::new();
+    let mut lookup =
+        tx.prepare("SELECT request_id FROM workbuddy_candidates WHERE file_key = ?1")?;
+    let mut remove = tx.prepare("DELETE FROM workbuddy_candidates WHERE file_key = ?1")?;
+    for key in files {
+        for id in lookup.query_map([key], |row| row.get(0))? {
+            affected.insert(id?);
+        }
+        remove.execute([key])?;
+    }
+    let mut insert = tx.prepare(
+        "INSERT INTO workbuddy_candidates
+         (request_id, file_key, model, ts_ms, input_tokens, cached_input_tokens,
+          output_tokens, reasoning_tokens, total_tokens, priority, cache_write_tokens)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+         ON CONFLICT(request_id, file_key) DO UPDATE SET
+           model=excluded.model, ts_ms=excluded.ts_ms, input_tokens=excluded.input_tokens,
+           cached_input_tokens=excluded.cached_input_tokens, output_tokens=excluded.output_tokens,
+           reasoning_tokens=excluded.reasoning_tokens, total_tokens=excluded.total_tokens,
+           cache_write_tokens=excluded.cache_write_tokens,
+           priority=excluded.priority WHERE excluded.priority > workbuddy_candidates.priority",
+    )?;
+    for batch in changed {
+        for ev in &batch.events {
+            affected.insert(ev.request_id.clone());
+            // SQLite compares blobs bytewise. Big-endian preserves the tuple ordering.
+            let priority = desktop_usage::record_rank(
+                ev.output_tokens,
+                ev.reasoning_tokens,
+                ev.total_tokens,
+                &ev.model,
+                ev.cached_input_tokens,
+                ev.ts_ms,
+            )
+            .map(u64::to_be_bytes);
+            insert.execute(params![
+                ev.request_id,
+                batch.file_key,
+                token_usage::pretty_model_name(&ev.model),
+                ev.ts_ms,
+                ev.input_tokens,
+                ev.cached_input_tokens,
+                ev.output_tokens,
+                ev.reasoning_tokens,
+                ev.total_tokens,
+                priority.as_flattened(),
+                ev.cache_write_tokens,
+            ])?;
+        }
+    }
+    tx.execute(
+        "DELETE FROM workbuddy_candidates WHERE ts_ms < ?1",
+        [cutoff_ms],
+    )?;
+    let mut select = tx.prepare(
+        "INSERT OR REPLACE INTO request_events
+         (request_id, provider, source, model, ts_ms, input_tokens, cached_input_tokens,
+          output_tokens, reasoning_tokens, total_tokens, timing_precision, model_calls, file_key, cache_write_tokens)
+         SELECT request_id, 'workbuddy', 'workbuddy', model, ts_ms, input_tokens, cached_input_tokens,
+                output_tokens, reasoning_tokens, total_tokens, 'none', 1, file_key, cache_write_tokens
+         FROM workbuddy_candidates WHERE request_id = ?1 ORDER BY priority DESC, file_key LIMIT 1"
+    )?;
+    for id in affected {
+        select.execute([id])?;
+    }
+    Ok(())
+}
+
+// Some migrations leave the old file readable. Retire its ledger rows only
+// after the successor was parsed, even if the old stamp predates this parser.
+fn replaced_request_files(
+    existing: &HashMap<String, FileSyncStamp>,
+    batches: &[ParsedFileBatch],
+) -> Vec<String> {
+    let mut dsh_sessions = HashMap::new();
+    let mut desktop = HashSet::new();
+    for batch in batches.iter().filter(|b| b.commit_stamp) {
+        if let Some(path) = batch.file_key.strip_prefix("dsh:") {
+            if let Some(dir) = Path::new(path).parent() {
+                dsh_sessions.insert(dir, &batch.file_key);
+            }
+        } else if let Some(path) = batch.file_key.strip_prefix("workbuddy:") {
+            if let Ok(path) = fs::canonicalize(path) {
+                desktop.insert(path);
+            }
+        }
+    }
+    if dsh_sessions.is_empty() && desktop.is_empty() {
+        return Vec::new();
+    }
+    existing.keys().filter(|key| {
+        if let Some(path) = key.strip_prefix("dsh:") {
+            return Path::new(path).parent()
+                .and_then(|dir| dsh_sessions.get(dir))
+                .is_some_and(|current| current != key);
+        }
+        !desktop.is_empty() && key.strip_prefix("codebuddy:")
+            .and_then(|path| fs::canonicalize(path).ok())
+            .is_some_and(|path| desktop.contains(&path))
+    }).cloned().collect()
+}
+
 fn commit_sync_batches(
     conn: &mut Connection,
     cutoff_ms: i64,
     stale_file_keys: &[String],
+    replaced: &[String],
     batches: Vec<ParsedFileBatch>,
     synced_horizon_days: i64,
 ) -> Result<(), String> {
@@ -1693,7 +1896,15 @@ fn commit_sync_batches(
             .prepare_cached("DELETE FROM file_sync_state WHERE file_key = ?1")
             .map_err(|e| format!("Failed preparing delete_stamp_for_file: {e}"))?;
 
+        for key in replaced {
+            retire_event_source(&tx, key).map_err(|e| e.to_string())?;
+            delete_events_for_file.execute([key]).map_err(|e| e.to_string())?;
+            delete_stamp_for_file.execute([key]).map_err(|e| e.to_string())?;
+        }
         for stale_key in stale_file_keys {
+            if replaced.contains(stale_key) {
+                continue;
+            }
             // Preserve in-window observations whose vanished source cannot be
             // reread during migration, then retire its stamp.
             let (provider, version): (String, i64) = tx
@@ -1786,6 +1997,9 @@ fn commit_sync_batches(
             }
         }
 
+        sync_workbuddy_candidates(&tx, stale_file_keys, &batches, cutoff_ms)
+            .map_err(|e| format!("Failed syncing WorkBuddy request copies: {e}"))?;
+
         let restore_sql = format!(
             "INSERT INTO request_events ({EVENT_COLUMNS})
              SELECT {EVENT_COLUMNS} FROM request_event_sources
@@ -1819,7 +2033,7 @@ fn commit_sync_batches(
                 ev.cache_write_tokens,
             ];
             if matches!(ev.provider, PROVIDER_CLAUDE | PROVIDER_GROK | PROVIDER_CODEX
-                    | PROVIDER_CODEBUDDY | PROVIDER_QODER | PROVIDER_COMMANDCODE | PROVIDER_TRAE) {
+                    | PROVIDER_CODEBUDDY | PROVIDER_DSH | PROVIDER_QODER | PROVIDER_COMMANDCODE | PROVIDER_TRAE) {
                 save_candidate.execute(values).map_err(|e| e.to_string())?;
             }
             upsert_event.execute(values)
@@ -1829,7 +2043,7 @@ fn commit_sync_batches(
         // Pass 2: upsert freshly parsed events and commit sync stamps atomically.
         for batch in batches {
             if !batch.commit_stamp { continue; }
-            for ev in batch.events {
+            for ev in batch.events.into_iter().filter(|_| batch.provider != PROVIDER_WORKBUDDY) {
                 insert_event(&batch.file_key, ev)?;
             }
             if batch.commit_stamp {
@@ -1982,6 +2196,50 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
                 commit_stamp: ok,
             }
         }
+        ParseJob::Desktop {
+            provider,
+            file_key,
+            mut stamp,
+            file,
+        } => {
+            let records = file.read(provider);
+            if let (PROVIDER_WORKBUDDY, Some(rows)) = (provider, &records) {
+                stamp.aux_byte_len = file.parsed_model_stamp(rows) as i64;
+            }
+            let commit_stamp = records.is_some();
+            let events = records
+                .into_iter()
+                .flatten()
+                .filter(|r| r.ts_ms >= cutoff_ms)
+                .map(|r| ParsedRequestEvent {
+                    request_id: format!("{provider}:{}", r.id),
+                    provider,
+                    source: provider,
+                    model: r.model,
+                    ts_ms: r.ts_ms,
+                    input_tokens: r.totals.input_tokens,
+                    cached_input_tokens: r.totals.cached_input_tokens,
+                    output_tokens: r.totals.output_tokens,
+                    reasoning_tokens: r.totals.reasoning_tokens,
+                    total_tokens: r.totals.total_tokens,
+                    cache_write_tokens: r.totals.cache_write_tokens,
+                    timing_gap: "unknown",
+                    latency_ms: None,
+                    ttft_ms: None,
+                    decode_ms: None,
+                    timing_precision: PRECISION_NONE,
+                    model_calls: 1,
+                })
+                .collect();
+            ParsedFileBatch {
+                file_key,
+                provider,
+                stamp,
+                events,
+                antigravity: None,
+                commit_stamp,
+            }
+        }
         ParseJob::Codebuddy {
             file_key,
             stamp,
@@ -2026,6 +2284,50 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
                 commit_stamp: events.is_ok(),
                 events: events.unwrap_or_default(),
                 antigravity: None,
+            }
+        }
+        ParseJob::Dsh { file_key, stamp, path } => {
+            let session = dsh_quota::try_parse_file(&path);
+            let commit_stamp = session.is_ok();
+            let events = session.unwrap_or_default().turns.into_iter()
+                .filter(|t| t.ts_ms >= cutoff_ms)
+                .map(|turn| {
+                    let totals = turn.event.totals;
+                    let latency_ms = turn.start_ms.and_then(|start| {
+                        clamp_latency(start, turn.ts_ms, MAX_PLAUSIBLE_LATENCY_MS)
+                    });
+                    ParsedRequestEvent {
+                        request_id: format!("dsh:{}", turn.id),
+                        provider: PROVIDER_DSH,
+                        source: PROVIDER_DSH,
+                        model: turn.event.model,
+                        ts_ms: turn.ts_ms,
+                        input_tokens: totals.input_tokens,
+                        cached_input_tokens: totals.cached_input_tokens,
+                        output_tokens: totals.output_tokens,
+                        reasoning_tokens: totals.reasoning_tokens,
+                        total_tokens: totals.total_tokens,
+                        cache_write_tokens: totals.cache_write_tokens,
+                        timing_gap: "unknown",
+                        latency_ms,
+                        ttft_ms: None,
+                        decode_ms: None,
+                        // step/start precedes request preparation in Harness.
+                        timing_precision: if latency_ms.is_some() {
+                            PRECISION_ESTIMATED
+                        } else {
+                            PRECISION_NONE
+                        },
+                        model_calls: 1,
+                    }
+                }).collect();
+            ParsedFileBatch {
+                file_key,
+                provider: PROVIDER_DSH,
+                stamp,
+                events,
+                antigravity: None,
+                commit_stamp,
             }
         }
         ParseJob::CommandCode {
@@ -2824,10 +3126,18 @@ struct PendingCodexUsage {
     ts_ms: i64,
     model: String,
     raw: CodexRawUsage,
+    measured: bool,
     suppress: bool,
     response_id: Option<String>,
     latency_ms: Option<i64>,
     ttft_ms: Option<i64>,
+}
+
+// Replay can only pick a per-call price tier for measured usage. A delta of
+// cumulative counters can still include cache writes for the usage reports.
+pub(crate) struct CodexUsageRecord {
+    pub event: ParsedRequestEvent,
+    pub measured: bool,
 }
 
 fn push_pending_codex_usage(
@@ -2835,7 +3145,7 @@ fn push_pending_codex_usage(
     logical_name: &str,
     cutoff_ms: i64,
     event_seq: &mut u64,
-    out: &mut Vec<ParsedRequestEvent>,
+    out: &mut Vec<CodexUsageRecord>,
 ) {
     if pending.suppress || pending.ts_ms < cutoff_ms {
         return;
@@ -2855,7 +3165,7 @@ fn push_pending_codex_usage(
     } else {
         PRECISION_NONE
     };
-    out.push(ParsedRequestEvent {
+    let event = ParsedRequestEvent {
         request_id,
         provider: PROVIDER_CODEX,
         source: PROVIDER_CODEX,
@@ -2873,6 +3183,10 @@ fn push_pending_codex_usage(
         timing_gap: "unknown",
         cache_write_tokens: pending.raw.cache_write_tokens(),
         model_calls: 1,
+    };
+    out.push(CodexUsageRecord {
+        event,
+        measured: pending.measured,
     });
 }
 
@@ -2885,13 +3199,24 @@ fn parse_codex_reader<R: BufRead>(
     try_parse_codex_reader(reader, logical_name, cutoff_ms, "codex", true).unwrap()
 }
 
-pub(crate) fn try_parse_codex_reader<R: BufRead>(
-    mut reader: R,
+fn try_parse_codex_reader<R: BufRead>(
+    reader: R,
     logical_name: &str,
     cutoff_ms: i64,
     default_model: &str,
     include_timing: bool,
 ) -> std::io::Result<Vec<ParsedRequestEvent>> {
+    let records = try_parse_codex_records(reader, logical_name, cutoff_ms, default_model, include_timing)?;
+    Ok(records.into_iter().map(|record| record.event).collect())
+}
+
+pub(crate) fn try_parse_codex_records<R: BufRead>(
+    mut reader: R,
+    logical_name: &str,
+    cutoff_ms: i64,
+    default_model: &str,
+    include_timing: bool,
+) -> std::io::Result<Vec<CodexUsageRecord>> {
     #[derive(Deserialize)]
     struct CodexHeaderLine<'a> {
         #[serde(default)]
@@ -3115,6 +3440,7 @@ pub(crate) fn try_parse_codex_reader<R: BufRead>(
                     .unwrap_or(&current_model)
                     .to_owned(),
                 raw,
+                measured: true,
                 suppress,
                 response_id,
                 latency_ms,
@@ -3235,6 +3561,7 @@ pub(crate) fn try_parse_codex_reader<R: BufRead>(
                     ts_ms: ts,
                     model: current_model.clone(),
                     raw: turn_raw,
+                    measured: last.is_some(),
                     suppress: false,
                     response_id,
                     latency_ms,
@@ -3254,7 +3581,7 @@ pub(crate) fn try_parse_codex_reader<R: BufRead>(
     for pending in pending_usage {
         push_pending_codex_usage(pending, logical_name, cutoff_ms, &mut event_seq, &mut out);
     }
-    out.sort_by_key(|event| event.ts_ms);
+    out.sort_by_key(|record| record.event.ts_ms);
     Ok(out)
 }
 
@@ -9360,6 +9687,76 @@ mod tests {
 
         drop(conn);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn dsh_migration_replaces_the_previous_generation_only_after_successful_decode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let dir = home.join(".dsh/sessions/project/session");
+        fs::create_dir_all(&dir).unwrap();
+        let row = |id: &str, n: u64| serde_json::json!({
+            "type": "assistant/message", "time": Utc::now().timestamp_millis() - 1000,
+            "data": {"message": {"id": id}, "usage": {"inputTokens": n, "outputTokens": 10}}
+        }).to_string();
+        let query = || RequestMetricsManager::with_config(home.join("metrics.db"), ScanRoots::under_home(home))
+            .query(&RequestMetricsQuery { range: Some("7d".into()), force: true, ..Default::default() }).unwrap();
+        fs::write(dir.join("session.jsonl"), row("old", 80)).unwrap();
+        assert_eq!(query().rows[0].total_tokens, 90);
+        let next = dir.join("session.v4.jsonl.zstd");
+        fs::write(&next, b"broken").unwrap();
+        assert_eq!(query().rows[0].total_tokens, 90);
+        fs::write(&next, zstd::encode_all(row("new", 120).as_bytes(), 1).unwrap()).unwrap();
+        let report = query();
+        assert_eq!(report.total_rows, 1);
+        assert_eq!(report.rows[0].total_tokens, 130);
+    }
+
+    #[test]
+    fn dsh_metrics_ignore_stream_duplicates_and_deduplicate_forks() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let sessions = home.join(".dsh/sessions/project");
+        let end = Utc::now().timestamp_millis() - 2000;
+        let start = serde_json::json!({
+            "type": "step/start", "time": end - 500, "data": {"turn": 1, "step": 1}
+        });
+        let row = serde_json::json!({
+            "type": "assistant/message", "time": end,
+            "data": {
+                "turn": 1, "step": 1,
+                "message": {"id": "m1", "source": {"model": "deepseek-pro"}},
+                "usage": {"inputTokens": 20, "cacheReadTokens": 60, "outputTokens": 10},
+                "stream": [{"type":"chunk","chunk":{"type":"usage","usage":{"inputTokens":20,"outputTokens":2}}}]
+            }
+        });
+        let summary = serde_json::json!({
+            "type": "compaction/summary", "time": end + 100,
+            "data": {
+                "compactionId": "c1", "llmStreamCall": true, "model": "summary-model",
+                "usage": {"inputTokens": 80000, "outputTokens": 500, "totalTokens": 80500},
+                "shadowedTokenCount": 70000
+            }
+        });
+        for id in ["original", "fork"] {
+            let dir = sessions.join(id);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("session.v4.jsonl"), format!("{start}\n{row}\n{summary}")).unwrap();
+        }
+        let mgr = RequestMetricsManager::with_config(home.join("metrics.db"), ScanRoots::under_home(home));
+        let report = mgr.query(&RequestMetricsQuery {
+            provider: Some("dsh".into()), range: Some("7d".into()), force: true,
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(report.summary.total_requests, 2);
+        let message = report.rows.iter().find(|r| r.model == "deepseek-pro").unwrap();
+        assert_eq!(message.total_tokens, 90);
+        assert_eq!(message.latency_ms, Some(500));
+        assert_eq!(message.timing_precision, PRECISION_ESTIMATED);
+        let summary = report.rows.iter().find(|r| r.model == "summary-model").unwrap();
+        assert_eq!(summary.total_tokens, 80500);
+        assert_eq!(summary.latency_ms, None);
+        assert_eq!(summary.timing_precision, PRECISION_NONE);
     }
 
     #[test]

@@ -432,7 +432,7 @@ fn reveal_file_in_os(file: &Path) -> Result<(), String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let target = file.parent().unwrap_or(file);
-        std::process::Command::new("xdg-open")
+        crate::linux_env::host_command("xdg-open")
             .arg(target)
             .spawn()
             .map_err(|e| format!("Failed to open config folder: {e}"))?;
@@ -462,7 +462,7 @@ fn open_dir_in_os(dir: &Path) -> Result<(), String> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        std::process::Command::new("xdg-open")
+        crate::linux_env::host_command("xdg-open")
             .arg(dir)
             .spawn()
             .map_err(|e| format!("Failed to open folder: {e}"))?;

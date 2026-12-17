@@ -13,12 +13,17 @@
     "qoder",
     "trae",
     "commandcode",
+    "workbuddy",
+    "doubaowork",
+    "dsh",
   ];
   const LOCAL_TOKEN_PROVIDERS = new Set([
     "codebuddy",
     "qoder",
     "trae",
     "commandcode",
+    "workbuddy",
+    "doubaowork",
   ]);
   const QUOTA_TRAY_PROVIDERS = [
     "antigravity",
@@ -47,6 +52,13 @@
   const IS_MAC =
     typeof navigator !== "undefined" &&
     /Mac/i.test(navigator.platform || navigator.userAgent || "");
+  const IS_LINUX =
+    typeof navigator !== "undefined" &&
+    /Linux/i.test(navigator.platform || navigator.userAgent || "");
+
+  function trayOnly(view) {
+    return view?.tray_available !== false && !!view?.settings?.hide_dock_icon;
+  }
 
   const PROVIDER_META = {
     antigravity: {
@@ -251,6 +263,30 @@
       statusId: "cli-status-trae",
       installBtnId: "cli-install-trae",
     },
+    dsh: {
+      id: "dsh",
+      name: "DeepSeek Harness",
+      shortName: "DSH",
+      cliName: "dsh",
+      iconSrc: "./icons/dsh-color.svg",
+      engineBadge: "Official dsh CLI",
+      engineBadgeZh: "官方 dsh CLI",
+      poolsBadge: "API Balance",
+      poolsBadgeZh: "按量余额",
+      logHint: "~/.dsh/sessions",
+      installCmd: "npm i -g @deepseek-ai/dsh",
+      installCmdWin: "npm i -g @deepseek-ai/dsh",
+      loginCmd: "dsh web",
+      localOnlyDescEn: "Local usage is available. Sign in to a DeepSeek account in Harness to see its balance. An API key alone does not expose a wallet.",
+      localOnlyDescZh: "可查看本地用量。请在 DeepSeek Harness 中登录平台账号后刷新余额。仅配置 API Key 时无法查询钱包。",
+      localOnlySubEn: "Local sessions · Sign in for balance",
+      localOnlySubZh: "本地会话 · 登录后可查余额",
+      customPathKey: "custom_dsh_path",
+      inputId: "opt-dsh-path",
+      dotId: "cli-dot-dsh",
+      statusId: "cli-status-dsh",
+      installBtnId: "cli-install-dsh",
+    },
     commandcode: {
       id: "commandcode",
       name: "Command Code",
@@ -277,6 +313,47 @@
       statusId: "cli-status-commandcode",
       installBtnId: "cli-install-commandcode",
     },
+    workbuddy: {
+      id: "workbuddy",
+      name: "WorkBuddy",
+      shortName: "WorkBuddy",
+      cliName: "WorkBuddy",
+      desktop: true,
+      iconSrc: "./icons/workbuddy-color.png",
+      engineBadge: "WorkBuddy Desktop",
+      engineBadgeZh: "WorkBuddy 桌面端",
+      poolsBadge: "Local Logs",
+      poolsBadgeZh: "本地日志",
+      logHint: "~/.workbuddy/projects · workbuddy.db",
+      localOnlyDescEn: "Reads WorkBuddy requests from ~/.workbuddy/projects and fills in missing models from workbuddy.db. Cached input is counted once.",
+      localOnlyDescZh: "从 ~/.workbuddy/projects 读取请求，用 workbuddy.db 补全缺失的模型名。缓存命中的输入只计一次。",
+      localOnlySubEn: "Offline logs · WorkBuddy",
+      localOnlySubZh: "本地日志 · WorkBuddy",
+      dotId: "cli-dot-workbuddy",
+      statusId: "cli-status-workbuddy",
+      installBtnId: "cli-install-workbuddy",
+    },
+    doubaowork: {
+      id: "doubaowork",
+      name: "Doubao Work",
+      nameZh: "豆包工作",
+      shortName: "Doubao",
+      cliName: "Doubao Work",
+      desktop: true,
+      iconSrc: "./icons/doubaowork-color.png",
+      engineBadge: "Doubao Work Desktop",
+      engineBadgeZh: "豆包工作桌面端",
+      poolsBadge: "IndexedDB",
+      poolsBadgeZh: "本地数据库",
+      logHint: IS_WINDOWS ? "%LOCALAPPDATA%/DoubaoWork/User Data" : "~/Library/Application Support/DoubaoWork",
+      localOnlyDescEn: "Input tokens only. Keep VibeBar running during tasks. Doubao Work can delete local records when a task ends.",
+      localOnlyDescZh: "只统计输入 Token。请在任务进行时保持 VibeBar 运行，豆包工作可能在任务结束后清除本地记录。",
+      localOnlySubEn: "Input only · Doubao Work",
+      localOnlySubZh: "仅输入 · 豆包工作",
+      dotId: "cli-dot-doubaowork",
+      statusId: "cli-status-doubaowork",
+      installBtnId: "cli-install-doubaowork",
+    },
   };
 
   const I18N = {
@@ -285,15 +362,16 @@
       navOverview: "Overview",
       navModels: "Models",
       navShare: "Share",
+      replay: "Year in review",
       navRequests: "Requests",
       navSettings: "Settings",
-      sidebarProviders: "CLI Providers",
+      sidebarProviders: "Usage Sources",
       sidebarHiddenBadge: (n) => `+${n} more`,
-      sidebarManageTitle: "Add or manage more CLI providers in Settings",
-      sidebarAddMore: "Add more CLIs",
+      sidebarManageTitle: "Add or manage usage sources in Settings",
+      sidebarAddMore: "Add more sources",
       hideProviderTitle: (name) => `Hide ${name} from sidebar`,
-      settingsVisibleProviders: "Visible CLI Providers",
-      hideUninstalledBtn: "Hide Uninstalled",
+      settingsVisibleProviders: "Visible Sources",
+      hideUninstalledBtn: "Hide Undetected",
       showAllProvidersBtn: "Show All",
       settingsUpdates: "Software Updates",
       autoUpdateTitle: "Auto-check GitHub Releases for new versions",
@@ -317,7 +395,9 @@
       updateHelpSystem: (p) =>
         p
           ? `Detected OS proxy: ${p} (auto-falls back to direct if unreachable).`
-          : "No OS proxy detected — connects directly (auto-detects macOS/Windows proxy).",
+          : IS_LINUX
+            ? "No proxy found in the desktop session environment. Connecting directly."
+            : "No OS proxy detected — connects directly (auto-detects macOS/Windows proxy).",
       updateHelpCustom:
         "HTTP/HTTPS/SOCKS5 without credentials. No direct fallback on failure.",
       updateHelpDirect: "Connects directly to GitHub Releases and official pricing pages without a proxy.",
@@ -329,8 +409,9 @@
       githubTitle: "GitHub · NanmiCoder/VibeBar",
       pinTitle: "Pin on top",
       refreshTitle: (cli) => `Refresh ${cli} quota & rescan local logs`,
+      refreshLocal: (name) => `Rescan local ${name} logs`,
       refreshAllLabel: "Refresh All",
-      refreshAllTitle: "Refresh all detected CLIs in parallel & rescan local logs",
+      refreshAllTitle: "Refresh detected sources and rescan local logs",
       minimizeTitle: "Minimize window",
       hideTitle: "Hide to tray",
       accountUnchecked: "Not checked",
@@ -346,6 +427,9 @@
         qoder: "Local Logs",
         trae: "Local Logs",
         commandcode: "Local Logs",
+        workbuddy: "Local Logs",
+        doubaowork: "Input only",
+        dsh: "Bonus",
       },
       kpiWeekly: "Weekly Pool",
       kpiTokens: (rangeLabel) => `Tokens (${rangeLabel})`,
@@ -359,6 +443,10 @@
       noLimitVal: "No limit",
       noFiveHourLimit: "No 5h limit",
       apiBalanceTitle: "API Balance",
+      cashBalance: "Cash balance",
+      bonusBalance: "Bonus",
+      noWallets: "No wallets",
+      cliNotFoundDsh: "Install DeepSeek Harness and sign in with a DeepSeek account to check your balance.",
       apiBalanceChip: "Pay-as-you-go",
       apiBalanceBadge: "PayG",
       apiBalanceDesc: "Pay-as-you-go · Offline token analytics on the right",
@@ -390,6 +478,10 @@
         "Tracked purely offline from ~/.codebuddy/projects (aligned with `/cost`) — input, output & cache breakdown on the right.",
       recheckBtn: "Re-check",
       cliNotFoundTitle: (name) => `${name} CLI not found`,
+      desktopMissing: (name) => `No local ${name} data found`,
+      desktopGuide: (name) => `Open the ${name} desktop app and start a task, then check again. Leave VibeBar running during the task.`,
+      srcWorkbuddy: "WorkBuddy",
+      srcDoubaowork: "Doubao",
       cliNotFoundAgy:
         "Zero-OAuth: install the official Antigravity CLI and run `agy` to sign in.",
       cliNotFoundGrok:
@@ -409,7 +501,7 @@
       cliNotFoundInstall: (name, loginCmd) =>
         `Zero-OAuth: install the official ${name} CLI and run \`${loginCmd}\` to sign in.`,
       installGuideBtn: "Install Guide",
-      installGuideTitle: (name) => `Open official ${name} CLI installation page`,
+      installGuideTitle: (name) => `Open the official ${name} installation page`,
       installShortBtn: "Install",
       recheckCliBtn: "Re-check",
       recheckingCliBtn: "Checking…",
@@ -442,7 +534,7 @@
       obsidianNotInstalled: "Not installed",
       obsidianNotInstalledSub: "Install official CLI",
       obsidianDetectedClis: (n) =>
-        n === 1 ? "1 official CLI ready" : `${n} official CLIs ready`,
+        n === 1 ? "1 source detected" : `${n} sources detected`,
       obsidianReady: "Ready for first check",
       obsidianDetailTitle: "Inspect all model pools",
       obsidianDetailsLink: "Details",
@@ -469,6 +561,7 @@
       srcQoder: "Qoder",
       srcTrae: "TRAE",
       srcCommandcode: "CmdCode",
+      srcDsh: "DSH",
       sessionsCount: (n) => (n === 1 ? "1 session" : `${n} sessions`),
       chartMetricTotal: "Local Tokens",
       planLocalTokens: "Local Tokens",
@@ -570,6 +663,7 @@
       settingsTitle: "Settings",
       settingsTabGeneral: "General",
       settingsTabMenubar: "Menu Bar",
+      settingsTabMenubarLinux: "System Tray",
       settingsTabClis: "CLIs & Updates",
       settingsGroupAppearance: "Appearance & Refresh",
       settingsGroupAlerts: "Alerts & Privacy",
@@ -585,15 +679,16 @@
       themeBtnTitleLight: "Theme: Light (click for Dark)",
       themeBtnTitleDark: "Theme: Dark (click for System)",
       settingsRefresh: "Auto-Refresh",
+      tierRapid: "Rapid",
+      tierQuick: "Quick",
       tierActive: "Active",
       tierBalanced: "Balanced",
       tierRelaxed: "Relaxed",
       refreshGroupRandom: "Smart Jitter (Recommended)",
       refreshGroupFixed: "Fixed Interval",
       refreshGroupManual: "Manual",
-      refreshOptRandomActive: "Active · 12–24m",
-      refreshOptRandomBalanced: "Balanced · 20–40m (Default)",
-      refreshOptRandomRelaxed: "Relaxed · 40–70m",
+      refreshOptRandom: (label, base, isDefault) =>
+        `${label} · ${base}${isDefault ? " (Default)" : ""}`,
       refreshOptFixed: (m) => `Every ${m} min`,
       refreshOptManual: "Manual only",
       scopeAllLogs: "All local sources including hidden ones. Cycles require a known window.",
@@ -607,22 +702,27 @@
       helpRefreshFixedShort: (m) => `Fixed refresh every ${m}m`,
       helpRefreshManualShort: "Check quotas only on manual refresh",
       trayPreviewLabel: "Menu Bar Preview",
+      trayPreviewLabelLinux: "Tray Summary",
+      trayUnavailable: "No system tray detected. Closing minimizes the window to the taskbar.",
+      launchMinimized: "Start minimized on the taskbar when you sign in",
       settingsTrayDisplay: "Display Mode",
       trayModeOff: "Off",
       trayModeFollow: "Follow Active",
       trayModeCustom: "Custom",
       trayMetricLabel: "Quota Metric",
       trayMetricSub: "Choose which remaining window appears in the menu bar",
+      trayMetricSubLinux: "Choose the quota shown in the tray menu",
       trayMetricWeekly: "Weekly",
       trayMetricSession: "5h",
       trayMetricLowest: "Lowest",
       trayTokensLabel: "Show Today's Tokens",
       trayTokensSub: "All CLIs sum · 60s offline scan",
       trayHelpOffOnly: "Menu bar icon only",
+      trayHelpOffOnlyLinux: "Tray icon only",
       trayHelpOffWithTokens: "Quota hidden · showing Today's Tokens only",
       trayHelpFollow: "Follows the active CLI selected in the sidebar",
       trayHelpCustom: (n) =>
-        `Pins ${n === 1 ? "1 selected CLI" : `${n} selected CLIs`} in the menu bar`,
+        `Pins ${n === 1 ? "1 selected CLI" : `${n} selected CLIs`} in the ${IS_LINUX ? "tray menu" : "menu bar"}`,
       trayHelpWide: (n) =>
         `${n} CLIs pinned — 2–4 recommended for notched MacBooks`,
       settingsAlert: "Low-Quota Alert",
@@ -640,7 +740,7 @@
       trustDesc:
         "Quotas and usage stay local. Updates use GitHub Releases and public pricing pages. No credentials or logs are sent.",
       launchAtLoginLabel: "Launch at Login",
-      launchAtLoginSub: "Start VibeBar quietly in the menu bar when you sign in",
+      launchAtLoginSub: "Start VibeBar in the background when you sign in",
       launchAtLoginFailed: (e) => `Failed to update launch at login: ${e}`,
       hideDockIconLabel: "Hide Dock Icon (Menu Bar Only)",
       hideDockIconSub:
@@ -650,7 +750,7 @@
         "Keep out of the taskbar even while open; still opens via system tray or launcher",
       maskAccountLabel: "Privacy Mode",
       maskAccountSub: "Mask account email or key for screenshots & demos",
-      cliPathsTitle: "Custom CLI Paths",
+      cliPathsTitle: "CLI & Desktop Paths",
       cliPathsSummaryAuto: (found, total) =>
         `Auto-detect · ${found}/${total} detected`,
       cliPathsSummaryCustom: (custom, found, total) =>
@@ -908,15 +1008,16 @@
       navOverview: "概览",
       navModels: "模型详情",
       navShare: "分享",
+      replay: "年度报告",
       navRequests: "请求",
       navSettings: "设置",
-      sidebarProviders: "CLI 厂商",
+      sidebarProviders: "数据来源",
       sidebarHiddenBadge: (n) => `+${n} 更多`,
-      sidebarManageTitle: "在设置中按需添加或管理更多 CLI 厂商",
-      sidebarAddMore: "添加更多 CLI",
+      sidebarManageTitle: "在设置中添加或管理数据来源",
+      sidebarAddMore: "添加更多来源",
       hideProviderTitle: (name) => `从侧边栏隐藏 ${name}`,
-      settingsVisibleProviders: "显示 CLI 厂商",
-      hideUninstalledBtn: "隐藏未安装",
+      settingsVisibleProviders: "显示数据来源",
+      hideUninstalledBtn: "隐藏未检测到的来源",
       showAllProvidersBtn: "全部显示",
       settingsUpdates: "在线更新",
       autoUpdateTitle: "启动与定时自动检查 GitHub 新版本",
@@ -940,7 +1041,9 @@
       updateHelpSystem: (p) =>
         p
           ? `已识别系统代理：${p}（不可达时自动回退直连）。`
-          : "未检测到系统代理，将直接连接（开启系统代理后自动识别）。",
+          : IS_LINUX
+            ? "桌面会话的环境变量中未检测到代理，将直接连接。"
+            : "未检测到系统代理，将直接连接（开启系统代理后自动识别）。",
       updateHelpCustom:
         "支持不含账号密码的 HTTP/HTTPS/SOCKS5 代理。代理失败时不会改用直连。",
       updateHelpDirect: "忽略系统代理，直连 GitHub Releases 和厂商公开定价页。",
@@ -952,8 +1055,9 @@
       githubTitle: "打开 GitHub 仓库 (NanmiCoder/VibeBar)",
       pinTitle: "置顶悬浮",
       refreshTitle: (cli) => `刷新 ${cli} 官方额度并重新扫描本地日志`,
+      refreshLocal: (name) => `重新扫描 ${name} 本地日志`,
       refreshAllLabel: "全部刷新",
-      refreshAllTitle: "并行刷新所有已安装的官方 CLI 并重扫本地日志",
+      refreshAllTitle: "并行刷新已检测到的来源并重扫本地日志",
       minimizeTitle: "最小化窗口",
       hideTitle: "收起到托盘",
       accountUnchecked: "未查询账号",
@@ -969,6 +1073,9 @@
         qoder: "本地统计",
         trae: "本地统计",
         commandcode: "本地统计",
+        workbuddy: "本地统计",
+        doubaowork: "仅输入",
+        dsh: "赠金",
       },
       kpiWeekly: "每周总额度",
       kpiTokens: (rangeLabel) => `${rangeLabel} 消耗`,
@@ -982,6 +1089,10 @@
       noLimitVal: "不限",
       noFiveHourLimit: "无 5 小时限制",
       apiBalanceTitle: "按量余额",
+      cashBalance: "充值余额",
+      bonusBalance: "赠金余额",
+      noWallets: "暂无钱包",
+      cliNotFoundDsh: "安装 DeepSeek Harness 并登录 DeepSeek 平台账号即可查询余额。",
       apiBalanceChip: "按量计费",
       apiBalanceBadge: "按量",
       apiBalanceDesc: "按量计费 · 右侧实时统计本地 Token 消耗",
@@ -1013,6 +1124,10 @@
         "纯离线解析 ~/.codebuddy/projects 会话日志（对齐 `/cost` 口径），按天与模型汇总输入、输出及缓存用量。",
       recheckBtn: "重新检查",
       cliNotFoundTitle: (name) => `未检测到 ${name} CLI`,
+      desktopMissing: (name) => `未检测到${name}本地数据`,
+      desktopGuide: (name) => `请保持 VibeBar 运行，在${name}桌面端发起任务后重新检测。`,
+      srcWorkbuddy: "WorkBuddy",
+      srcDoubaowork: "豆包工作",
       cliNotFoundAgy:
         "零 OAuth 架构：需先安装官方 Antigravity CLI 并运行 `agy` 登录后即可查询额度。",
       cliNotFoundGrok:
@@ -1032,7 +1147,7 @@
       cliNotFoundInstall: (name, loginCmd) =>
         `零 OAuth 架构：需先安装官方 ${name} CLI 并运行 \`${loginCmd}\` 登录后即可查询额度。`,
       installGuideBtn: "前往官网安装",
-      installGuideTitle: (name) => `打开 ${name} 官方 CLI 安装页面`,
+      installGuideTitle: (name) => `打开 ${name} 官方安装页面`,
       installShortBtn: "安装",
       recheckCliBtn: "重新检测",
       recheckingCliBtn: "检测中…",
@@ -1064,7 +1179,7 @@
       obsidianLocalOnlySub: "本地日志 · 对齐 /cost",
       obsidianNotInstalled: "未安装",
       obsidianNotInstalledSub: "需安装官方 CLI",
-      obsidianDetectedClis: (n) => `已检测到 ${n} 个官方 CLI`,
+      obsidianDetectedClis: (n) => `已检测到 ${n} 个来源`,
       obsidianReady: "等待首次查询",
       obsidianDetailTitle: "查看全部模型明细",
       obsidianDetailsLink: "查看明细",
@@ -1091,6 +1206,7 @@
       srcQoder: "Qoder",
       srcTrae: "TRAE",
       srcCommandcode: "CmdCode",
+      srcDsh: "DSH",
       sessionsCount: (n) => `${n} 个会话`,
       chartMetricTotal: "本地消耗",
       planLocalTokens: "本地 Token",
@@ -1192,6 +1308,7 @@
       settingsTitle: "设置",
       settingsTabGeneral: "通用",
       settingsTabMenubar: "顶部状态栏",
+      settingsTabMenubarLinux: "系统托盘",
       settingsTabClis: "CLI 与更新",
       settingsGroupAppearance: "外观与刷新",
       settingsGroupAlerts: "提醒与隐私",
@@ -1207,15 +1324,16 @@
       themeBtnTitleLight: "主题：亮色（点击切换为暗色）",
       themeBtnTitleDark: "主题：暗色（点击切换为跟随系统）",
       settingsRefresh: "自动刷新",
+      tierRapid: "高频",
+      tierQuick: "快速",
       tierActive: "活跃",
       tierBalanced: "均衡",
       tierRelaxed: "舒缓",
       refreshGroupRandom: "智能刷新（推荐）",
       refreshGroupFixed: "固定周期",
       refreshGroupManual: "手动",
-      refreshOptRandomActive: "活跃 · 12–24m",
-      refreshOptRandomBalanced: "均衡 · 20–40m（推荐）",
-      refreshOptRandomRelaxed: "舒缓 · 40–70m",
+      refreshOptRandom: (label, base, isDefault) =>
+        `${label} · ${base}${isDefault ? "（推荐）" : ""}`,
       refreshOptFixed: (m) => `每 ${m} 分钟`,
       refreshOptManual: "仅手动刷新",
       scopeAllLogs: "包含侧栏已隐藏来源的本机日志。本周期只统计窗口已知的来源。",
@@ -1229,18 +1347,23 @@
       helpRefreshFixedShort: (m) => `每 ${m} 分钟固定刷新`,
       helpRefreshManualShort: "仅在手动刷新时查询额度",
       trayPreviewLabel: "macOS 顶栏预览",
+      trayPreviewLabelLinux: "托盘摘要",
+      trayUnavailable: "未检测到系统托盘，关闭窗口时将最小化到任务栏",
+      launchMinimized: "登录系统后自动启动并最小化到任务栏",
       settingsTrayDisplay: "显示模式",
       trayModeOff: "关闭",
       trayModeFollow: "跟随当前",
       trayModeCustom: "自选 CLI",
       trayMetricLabel: "显示指标",
       trayMetricSub: "决定状态栏优先显示的剩余周期",
+      trayMetricSubLinux: "选择托盘菜单中显示的额度周期",
       trayMetricWeekly: "周额度",
       trayMetricSession: "5小时",
       trayMetricLowest: "最低优先",
       trayTokensLabel: "显示今日 Token",
       trayTokensSub: "全部 CLI 本地汇总 · 每分钟离线更新",
       trayHelpOffOnly: "仅保留顶栏图标",
+      trayHelpOffOnlyLinux: "仅保留托盘图标",
       trayHelpOffWithTokens: "已关闭额度，仅显示今日 Token",
       trayHelpFollow: "自动跟随侧边栏当前选中的 CLI",
       trayHelpCustom: (n) => `常驻显示已选的 ${n} 款 CLI 额度`,
@@ -1267,7 +1390,7 @@
       hideTaskbarIconSub: "关闭后主窗口会显示在任务栏和 Alt+Tab；开启后仅保留系统托盘入口",
       maskAccountLabel: "隐私模式",
       maskAccountSub: "截图或录屏时自动遮罩真实账号或密钥标识",
-      cliPathsTitle: "自定义 CLI 路径",
+      cliPathsTitle: "CLI 与桌面端路径",
       cliPathsSummaryAuto: (found, total) =>
         `自动探测 · 已检测到 ${found}/${total} 款`,
       cliPathsSummaryCustom: (custom, found, total) =>
@@ -1721,7 +1844,7 @@
     dirtyPathInputs: new Set(),
     cooldownDeadlines: new Map(),
     cooldownClearTimer: null,
-    shareScope: "all", // "all" | "antigravity" | "codex" | "claude" | "grok" | "kimi" | "minimax" | "codebuddy" | "qoder" | "trae" | "commandcode"
+    shareScope: "all", // "all" or a provider ID
     shareRange: "30d", // "30d" | "90d" | "180d"
     shareRangeLocked: false,
     shareTheme: resolveShareTheme(initialResolvedTheme), // "alabaster" | "obsidian"
@@ -1925,14 +2048,22 @@
     return `${raw.slice(0, prefixLen)}…${raw.slice(-4)}`;
   }
 
+  const FIXED_REFRESH_MINUTES = [2, 5, 10, 15, 30, 60];
   const RANDOM_TIERS = {
+    rapid: { base: "2–5m", idleMax: "12m", labelKey: "tierRapid" },
+    quick: { base: "5–10m", idleMax: "24m", labelKey: "tierQuick" },
     active: { base: "12–24m", idleMax: "58m", labelKey: "tierActive" },
     balanced: { base: "20–40m", idleMax: "96m", labelKey: "tierBalanced" },
     relaxed: { base: "40–70m", idleMax: "150m", labelKey: "tierRelaxed" },
   };
 
-  function getRandomTierMeta(tier) {
-    return RANDOM_TIERS[tier] || RANDOM_TIERS.balanced;
+  function normalizeRandomTier(tier) {
+    return Object.prototype.hasOwnProperty.call(RANDOM_TIERS, tier) ? tier : "balanced";
+  }
+
+  function normalizeFixedMinutes(value) {
+    const mins = Number(value);
+    return FIXED_REFRESH_MINUTES.includes(mins) ? mins : 30;
   }
 
   function formatNextRefresh(iso) {
@@ -2154,6 +2285,7 @@
     if (state.lang === "zh") {
       return {
         ...base,
+        name: base.nameZh || base.name,
         engineBadge: base.engineBadgeZh || base.engineBadge,
         poolsBadge: base.poolsBadgeZh || base.poolsBadge,
       };
@@ -2170,6 +2302,7 @@
   }
 
   function getCliNotFoundGuidance(activePid, meta, dict) {
+    if (meta.desktop) return dict.desktopGuide(meta.name);
     if (activePid === "antigravity") return dict.cliNotFoundAgy;
     if (activePid === "grok") return dict.cliNotFoundGrok;
     if (activePid === "kimi") return dict.cliNotFoundKimi;
@@ -2178,6 +2311,7 @@
     if (activePid === "qoder") return dict.cliNotFoundQoder;
     if (activePid === "trae") return dict.cliNotFoundTrae;
     if (activePid === "commandcode") return dict.cliNotFoundCommandcode;
+    if (activePid === "dsh") return dict.cliNotFoundDsh;
     return dict.cliNotFoundInstall(meta.name, meta.loginCmd);
   }
 
@@ -2354,10 +2488,21 @@
     return !!view.refreshing;
   }
 
-  function getMinimaxBalanceInfo(snap) {
+  function getBalanceInfo(snap) {
     if (!snap) return null;
     const groups = snap.groups || [];
     if (groups.length > 0) return null;
+    if (snap.balance) {
+      const { recharge, bonus } = snap.balance;
+      const wallets = [...recharge, ...bonus];
+      return {
+        amount: wallets.length ? window.formatWallets(recharge) || "—" : t().noWallets,
+        bonus: window.formatWallets(bonus),
+        depleted: wallets.length > 0 && wallets.every(({ balance }) =>
+          balance.startsWith("-") || !/[1-9]/.test(balance.split(/[eE]/)[0])
+        ),
+      };
+    }
     const raw = String(snap.plan || "").trim();
     const m = /^api\s*balance(?:\s*[·•:\-]\s*(.+))?$/i.exec(raw);
     if (!m) return null;
@@ -2367,8 +2512,8 @@
     };
   }
 
-  function isMinimaxBalanceMode(snap) {
-    return !!getMinimaxBalanceInfo(snap);
+  function isBalanceMode(snap) {
+    return !!getBalanceInfo(snap);
   }
 
   function isAuthRequiredError(err) {
@@ -2505,7 +2650,8 @@
       snap.source === "official_codebuddy_cli_local" ||
       snap.source === "official_qoder_cli_local" ||
       snap.source === "official_trae_cli_local" ||
-      snap.source === "official_commandcode_cli_local"
+      snap.source === "official_commandcode_cli_local" ||
+      snap.source === "official_dsh_cli_local"
     );
   }
 
@@ -2527,28 +2673,7 @@
 
   function getProviderSessionCount(report, providerId) {
     if (!report) return 0;
-    switch (providerId) {
-      case "codex":
-        return Number(report.codex_sessions || 0);
-      case "grok":
-        return Number(report.grok_sessions || 0);
-      case "kimi":
-        return Number(report.kimi_sessions || 0);
-      case "minimax":
-        return Number(report.minimax_sessions || 0);
-      case "codebuddy":
-        return Number(report.codebuddy_sessions || 0);
-      case "qoder":
-        return Number(report.qoder_sessions || 0);
-      case "trae":
-        return Number(report.trae_sessions || 0);
-      case "commandcode":
-        return Number(report.commandcode_sessions || 0);
-      case "claude":
-        return Number(report.claude_sessions || 0);
-      default:
-        return 0;
-    }
+    return PROVIDERS.includes(providerId) ? Number(report[`${providerId}_sessions`] || 0) : 0;
   }
 
   function getPrimaryGroup(snapshot, providerId = getActiveProvider()) {
@@ -2608,7 +2733,8 @@
     return state.gaugeWindow;
   }
 
-  function isMinimaxBalanceDepleted(balInfo) {
+  function isBalanceDepleted(balInfo) {
+    if (balInfo?.depleted != null) return balInfo.depleted;
     if (!balInfo || !balInfo.amount) return false;
     const numeric = parseFloat(String(balInfo.amount).replace(/[^0-9.+-]/g, ""));
     return Number.isFinite(numeric) && numeric <= 0;
@@ -2618,12 +2744,12 @@
     if (isProviderNeedsLogin(pState)) return null;
     const snap = pState?.snapshot;
     if (!snap) return null;
-    const balInfo = getMinimaxBalanceInfo(snap);
+    const balInfo = getBalanceInfo(snap);
     if (balInfo) {
       return {
         text: t().apiBalanceBadge,
         pct: null,
-        low: isMinimaxBalanceDepleted(balInfo),
+        low: isBalanceDepleted(balInfo),
         isApi: true,
       };
     }
@@ -2654,29 +2780,14 @@
 
   function getScanPathHint() {
     if (state.tokenScope === "all") {
-      return "~/.gemini · ~/.codex · ~/.claude · ~/.grok · ~/.kimi-code · ~/.minimax · ~/.codebuddy · ~/.qoder / ~/.qoder-cn · ~/.trae/cli · ~/.commandcode";
+      return "~/.gemini · ~/.codex · ~/.claude · ~/.grok · ~/.kimi-code · ~/.minimax · ~/.codebuddy · ~/.qoder / ~/.qoder-cn · ~/.trae/cli · ~/.commandcode · ~/.workbuddy · DoubaoWork · ~/.dsh/sessions";
     }
     return getProviderMeta(getActiveProvider()).logHint;
   }
 
   function getEffectiveTokenSource() {
     if (state.tokenScope === "all") {
-      if (
-        [
-          "all",
-          "antigravity",
-          "gemini",
-          "codex",
-          "claude",
-          "grok",
-          "kimi",
-          "minimax",
-          "codebuddy",
-          "qoder",
-          "trae",
-          "commandcode",
-        ].includes(state.tokenSource)
-      ) {
+      if (["all", "gemini", ...PROVIDERS].includes(state.tokenSource)) {
         return state.tokenSource;
       }
       return "all";
@@ -2718,17 +2829,7 @@
 
   function getSourceTotalsByKey(rangeData, key) {
     if (!rangeData) return null;
-    if (key === "antigravity") return rangeData.antigravity || null;
-    if (key === "gemini") return rangeData.gemini || null;
-    if (key === "codex") return rangeData.codex || null;
-    if (key === "claude") return rangeData.claude || null;
-    if (key === "grok") return rangeData.grok || null;
-    if (key === "kimi") return rangeData.kimi || null;
-    if (key === "minimax") return rangeData.minimax || null;
-    if (key === "codebuddy") return rangeData.codebuddy || null;
-    if (key === "qoder") return rangeData.qoder || null;
-    if (key === "trae") return rangeData.trae || null;
-    if (key === "commandcode") return rangeData.commandcode || null;
+    if (key === "gemini" || PROVIDERS.includes(key)) return rangeData[key] || null;
     return rangeData.totals || null;
   }
 
@@ -2749,6 +2850,9 @@
     if (s === "qoder") return "Qoder";
     if (s === "trae") return "TRAE";
     if (s === "commandcode") return "CmdCode";
+    if (s === "workbuddy") return "WorkBuddy";
+    if (s === "doubaowork") return t().srcDoubaowork;
+    if (s === "dsh") return "DSH";
     return s || "";
   }
 
@@ -2769,7 +2873,6 @@
 
   function applyStaticStrings() {
     const dict = t();
-    const activeMeta = getProviderMeta(getActiveProvider());
     document.documentElement.lang = dict.htmlLang;
 
     $("nav-overview-label").textContent = dict.navOverview;
@@ -2779,6 +2882,7 @@
     const navReqLbl = $("nav-requests-label");
     if (navReqLbl) navReqLbl.textContent = dict.navRequests;
     $("nav-settings-label").textContent = dict.navSettings;
+    $("btn-replay-label").textContent = dict.replay;
 
     const reqScopeAllLbl = $("req-scope-all-label");
     if (reqScopeAllLbl) {
@@ -2827,6 +2931,8 @@
     }
     const sidebarLbl = $("sidebar-providers-label");
     if (sidebarLbl) sidebarLbl.textContent = dict.sidebarProviders;
+    $("sidebar").setAttribute("aria-label", dict.sidebarProviders);
+    $("provider-pills").setAttribute("aria-label", dict.sidebarProviders);
     $("hero-page-title").textContent = dict.pageTitle;
 
     const ghBtn = $("btn-github");
@@ -2842,15 +2948,13 @@
       accBtn.title = dict.maskAccountClickHint;
       accBtn.setAttribute("aria-label", dict.maskAccountClickHint);
     }
-    const refreshBtn = $("btn-refresh");
-    refreshBtn.title = dict.refreshTitle(activeMeta.cliName);
-    refreshBtn.setAttribute("aria-label", dict.refreshTitle(activeMeta.cliName));
     const minimizeBtn = $("btn-minimize");
     minimizeBtn.title = dict.minimizeTitle;
     minimizeBtn.setAttribute("aria-label", dict.minimizeTitle);
     const hideBtn = $("btn-hide");
-    hideBtn.title = dict.hideTitle;
-    hideBtn.setAttribute("aria-label", dict.hideTitle);
+    const hasTray = state.view?.tray_available !== false;
+    hideBtn.title = hasTray ? dict.hideTitle : dict.minimizeTitle;
+    hideBtn.setAttribute("aria-label", hideBtn.title);
 
     $("refresh-all-label").textContent = dict.refreshAllLabel;
     const refreshAllBtn = $("btn-refresh-all");
@@ -2864,7 +2968,7 @@
 
     setText("lbl-settings-title", dict.settingsTitle);
     setText("lbl-tab-general", dict.settingsTabGeneral);
-    setText("lbl-tab-menubar", dict.settingsTabMenubar);
+    setText("lbl-tab-menubar", IS_LINUX ? dict.settingsTabMenubarLinux : dict.settingsTabMenubar);
     setText("lbl-tab-clis", dict.settingsTabClis);
     setText("lbl-group-appearance", dict.settingsGroupAppearance);
     setText("lbl-group-alerts", dict.settingsGroupAlerts);
@@ -2886,16 +2990,19 @@
     if (grpFixed) grpFixed.label = dict.refreshGroupFixed;
     const grpManual = $("optgrp-refresh-manual");
     if (grpManual) grpManual.label = dict.refreshGroupManual;
-    setText("opt-refresh-random-active", dict.refreshOptRandomActive);
-    setText("opt-refresh-random-balanced", dict.refreshOptRandomBalanced);
-    setText("opt-refresh-random-relaxed", dict.refreshOptRandomRelaxed);
-    setText("opt-refresh-fixed-15", dict.refreshOptFixed(15));
-    setText("opt-refresh-fixed-30", dict.refreshOptFixed(30));
-    setText("opt-refresh-fixed-60", dict.refreshOptFixed(60));
+    for (const [tier, meta] of Object.entries(RANDOM_TIERS)) {
+      setText(
+        `opt-refresh-random-${tier}`,
+        dict.refreshOptRandom(dict[meta.labelKey], meta.base, tier === "balanced")
+      );
+    }
+    for (const mins of FIXED_REFRESH_MINUTES) {
+      setText(`opt-refresh-fixed-${mins}`, dict.refreshOptFixed(mins));
+    }
     setText("opt-refresh-manual", dict.refreshOptManual);
     setText("opt-refresh-local", dict.refreshOptLocal);
     if (!state.view) {
-      const defMeta = getRandomTierMeta("balanced");
+      const defMeta = RANDOM_TIERS.balanced;
       setText("help-refresh", dict.helpRefreshRandomShort(defMeta.base, defMeta.idleMax));
     }
 
@@ -2904,25 +3011,25 @@
     setText("btn-test-alert", dict.alertTestBtn);
     setText("help-alert", dict.helpAlert);
     setText("lbl-launch-at-login", dict.launchAtLoginLabel);
-    setText("sub-launch-at-login", dict.launchAtLoginSub);
+    setText("sub-launch-at-login", hasTray ? dict.launchAtLoginSub : dict.launchMinimized);
     setText(
       "lbl-hide-dock-icon",
       IS_MAC ? dict.hideDockIconLabel : dict.hideTaskbarIconLabel
     );
     setText(
       "sub-hide-dock-icon",
-      IS_MAC ? dict.hideDockIconSub : dict.hideTaskbarIconSub
+      !hasTray ? dict.trayUnavailable : IS_MAC ? dict.hideDockIconSub : dict.hideTaskbarIconSub
     );
     setText("lbl-mask-account", dict.maskAccountLabel);
     setText("sub-mask-account", dict.maskAccountSub);
 
-    setText("lbl-tray-preview", dict.trayPreviewLabel);
+    setText("lbl-tray-preview", IS_LINUX ? dict.trayPreviewLabelLinux : dict.trayPreviewLabel);
     setText("lbl-tray-display", dict.settingsTrayDisplay);
     setText("btn-tray-mode-off", dict.trayModeOff);
     setText("btn-tray-mode-follow", dict.trayModeFollow);
     setText("btn-tray-mode-custom", dict.trayModeCustom);
     setText("lbl-tray-metric", dict.trayMetricLabel);
-    setText("sub-tray-metric", dict.trayMetricSub);
+    setText("sub-tray-metric", IS_LINUX ? dict.trayMetricSubLinux : dict.trayMetricSub);
     setText("btn-tray-metric-weekly", dict.trayMetricWeekly);
     setText("btn-tray-metric-session", dict.trayMetricSession);
     setText("btn-tray-metric-lowest", dict.trayMetricLowest);
@@ -2961,7 +3068,12 @@
     setPlaceholder("opt-codebuddy-path", dict.cliPathPlaceholder("codebuddy"));
     setPlaceholder("opt-qoder-path", dict.cliPathPlaceholder("qodercli"));
     setPlaceholder("opt-trae-path", dict.cliPathPlaceholder("traecli"));
+    const doubaoName = getProviderMeta("doubaowork").name;
+    document.querySelectorAll("#prov-doubaowork .prov-name, [data-vis-provider='doubaowork'] span:first-of-type").forEach((el) => {
+      el.textContent = doubaoName;
+    });
     setPlaceholder("opt-commandcode-path", dict.cliPathPlaceholder("command-code"));
+    setPlaceholder("opt-dsh-path", dict.cliPathPlaceholder("dsh"));
     setText("btn-save-paths", dict.saveBtn);
     setText("btn-back", dict.backBtn);
     setText("btn-quit", dict.quitBtn);
@@ -3072,10 +3184,10 @@
       void thumb.offsetWidth;
       thumb.classList.remove("no-anim");
     }
-    if (ensureVisible && typeof activeItem.scrollIntoView === "function") {
+    if ((ensureVisible || !state.sidebarThumbInitialized) && typeof activeItem.scrollIntoView === "function") {
       activeItem.scrollIntoView({
         block: "nearest",
-        behavior: immediate || prefersReducedMotion() ? "auto" : "smooth",
+        behavior: snap ? "auto" : "smooth",
       });
     }
     state.sidebarThumbInitialized = true;
@@ -3245,10 +3357,14 @@
           subEl.textContent = `${dict.checkingShort}…`;
         } else if (staleQuota) {
           subEl.textContent = dict.kpiStale;
+        } else if (pState?.snapshot?.balance) {
+          subEl.textContent = getBalanceInfo(pState.snapshot)?.amount || dict.apiBalanceChip;
+        } else if (isLocalTokenOnlyMode(pState?.snapshot) && pid === "dsh") {
+          subEl.textContent = dict.obsidianLocalOnly;
         } else if (planInfo) {
           subEl.textContent = planInfo.label;
         } else if (!detected) {
-          subEl.textContent = localLogsOnly() ? dict.refreshOptLocal : dict.sidebarNotInstalledSub;
+          subEl.textContent = localLogsOnly() ? dict.refreshOptLocal : (getProviderMeta(pid).desktop ? dict.cliNotDetected : dict.sidebarNotInstalledSub);
         } else if (summary) {
           subEl.textContent =
             summary.windowKind === "5h"
@@ -3418,7 +3534,7 @@
       accountEl.disabled = !rawEmail;
       accountEl.setAttribute("aria-pressed", String(rawEmail ? mask : false));
       accountEl.title = rawEmail ? dict.maskAccountClickHint : "";
-      const fallbackAccountLabel = isLocalTokenOnlyMode(effectiveSnap)
+      const fallbackAccountLabel = isLocalTokenOnlyMode(effectiveSnap) || effectiveSnap?.balance
         ? effectiveSnap?.cli_version
           ? `${meta.cliName} v${effectiveSnap.cli_version}`
           : meta.logHint
@@ -3435,12 +3551,21 @@
       accountEl.innerHTML = `<span class="tag-text">${escapeHtml(shownEmail)}</span>`;
     }
 
+    const refresh = $("btn-refresh");
+    refresh.title = LOCAL_TOKEN_PROVIDERS.has(activePid)
+      ? dict.refreshLocal(meta.name) : dict.refreshTitle(meta.cliName);
+    refresh.setAttribute("aria-label", refresh.title);
+
     const planEl = $("tag-plan");
     const planInfo = formatPlanTier(effectiveSnap?.plan, activePid);
     if (planInfo) {
       planEl.className = `tag-pill tag-plan ${planInfo.tierClass}`;
       planEl.innerHTML = `${planInfo.icon}<span class="tag-text">${escapeHtml(planInfo.label)}</span>`;
-      planEl.title = dict.planTooltip(meta.engineBadge, planInfo.raw);
+      planEl.title = effectiveSnap?.balance
+        ? dict.apiBalanceChip
+        : isLocalTokenOnlyMode(effectiveSnap)
+          ? getLocalOnlySub(activePid, dict)
+          : dict.planTooltip(meta.engineBadge, planInfo.raw);
     } else {
       planEl.className = "tag-pill tag-plan hidden";
       planEl.textContent = "";
@@ -3466,7 +3591,7 @@
     const showCycle = state.quotaCycleMode && state.activeView === "overview";
     const cycleUsage = showCycle ? getQuotaCycleAnalytics(currentQuotaCycleReport()) : null;
     const heroTotals = showCycle ? cycleUsage.summary?.totals : totals;
-    const balInfo = getMinimaxBalanceInfo(effectiveSnap);
+    const balInfo = getBalanceInfo(effectiveSnap);
     const isLocalOnly = isLocalTokenOnlyMode(effectiveSnap);
     const isMinimaxNo5h =
       activePid === "minimax" && !!primary?.weekly && !primary?.five_hour;
@@ -3524,17 +3649,24 @@
             localTurns != null ? String(localTurns) : activeScanning ? "…" : "--"
           )}</span>`;
       slot2Label = dict.kpiTurns(getRangeLabel(state.tokenRange));
+    } else if (activePid === "dsh" && !balInfo) {
+      slot1Label = dict.cashBalance;
+      slot2Label = dict.bonusBalance;
+      slot1ValRowHtml = slot2ValRowHtml = quotaLoading
+        ? `<span class="skel kpi-val-skel"></span>`
+        : `<span class="kpi-val">—</span>`;
     } else if (balInfo) {
-      const balDepleted = isMinimaxBalanceDepleted(balInfo);
+      const balDepleted = isBalanceDepleted(balInfo);
       const balBadge = isStaleCached
         ? `<span class="kpi-badge stale" title="${escapeHtml(staleTitle)}">${escapeHtml(dict.kpiStale)}</span>`
         : balDepleted
           ? `<span class="kpi-badge critical">${escapeHtml(dict.kpiLow)}</span>`
           : `<span class="kpi-badge ok">${escapeHtml(dict.apiBalanceBadge)}</span>`;
       slot1ValRowHtml = `<span class="kpi-val">${escapeHtml(balInfo.amount || "--")}</span>${balBadge}`;
-      slot1Label = dict.apiBalanceTitle;
-      slot2ValRowHtml = `<span class="kpi-val">${escapeHtml(dict.noLimitVal)}</span>`;
-      slot2Label = dict.noFiveHourLimit;
+      slot1Label = effectiveSnap.balance ? dict.cashBalance : dict.apiBalanceTitle;
+      const secondary = effectiveSnap.balance ? balInfo.bonus || "—" : dict.noLimitVal;
+      slot2ValRowHtml = `<span class="kpi-val">${escapeHtml(secondary)}</span>`;
+      slot2Label = effectiveSnap.balance ? dict.bonusBalance : dict.noFiveHourLimit;
     } else {
       const fiveVal = isMinimaxNo5h
         ? dict.noLimitVal
@@ -3725,8 +3857,8 @@
       return;
     }
 
-    // Case 1: MiniMax pay-as-you-go API Balance, API Key / cloud API billing mode, Team plan without personal quota window, or Local Token mode (e.g. CodeBuddy)
-    const balInfo = getMinimaxBalanceInfo(snap);
+    // Case 1: Pay-as-you-go API balance, API Key / cloud API billing mode, Team plan without personal quota window, or Local Token mode (e.g. CodeBuddy)
+    const balInfo = getBalanceInfo(snap);
     if (balInfo || isApiKeyMode(snap) || isTeamNoPersonalQuota(snap) || isLocalTokenOnlyMode(snap)) {
       state.lastGaugePct = null;
       const isBalance = !!balInfo;
@@ -3741,7 +3873,7 @@
           : String(snap?.plan || (isTeam ? "Team" : "API Key")).trim() ||
             (isTeam ? "Team" : "API Key");
       const stateTitle = isBalance
-        ? dict.apiBalanceTitle
+        ? (snap.balance ? dict.cashBalance : dict.apiBalanceTitle)
         : isLocalOnly
           ? dict.localOnlyTitle
           : isTeam
@@ -3750,7 +3882,7 @@
               ? dict.apiKeyTitle
               : planLabel;
       const stateDesc = isBalance
-        ? dict.apiBalanceDesc
+        ? (snap.balance ? `${dict.bonusBalance} · ${balInfo.bonus || "—"}` : dict.apiBalanceDesc)
         : isLocalOnly
           ? getLocalOnlyDesc(activePid, dict)
           : isTeam
@@ -3847,7 +3979,7 @@
               <path d="M5.6 7.5l2 1.8-2 1.8M9.5 11.1h2.8" stroke="#FF4522" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </span>
-          <span class="gauge-state-title">${escapeHtml(dict.cliNotFoundTitle(meta.name))}</span>
+          <span class="gauge-state-title">${escapeHtml(meta.desktop ? dict.desktopMissing(meta.name) : dict.cliNotFoundTitle(meta.name))}</span>
           <p class="gauge-empty-sub">${escapeHtml(guidance)}</p>
           ${buildCopyCmdButtonHtml(installCmd, dict)}
           <div class="gauge-state-actions">
@@ -3859,7 +3991,7 @@
               ${escapeHtml(recheckLabel)}
             </button>
           </div>
-          <button type="button" class="gauge-link-btn" id="btn-inline-settings">
+          <button type="button" class="gauge-link-btn ${meta.desktop ? "hidden" : ""}" id="btn-inline-settings">
             ${escapeHtml(dict.setCustomPathLink)}
           </button>
         </div>
@@ -4074,7 +4206,7 @@
       (pid) => !!getProviderState(view, pid)?.detected_path
     ).length;
 
-    const balInfo = getMinimaxBalanceInfo(snap);
+    const balInfo = getBalanceInfo(snap);
     let badgeText = dict.obsidianZeroOauth;
     if (groups.length) {
       badgeText = dict.obsidianPoolsCount(groups.length);
@@ -4142,7 +4274,7 @@
             : isLocalTokenOnlyMode(snap)
               ? getLocalOnlySub(activePid, dict)
               : !pState?.detected_path
-                ? (localLogsOnly() ? dict.statusLocal : dict.obsidianNotInstalledSub)
+                ? (localLogsOnly() ? dict.statusLocal : (meta.desktop ? dict.cliNotDetected : dict.obsidianNotInstalledSub))
                 : dict.obsidianReady;
       bodyHtml = `
         <div class="obsidian-pools">
@@ -4351,36 +4483,8 @@
     const daily = rangeData.daily || [];
     const todayYmd = getLocalTodayYmd();
     const src = getEffectiveTokenSource();
-    const pickVal = (d) => {
-      if (src === "antigravity") return d.antigravity_tokens || 0;
-      if (src === "gemini") return d.gemini_tokens || 0;
-      if (src === "codex") return d.codex_tokens || 0;
-      if (src === "claude") return d.claude_tokens || 0;
-      if (src === "grok") return d.grok_tokens || 0;
-      if (src === "kimi") return d.kimi_tokens || 0;
-      if (src === "minimax") return d.minimax_tokens || 0;
-      if (src === "codebuddy") return d.codebuddy_tokens || 0;
-      if (src === "qoder") return d.qoder_tokens || 0;
-      if (src === "trae") return d.trae_tokens || 0;
-      if (src === "commandcode") return d.commandcode_tokens || 0;
-      return d.total_tokens || 0;
-    };
-
-    const pickDayTotals = (d) => {
-      if (!d) return null;
-      if (src === "antigravity") return d.antigravity || null;
-      if (src === "gemini") return d.gemini || null;
-      if (src === "codex") return d.codex || null;
-      if (src === "claude") return d.claude || null;
-      if (src === "grok") return d.grok || null;
-      if (src === "kimi") return d.kimi || null;
-      if (src === "minimax") return d.minimax || null;
-      if (src === "codebuddy") return d.codebuddy || null;
-      if (src === "qoder") return d.qoder || null;
-      if (src === "trae") return d.trae || null;
-      if (src === "commandcode") return d.commandcode || null;
-      return d.totals || null;
-    };
+    const pickVal = (d) => (src === "all" ? d.total_tokens : d[`${src}_tokens`]) || 0;
+    const pickDayTotals = (d) => d ? getSourceTotalsByKey(d, src) : null;
 
     const sumSliceTotals = (slice) => {
       const acc = {
@@ -4416,19 +4520,10 @@
 
     const collectBreakdown = (slice) => {
       if (src !== "all") return [];
-      const sums = [
-        { label: "Agy", value: slice.reduce((a, d) => a + (d.antigravity_tokens || 0), 0) },
-        { label: "Gemini", value: slice.reduce((a, d) => a + (d.gemini_tokens || 0), 0) },
-        { label: "Codex", value: slice.reduce((a, d) => a + (d.codex_tokens || 0), 0) },
-        { label: "Claude", value: slice.reduce((a, d) => a + (d.claude_tokens || 0), 0) },
-        { label: "Grok", value: slice.reduce((a, d) => a + (d.grok_tokens || 0), 0) },
-        { label: "Kimi", value: slice.reduce((a, d) => a + (d.kimi_tokens || 0), 0) },
-        { label: "MMX", value: slice.reduce((a, d) => a + (d.minimax_tokens || 0), 0) },
-        { label: "Buddy", value: slice.reduce((a, d) => a + (d.codebuddy_tokens || 0), 0) },
-        { label: "Qoder", value: slice.reduce((a, d) => a + (d.qoder_tokens || 0), 0) },
-        { label: "TRAE", value: slice.reduce((a, d) => a + (d.trae_tokens || 0), 0) },
-        { label: "CmdCode", value: slice.reduce((a, d) => a + (d.commandcode_tokens || 0), 0) },
-      ].filter((x) => x.value > 0);
+      const sums = [...PROVIDERS, "gemini"].map((id) => ({
+        label: formatSourceShortTag(id),
+        value: slice.reduce((sum, d) => sum + (d[`${id}_tokens`] || 0), 0),
+      })).filter((x) => x.value > 0);
       sums.sort((a, b) => b.value - a.value);
       return sums.length >= 2 ? sums.slice(0, 3) : [];
     };
@@ -4691,6 +4786,9 @@
         { key: "qoder", label: dict.srcQoder },
         { key: "trae", label: dict.srcTrae },
         { key: "commandcode", label: dict.srcCommandcode },
+        { key: "workbuddy", label: dict.srcWorkbuddy },
+        { key: "doubaowork", label: dict.srcDoubaowork },
+        { key: "dsh", label: dict.srcDsh },
       ];
       return `
         <div class="source-tabs" role="tablist">
@@ -5975,6 +6073,7 @@
       pState?.detected_path || "",
       pState?.last_error || "",
       snap?.plan || "",
+      snap?.balance,
       snap?.fetched_at || "",
       groups,
     ]);
@@ -5987,7 +6086,7 @@
       state.lastPoolsRenderKey = poolsRenderKey;
       poolsCard.dataset.provider = activePid;
 
-      const balInfo = getMinimaxBalanceInfo(snap);
+      const balInfo = getBalanceInfo(snap);
       if (isProviderNeedsLogin(pState)) {
         const loginDesc =
           state.lang === "zh"
@@ -6023,7 +6122,7 @@
             : String(snap?.plan || (isTeam ? "Team" : "API Key")).trim() ||
               (isTeam ? "Team" : "API Key");
         const stateTitle = isBalance
-          ? dict.apiBalanceTitle
+          ? (snap.balance ? dict.cashBalance : dict.apiBalanceTitle)
           : isLocalOnly
             ? dict.localOnlyTitle
             : isTeam
@@ -6032,7 +6131,7 @@
                 ? dict.apiKeyTitle
                 : planLabel;
         const stateDesc = isBalance
-          ? dict.apiBalanceDesc
+          ? (snap.balance ? `${dict.bonusBalance} · ${balInfo.bonus || "—"}` : dict.apiBalanceDesc)
           : isLocalOnly
             ? getLocalOnlyDesc(activePid, dict)
             : isTeam
@@ -6083,7 +6182,7 @@
             <span class="chip-muted">${escapeHtml(meta.cliName)}</span>
           </div>
           <div class="inline-state-box">
-            <span class="gauge-state-title">${escapeHtml(dict.cliNotFoundTitle(meta.name))}</span>
+            <span class="gauge-state-title">${escapeHtml(meta.desktop ? dict.desktopMissing(meta.name) : dict.cliNotFoundTitle(meta.name))}</span>
             <span>${escapeHtml(guidance)}</span>
             ${buildCopyCmdButtonHtml(installCmd, dict)}
             <div class="gauge-state-actions">
@@ -6095,7 +6194,7 @@
                 ${escapeHtml(recheckLabel)}
               </button>
             </div>
-            <button type="button" class="gauge-link-btn" id="btn-models-settings">
+            <button type="button" class="gauge-link-btn ${meta.desktop ? "hidden" : ""}" id="btn-models-settings">
               ${escapeHtml(dict.setCustomPathLink)}
             </button>
           </div>
@@ -6655,15 +6754,15 @@
     syncThemeControls();
 
     const mode = s.refresh_mode || "random";
-    const tier = s.random_refresh_tier || "balanced";
-    const fixedMins = Number(s.refresh_interval_minutes || 30);
-    const tierMeta = getRandomTierMeta(tier);
+    const tier = normalizeRandomTier(s.random_refresh_tier);
+    const fixedMins = normalizeFixedMinutes(s.refresh_interval_minutes);
+    const tierMeta = RANDOM_TIERS[tier];
     const selectVal =
       (mode === "manual" || mode === "local")
         ? mode
         : mode === "fixed"
-          ? `fixed:${[15, 30, 60].includes(fixedMins) ? fixedMins : 30}`
-          : `random:${["active", "balanced", "relaxed"].includes(tier) ? tier : "balanced"}`;
+          ? `fixed:${fixedMins}`
+          : `random:${tier}`;
 
     const policySelect = $("opt-refresh-policy");
     if (policySelect && policySelect.value !== selectVal) {
@@ -6709,9 +6808,12 @@
     }
 
     const hideDockSwitch = $("opt-hide-dock-icon");
-    if (hideDockSwitch) hideDockSwitch.checked = !!s.hide_dock_icon;
+    if (hideDockSwitch) {
+      hideDockSwitch.disabled = view.tray_available === false;
+      hideDockSwitch.checked = trayOnly(view);
+    }
     const minBtnSettings = $("btn-minimize");
-    if (minBtnSettings) minBtnSettings.classList.toggle("hidden", !!s.hide_dock_icon);
+    if (minBtnSettings) minBtnSettings.classList.toggle("hidden", trayOnly(view));
 
     const maskSwitch = $("opt-mask-account");
     if (maskSwitch) maskSwitch.checked = !!s.mask_account;
@@ -6780,13 +6882,15 @@
 
     const helpTray = $("help-tray-display");
     if (helpTray) {
-      if (trayMode === "off") {
+      if (view.tray_available === false) {
+        helpTray.textContent = dict.trayUnavailable;
+      } else if (trayMode === "off") {
         helpTray.textContent = showTokens
           ? dict.trayHelpOffWithTokens
-          : dict.trayHelpOffOnly;
+          : IS_LINUX ? dict.trayHelpOffOnlyLinux : dict.trayHelpOffOnly;
       } else if (trayMode === "custom") {
         helpTray.textContent =
-          pinnedTrayProvs.length > 4
+          !IS_LINUX && pinnedTrayProvs.length > 4
             ? dict.trayHelpWide(pinnedTrayProvs.length)
             : dict.trayHelpCustom(pinnedTrayProvs.length);
       } else {
@@ -6843,11 +6947,11 @@
     PROVIDERS.forEach((pid) => {
       const meta = getProviderMeta(pid);
       const pState = getProviderState(view, pid);
-      const input = $(meta.inputId);
+      const input = meta.inputId ? $(meta.inputId) : null;
       const dot = $(meta.dotId);
       const statusEl = $(meta.statusId);
       const installBtn = $(meta.installBtnId);
-      const customPath = String(s[meta.customPathKey] || "").trim();
+      const customPath = meta.customPathKey ? String(s[meta.customPathKey] || "").trim() : "";
       if (customPath) customCount += 1;
       if (pState?.detected_path) detectedCount += 1;
 
@@ -7533,11 +7637,10 @@
       } else if (mode === "manual") {
         $("status-text").textContent = dict.statusManual;
       } else if (mode === "fixed") {
-        const mins = view?.settings?.refresh_interval_minutes || 30;
+        const mins = normalizeFixedMinutes(view?.settings?.refresh_interval_minutes);
         $("status-text").textContent = dict.statusFixed(mins, nextStr);
       } else {
-        const tier = view?.settings?.random_refresh_tier || "balanced";
-        const tierMeta = getRandomTierMeta(tier);
+        const tierMeta = RANDOM_TIERS[normalizeRandomTier(view?.settings?.random_refresh_tier)];
         const level = Number(view?.refresh_gradient_level || 0);
         $("status-text").textContent = dict.statusRandom(
           dict[tierMeta.labelKey],
@@ -7640,7 +7743,7 @@
       const snap = pState?.snapshot;
       const primary = getPrimaryGroup(snap, activePid);
       const hasModeCard = Boolean(
-        isMinimaxBalanceMode(snap) ||
+        isBalanceMode(snap) ||
           isApiKeyMode(snap) ||
           isTeamNoPersonalQuota(snap) ||
           isLocalTokenOnlyMode(snap)
@@ -7820,10 +7923,6 @@
     syncChromeStatus(view);
     $("btn-pin").classList.toggle("active", state.pinned);
     $("btn-pin").setAttribute("aria-pressed", String(state.pinned));
-    const minBtn = $("btn-minimize");
-    if (minBtn) {
-      minBtn.classList.toggle("hidden", !!view?.settings?.hide_dock_icon);
-    }
     const accountBtn = $("tag-account");
     if (accountBtn) {
       accountBtn.classList.toggle("masked", !!view?.settings?.mask_account);
@@ -7902,7 +8001,7 @@
     const s = view?.settings || {};
     const u = state.updateStatus;
 
-    const curVer = u?.current_version || "0.1.15";
+    const curVer = u?.current_version || "0.1.17";
     const versionBadge = $("badge-update-version");
     const hasAvailableVersion = !!u?.available_version;
     const hasUpdate =
@@ -8510,16 +8609,7 @@
   function providerIconPath(src) {
     const s = String(src || "").toLowerCase();
     if (s === "gemini") return "./icons/gemini-color.svg";
-    if (s === "codex") return "./icons/codex-color.svg";
-    if (s === "claude") return "./icons/claude-color.svg";
-    if (s === "grok") return "./icons/grok-color.svg";
-    if (s === "kimi") return "./icons/kimi-color.svg";
-    if (s === "minimax") return "./icons/minimax-color.svg";
-    if (s === "codebuddy") return "./icons/codebuddy-color.svg";
-    if (s === "qoder") return "./icons/qoder-color.svg";
-    if (s === "trae") return "./icons/trae-color.svg";
-    if (s === "commandcode") return "./icons/commandcode-color.svg";
-    return "./icons/antigravity-color.svg";
+    return getProviderMeta(s).iconSrc;
   }
 
   function formatTpsNum(val) {
@@ -10830,6 +10920,7 @@
     const qoderVal = ($("opt-qoder-path")?.value || "").trim();
     const traeVal = ($("opt-trae-path")?.value || "").trim();
     const commandcodeVal = ($("opt-commandcode-path")?.value || "").trim();
+    const dshVal = ($("opt-dsh-path")?.value || "").trim();
     state.dirtyPathInputs.clear();
     await saveSettingsPatch({
       custom_agy_path: agyVal || null,
@@ -10842,6 +10933,7 @@
       custom_qoder_path: qoderVal || null,
       custom_trae_path: traeVal || null,
       custom_commandcode_path: commandcodeVal || null,
+      custom_dsh_path: dshVal || null,
     });
   }
 
@@ -11037,6 +11129,16 @@
     if (shareCopyBtn) {
       shareCopyBtn.addEventListener("click", () => handleCopyShareImage());
     }
+
+    $("btn-replay").addEventListener("click", () => {
+      window.openReplay({
+        invoke,
+        zh: state.lang === "zh",
+        platform: IS_MAC ? "mac" : IS_WINDOWS ? "windows" : "other",
+        providers: PROVIDERS.map((id) => PROVIDER_META[id]),
+        visible: getVisibleProviders(),
+      });
+    });
 
     const shareSaveBtn = $("btn-share-save");
     if (shareSaveBtn) {
@@ -11313,18 +11415,14 @@
         if (val === "manual" || val === "local") {
           await saveSettingsPatch({ refresh_mode: val });
         } else if (val.startsWith("fixed:")) {
-          const mins = Number(val.slice(6));
           await saveSettingsPatch({
             refresh_mode: "fixed",
-            refresh_interval_minutes: [15, 30, 60].includes(mins) ? mins : 30,
+            refresh_interval_minutes: normalizeFixedMinutes(val.slice(6)),
           });
         } else if (val.startsWith("random:")) {
-          const tier = val.slice(7);
           await saveSettingsPatch({
             refresh_mode: "random",
-            random_refresh_tier: ["active", "balanced", "relaxed"].includes(tier)
-              ? tier
-              : "balanced",
+            random_refresh_tier: normalizeRandomTier(val.slice(7)),
           });
         }
       });
@@ -11645,6 +11743,7 @@
       "opt-qoder-path",
       "opt-trae-path",
       "opt-commandcode-path",
+      "opt-dsh-path",
     ].forEach((id) => {
       const el = $(id);
       if (el) {
@@ -11669,6 +11768,7 @@
     });
 
     window.addEventListener("keydown", (e) => {
+      if ($("replay-dialog").open) return;
       if (e.isComposing) return;
       if (
         state.activeView === "share" &&
@@ -11711,7 +11811,7 @@
           switchView(state.lastContentView || "overview");
         } else if (state.activeView !== "overview") {
           switchView("overview");
-        } else if (state.view?.settings?.hide_dock_icon) {
+        } else if (trayOnly(state.view)) {
           invoke("hide_window");
         }
       }

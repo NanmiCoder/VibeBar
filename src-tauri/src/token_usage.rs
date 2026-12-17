@@ -14,7 +14,7 @@ pub const LONG_RANGE_DAYS: i64 = 180;
 /// 27 full ISO weeks (189 days) cleanly covers 30D (5 ISO weeks), 90D (13 ISO weeks),
 /// 180D (26 ISO weeks = 176..182 days) in Share Studio, and exact 180-day Overview/Models ranges.
 pub const HEATMAP_SCAN_DAYS: i64 = 189;
-pub const HEATMAP_SCHEMA_VERSION: u32 = 8;
+pub const HEATMAP_SCHEMA_VERSION: u32 = 10;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TokenTotals {
@@ -102,6 +102,12 @@ pub struct DailyUsagePoint {
     #[serde(default)]
     pub commandcode_tokens: u64,
     #[serde(default)]
+    pub workbuddy_tokens: u64,
+    #[serde(default)]
+    pub doubaowork_tokens: u64,
+    #[serde(default)]
+    pub dsh_tokens: u64,
+    #[serde(default)]
     pub totals: TokenTotals,
     #[serde(default)]
     pub antigravity: TokenTotals,
@@ -125,6 +131,12 @@ pub struct DailyUsagePoint {
     pub trae: TokenTotals,
     #[serde(default)]
     pub commandcode: TokenTotals,
+    #[serde(default)]
+    pub workbuddy: TokenTotals,
+    #[serde(default)]
+    pub doubaowork: TokenTotals,
+    #[serde(default)]
+    pub dsh: TokenTotals,
 }
 
 // Record the matched source before grouping by model. A channel can start
@@ -169,6 +181,12 @@ pub struct RangeUsageSummary {
     pub trae: TokenTotals,
     #[serde(default)]
     pub commandcode: TokenTotals,
+    #[serde(default)]
+    pub workbuddy: TokenTotals,
+    #[serde(default)]
+    pub doubaowork: TokenTotals,
+    #[serde(default)]
+    pub dsh: TokenTotals,
     pub models: Vec<ModelUsageRow>,
     pub daily: Vec<DailyUsagePoint>,
 }
@@ -198,6 +216,12 @@ pub struct LocalTokenUsageReport {
     pub trae_sessions: u64,
     #[serde(default)]
     pub commandcode_sessions: u64,
+    #[serde(default)]
+    pub workbuddy_sessions: u64,
+    #[serde(default)]
+    pub doubaowork_sessions: u64,
+    #[serde(default)]
+    pub dsh_sessions: u64,
     pub today: RangeUsageSummary,
     pub last_7d: RangeUsageSummary,
     pub last_30d: RangeUsageSummary,
@@ -234,6 +258,12 @@ pub struct HeatmapDayPoint {
     pub trae: TokenTotals,
     #[serde(default)]
     pub commandcode: TokenTotals,
+    #[serde(default)]
+    pub workbuddy: TokenTotals,
+    #[serde(default)]
+    pub doubaowork: TokenTotals,
+    #[serde(default)]
+    pub dsh: TokenTotals,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1747,9 +1777,12 @@ pub(crate) fn aggregate_model_range(
     let mut qoder = TokenTotals::default();
     let mut trae = TokenTotals::default();
     let mut commandcode = TokenTotals::default();
+    let mut workbuddy = TokenTotals::default();
+    let mut doubaowork = TokenTotals::default();
+    let mut dsh = TokenTotals::default();
     let mut by_model: HashMap<(String, String), TokenTotals> = HashMap::new();
     let mut vendor_totals = VendorTotals::new();
-    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 11]> = BTreeMap::new();
+    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 14]> = BTreeMap::new();
 
     for d in 0..days {
         let day = start_date + ChronoDuration::days(d);
@@ -1781,6 +1814,9 @@ pub(crate) fn aggregate_model_range(
             "qoder" => qoder.add(&ev.totals),
             "trae" => trae.add(&ev.totals),
             "commandcode" => commandcode.add(&ev.totals),
+            "workbuddy" => workbuddy.add(&ev.totals),
+            "doubaowork" => doubaowork.add(&ev.totals),
+            "dsh" => dsh.add(&ev.totals),
             _ => {}
         }
         by_model
@@ -1801,6 +1837,9 @@ pub(crate) fn aggregate_model_range(
                 "qoder" => entry[8].add(&ev.totals),
                 "trae" => entry[9].add(&ev.totals),
                 "commandcode" => entry[10].add(&ev.totals),
+                "workbuddy" => entry[11].add(&ev.totals),
+                "doubaowork" => entry[12].add(&ev.totals),
+                "dsh" => entry[13].add(&ev.totals),
                 _ => {}
             }
         }
@@ -1854,6 +1893,9 @@ pub(crate) fn aggregate_model_range(
                     qoder_tot,
                     trae_tot,
                     commandcode_tot,
+                    workbuddy_tot,
+                    doubaowork_tot,
+                    dsh_tot,
                 ],
             )| {
                 let mut day_totals = TokenTotals::default();
@@ -1868,6 +1910,9 @@ pub(crate) fn aggregate_model_range(
                 day_totals.add(&qoder_tot);
                 day_totals.add(&trae_tot);
                 day_totals.add(&commandcode_tot);
+                day_totals.add(&workbuddy_tot);
+                day_totals.add(&doubaowork_tot);
+                day_totals.add(&dsh_tot);
                 DailyUsagePoint {
                     date: d.format("%Y-%m-%d").to_string(),
                     total_tokens: day_totals.total_tokens,
@@ -1882,6 +1927,9 @@ pub(crate) fn aggregate_model_range(
                     qoder_tokens: qoder_tot.total_tokens,
                     trae_tokens: trae_tot.total_tokens,
                     commandcode_tokens: commandcode_tot.total_tokens,
+                    workbuddy_tokens: workbuddy_tot.total_tokens,
+                    doubaowork_tokens: doubaowork_tot.total_tokens,
+                    dsh_tokens: dsh_tot.total_tokens,
                     totals: day_totals,
                     antigravity: agy_tot,
                     gemini: gem_tot,
@@ -1894,6 +1942,9 @@ pub(crate) fn aggregate_model_range(
                     qoder: qoder_tot,
                     trae: trae_tot,
                     commandcode: commandcode_tot,
+                    workbuddy: workbuddy_tot,
+                    doubaowork: doubaowork_tot,
+                    dsh: dsh_tot,
                 }
             },
         )
@@ -1913,6 +1964,9 @@ pub(crate) fn aggregate_model_range(
         qoder,
         trae,
         commandcode,
+        workbuddy,
+        doubaowork,
+        dsh,
         models,
         daily,
     }
@@ -1929,10 +1983,13 @@ pub(crate) fn normalize_provider_filter(provider_filter: Option<&str>) -> &'stat
         Some("grok") => "grok",
         Some("kimi") => "kimi",
         Some("minimax") | Some("mmx") => "minimax",
-        Some("codebuddy") | Some("cbc") | Some("workbuddy") => "codebuddy",
+        Some("codebuddy") | Some("cbc") => "codebuddy",
+        Some("workbuddy") => "workbuddy",
+        Some("doubaowork") | Some("doubao-work") => "doubaowork",
         Some("qoder") | Some("qodercli") | Some("qodercn") | Some("qoderclicn")
         | Some("qoder-cn") => "qoder",
         Some("trae") | Some("traecli") | Some("trae-cli") | Some("traex") => "trae",
+        Some("dsh") | Some("deepseek") | Some("deepseek-harness") => "dsh",
         Some("commandcode") | Some("command-code") | Some("cmdc") => "commandcode",
         _ => "all",
     }
@@ -1962,6 +2019,7 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
     let mut qoder_sessions = 0;
     let mut trae_sessions = 0;
     let mut commandcode_sessions = 0;
+    let mut dsh_sessions = 0;
 
     let want_agy = filter == "all" || filter == "antigravity";
     let want_codex = filter == "all" || filter == "codex";
@@ -1973,6 +2031,7 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
     let want_qoder = filter == "all" || filter == "qoder";
     let want_trae = filter == "all" || filter == "trae";
     let want_commandcode = filter == "all" || filter == "commandcode";
+    let want_dsh = filter == "all" || filter == "dsh";
 
     std::thread::scope(|s| {
         let agy_handle = want_agy.then(|| {
@@ -2005,6 +2064,9 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
             .then(|| s.spawn(move || crate::qoder_quota::scan_local_usage(cutoff_date, cutoff_sys)));
         let trae_handle = want_trae
             .then(|| s.spawn(move || crate::trae_quota::scan_local_usage(cutoff_date, cutoff_sys)));
+        let dsh_handle = want_dsh.then(|| {
+            s.spawn(move || crate::dsh_quota::scan_local_usage(cutoff_date, cutoff_sys))
+        });
         let commandcode_handle = want_commandcode.then(|| {
             s.spawn(move || crate::commandcode_quota::scan_local_usage(cutoff_date, cutoff_sys))
         });
@@ -2063,7 +2125,7 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
                             api_estimate: Default::default(),
                             cache_write_tokens: None,
                             price_inputs: Vec::new(),
-                        }.with_cache_writes(Some(rec.cache_write_tokens)),
+                        }.with_cache_writes(Some(rec.cache_writes.total)),
                     });
                 }
             }
@@ -2224,6 +2286,10 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
                 }
             }
         }
+        if let Some(Ok((sessions, records))) = dsh_handle.map(|h| h.join()) {
+            dsh_sessions = sessions;
+            events.extend(records);
+        }
         if let Some(h) = commandcode_handle {
             if let Ok((sessions, records)) = h.join() {
                 commandcode_sessions = sessions;
@@ -2252,6 +2318,8 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
         }
     });
 
+    let [workbuddy_sessions, doubaowork_sessions] =
+        crate::desktop_usage::scan(filter, cutoff_date, cutoff_sys, &mut events);
     let catalog = api_pricing::current();
     reprice_events(&mut events, &catalog);
     LocalTokenUsageReport {
@@ -2270,6 +2338,9 @@ pub fn scan_local_token_usage_for(provider_filter: Option<&str>) -> LocalTokenUs
         qoder_sessions,
         trae_sessions,
         commandcode_sessions,
+        workbuddy_sessions,
+        doubaowork_sessions,
+        dsh_sessions,
         today: aggregate_range(&events, today, 1),
         last_7d: aggregate_range(&events, today, 7),
         last_30d: aggregate_range(&events, today, SCAN_DAYS),
@@ -2337,6 +2408,8 @@ pub fn scan_today_total_tokens() -> (String, u64) {
             s.spawn(move || crate::qoder_quota::scan_local_usage(cutoff_date, cutoff_sys));
         let trae_handle =
             s.spawn(move || crate::trae_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let dsh_handle =
+            s.spawn(move || crate::dsh_quota::scan_local_usage(cutoff_date, cutoff_sys));
         let commandcode_handle =
             s.spawn(move || crate::commandcode_quota::scan_local_usage(cutoff_date, cutoff_sys));
 
@@ -2399,6 +2472,13 @@ pub fn scan_today_total_tokens() -> (String, u64) {
                 }
             }
         }
+        if let Ok((_, records)) = dsh_handle.join() {
+            for rec in records {
+                if rec.local_date == today {
+                    total_tokens = total_tokens.saturating_add(rec.totals.total_tokens);
+                }
+            }
+        }
         if let Ok((_, records)) = commandcode_handle.join() {
             for rec in records {
                 if rec.local_date == today {
@@ -2408,6 +2488,11 @@ pub fn scan_today_total_tokens() -> (String, u64) {
         }
     });
 
+    let mut desktop = Vec::new();
+    crate::desktop_usage::scan("all", cutoff_date, cutoff_sys, &mut desktop);
+    for row in desktop.iter().filter(|r| r.local_date == today) {
+        total_tokens = total_tokens.saturating_add(row.totals.total_tokens);
+    }
     (today.format("%Y-%m-%d").to_string(), total_tokens)
 }
 
@@ -2417,7 +2502,7 @@ pub(crate) fn aggregate_heatmap_daily(
     days: i64,
 ) -> Vec<HeatmapDayPoint> {
     let start_date = today - ChronoDuration::days(days - 1);
-    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 11]> = BTreeMap::new();
+    let mut by_day: BTreeMap<NaiveDate, [TokenTotals; 14]> = BTreeMap::new();
 
     for d in 0..days {
         let day = start_date + ChronoDuration::days(d);
@@ -2441,6 +2526,9 @@ pub(crate) fn aggregate_heatmap_daily(
                 "qoder" => entry[8].add(&ev.totals),
                 "trae" => entry[9].add(&ev.totals),
                 "commandcode" => entry[10].add(&ev.totals),
+                "workbuddy" => entry[11].add(&ev.totals),
+                "doubaowork" => entry[12].add(&ev.totals),
+                "dsh" => entry[13].add(&ev.totals),
                 _ => {}
             }
         }
@@ -2463,6 +2551,9 @@ pub(crate) fn aggregate_heatmap_daily(
                     qoder_tot,
                     trae_tot,
                     commandcode_tot,
+                    workbuddy_tot,
+                    doubaowork_tot,
+                    dsh_tot,
                 ],
             )| {
                 let mut day_totals = TokenTotals::default();
@@ -2477,6 +2568,9 @@ pub(crate) fn aggregate_heatmap_daily(
                 day_totals.add(&qoder_tot);
                 day_totals.add(&trae_tot);
                 day_totals.add(&commandcode_tot);
+                day_totals.add(&workbuddy_tot);
+                day_totals.add(&doubaowork_tot);
+                day_totals.add(&dsh_tot);
                 HeatmapDayPoint {
                     date: d.format("%Y-%m-%d").to_string(),
                     totals: day_totals,
@@ -2491,6 +2585,9 @@ pub(crate) fn aggregate_heatmap_daily(
                     qoder: qoder_tot,
                     trae: trae_tot,
                     commandcode: commandcode_tot,
+                    workbuddy: workbuddy_tot,
+                    doubaowork: doubaowork_tot,
+                    dsh: dsh_tot,
                 }
             },
         )
@@ -2599,6 +2696,8 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
             s.spawn(move || crate::qoder_quota::scan_local_usage(cutoff_date, cutoff_sys));
         let trae_handle =
             s.spawn(move || crate::trae_quota::scan_local_usage(cutoff_date, cutoff_sys));
+        let dsh_handle =
+            s.spawn(move || crate::dsh_quota::scan_local_usage(cutoff_date, cutoff_sys));
         let commandcode_handle =
             s.spawn(move || crate::commandcode_quota::scan_local_usage(cutoff_date, cutoff_sys));
 
@@ -2647,7 +2746,7 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
                         api_estimate: Default::default(),
                         cache_write_tokens: None,
                         price_inputs: Vec::new(),
-                    }.with_cache_writes(Some(rec.cache_write_tokens)),
+                    }.with_cache_writes(Some(rec.cache_writes.total)),
                 });
             }
         }
@@ -2789,6 +2888,9 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
                 });
             }
         }
+        if let Ok((_, records)) = dsh_handle.join() {
+            events.extend(records);
+        }
         if let Ok((_, commandcode_records)) = commandcode_handle.join() {
             for rec in commandcode_records {
                 if rec.local_date < cutoff_date || rec.total_tokens == 0 {
@@ -2814,6 +2916,7 @@ pub fn scan_heatmap_token_usage() -> HeatmapUsageReport {
         }
     });
 
+    crate::desktop_usage::scan("all", cutoff_date, cutoff_sys, &mut events);
     let catalog = api_pricing::current();
     reprice_events(&mut events, &catalog);
     HeatmapUsageReport {
@@ -3166,6 +3269,36 @@ mod tests {
         assert_eq!(full.models[0].totals.api_estimate.input_nanos, 300);
         assert_eq!(full.vendor_totals["anthropic"].api_estimate.input_nanos, 100);
         assert_eq!(full.vendor_totals["commandcode"].api_estimate.input_nanos, 200);
+    }
+
+    #[test]
+    fn keeps_harness_and_desktop_usage_separate_in_daily_totals_and_heatmaps() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let events = [("workbuddy", 10), ("doubaowork", 20), ("dsh", 40)].map(
+            |(source, count)| UsageEvent {
+                local_date: today,
+                source,
+                model: "shared-model".into(),
+                totals: TokenTotals {
+                    input_tokens: count,
+                    total_tokens: count,
+                    turns: 1,
+                    ..Default::default()
+                },
+            },
+        );
+        let report = aggregate_range(&events, today, 1);
+        let day = &report.daily[0];
+        assert_eq!(report.totals.total_tokens, 70);
+        assert_eq!(report.models.len(), 3);
+        assert_eq!(day.workbuddy_tokens, 10);
+        assert_eq!(day.doubaowork_tokens, 20);
+        assert_eq!(day.dsh_tokens, 40);
+        let heatmap = aggregate_heatmap_daily(&events, today, 1);
+        assert_eq!(heatmap[0].totals, report.totals);
+        assert_eq!(heatmap[0].workbuddy, report.workbuddy);
+        assert_eq!(heatmap[0].doubaowork, report.doubaowork);
+        assert_eq!(heatmap[0].dsh, report.dsh);
     }
 
     #[test]

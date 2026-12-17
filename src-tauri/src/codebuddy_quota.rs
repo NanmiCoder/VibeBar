@@ -308,6 +308,8 @@ pub(crate) fn probe_cli_raw_version_output_with_env(
     for (k, v) in extra_envs {
         cmd.env(k, v);
     }
+    #[cfg(target_os = "linux")]
+    crate::linux_env::prepare_command(&mut cmd);
 
     let mut guard = crate::cli_guard::ProbeChild::spawn(&mut cmd, binary).ok()?;
     let stdout_pipe = guard.child.stdout.take();
@@ -434,6 +436,7 @@ pub fn fetch_codebuddy_quota(
         provider: "codebuddy".to_string(),
         source: CODEBUDDY_LOCAL_SOURCE.to_string(),
         agy_binary: binary_display,
+        balance: None,
         cli_version: Some(cli_version),
         account: None,
         plan: Some("Local Tokens".to_string()),
@@ -449,6 +452,13 @@ pub(crate) fn default_codebuddy_projects_dirs() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let mut seen = HashSet::new();
 
+    // A custom config or symlink can point at WorkBuddy Desktop. Give its
+    // transcript directory a single owner even in an all-provider scan.
+    if let Some(dir) = crate::desktop_usage::Roots::from_env().workbuddy {
+        if let Ok(projects) = fs::canonicalize(dir.join("projects")) {
+            seen.insert(projects);
+        }
+    }
     let mut push_root = |base: PathBuf| {
         let projects = base.join("projects");
         let key = fs::canonicalize(&projects).unwrap_or_else(|_| projects.clone());
@@ -765,6 +775,98 @@ pub(crate) fn codebuddy_record_wins(
         || (new_combined_out == old_combined_out && candidate.total_tokens > existing.total_tokens)
 }
 
+/// Normalize the shared Tencent raw usage payload without assuming how the
+/// calling desktop or CLI adapter identifies its model or session.
+pub(crate) fn usage_totals(
+    primary_usage: &serde_json::Map<String, Value>,
+    fallback_usage: Option<&serde_json::Map<String, Value>>,
+) -> Option<crate::token_usage::TokenTotals> {
+    let cache_read = {
+        let a = extract_cache_read_tokens(primary_usage);
+        if a > 0 {
+            a
+        } else {
+            fallback_usage.map(extract_cache_read_tokens).unwrap_or(0)
+        }
+    };
+    let cache_create = {
+        let a = extract_cache_creation_tokens(primary_usage);
+        if a > 0 {
+            a
+        } else {
+            fallback_usage
+                .map(extract_cache_creation_tokens)
+                .unwrap_or(0)
+        }
+    };
+
+    let (raw_input, raw_input_source) = {
+        let a = extract_raw_input(primary_usage);
+        if a > 0 {
+            (a, primary_usage)
+        } else if let Some(fb) = fallback_usage {
+            let b = extract_raw_input(fb);
+            if b > 0 {
+                (b, fb)
+            } else {
+                (0, primary_usage)
+            }
+        } else {
+            (0, primary_usage)
+        }
+    };
+    let raw_output = {
+        let a = extract_raw_output(primary_usage);
+        if a > 0 {
+            a
+        } else {
+            fallback_usage.map(extract_raw_output).unwrap_or(0)
+        }
+    };
+    let raw_reasoning = {
+        let a = extract_reasoning_tokens(primary_usage);
+        if a > 0 {
+            a
+        } else {
+            fallback_usage.map(extract_reasoning_tokens).unwrap_or(0)
+        }
+    };
+
+    // Align with CodeBuddy `/cost` & VibeBar invariant:
+    // `input_tokens + cached_input_tokens + output_tokens + reasoning_tokens == total_tokens`
+    // where `input_tokens = net_uncached_input + cache_creation` and `cached_input_tokens = cache_read`.
+    // Only test inclusivity on the specific usage object `raw_input` was read from so an Anthropic
+    // net `rawUsage` paired with an inclusive normalized `usage` never double-subtracts cache tokens.
+    let inclusive = is_inclusive_input_schema(raw_input_source);
+    let net_input = if inclusive {
+        raw_input.saturating_sub(cache_read.saturating_add(cache_create))
+    } else {
+        raw_input
+    };
+    let input_tokens = net_input.saturating_add(cache_create);
+    let cached_input_tokens = cache_read;
+    let reasoning_tokens = raw_reasoning.min(raw_output);
+    let output_tokens = raw_output.saturating_sub(reasoning_tokens);
+    let total_tokens = input_tokens
+        .saturating_add(cached_input_tokens)
+        .saturating_add(output_tokens)
+        .saturating_add(reasoning_tokens);
+    if total_tokens == 0 {
+        return None;
+    }
+
+    Some(crate::token_usage::TokenTotals {
+        input_tokens,
+        cached_input_tokens,
+        output_tokens,
+        reasoning_tokens,
+        total_tokens,
+        turns: 1,
+        cache_write_tokens: Some(cache_create),
+        ..Default::default()
+    })
+}
+
 fn parse_codebuddy_line_core(
     line: &str,
 ) -> Option<(Option<String>, i64, CodebuddyUsageRecord)> {
@@ -848,79 +950,7 @@ fn parse_codebuddy_line_core(
         .map(normalize_codebuddy_model)
         .filter(|s| !s.is_empty())?;
 
-    let cache_read = {
-        let a = extract_cache_read_tokens(primary_usage);
-        if a > 0 {
-            a
-        } else {
-            fallback_usage.map(extract_cache_read_tokens).unwrap_or(0)
-        }
-    };
-    let cache_create = {
-        let a = extract_cache_creation_tokens(primary_usage);
-        if a > 0 {
-            a
-        } else {
-            fallback_usage
-                .map(extract_cache_creation_tokens)
-                .unwrap_or(0)
-        }
-    };
-
-    let (raw_input, raw_input_source) = {
-        let a = extract_raw_input(primary_usage);
-        if a > 0 {
-            (a, primary_usage)
-        } else if let Some(fb) = fallback_usage {
-            let b = extract_raw_input(fb);
-            if b > 0 {
-                (b, fb)
-            } else {
-                (0, primary_usage)
-            }
-        } else {
-            (0, primary_usage)
-        }
-    };
-    let raw_output = {
-        let a = extract_raw_output(primary_usage);
-        if a > 0 {
-            a
-        } else {
-            fallback_usage.map(extract_raw_output).unwrap_or(0)
-        }
-    };
-    let raw_reasoning = {
-        let a = extract_reasoning_tokens(primary_usage);
-        if a > 0 {
-            a
-        } else {
-            fallback_usage.map(extract_reasoning_tokens).unwrap_or(0)
-        }
-    };
-
-    // Align with CodeBuddy `/cost` & VibeBar invariant:
-    // `input_tokens + cached_input_tokens + output_tokens + reasoning_tokens == total_tokens`
-    // where `input_tokens = net_uncached_input + cache_creation` and `cached_input_tokens = cache_read`.
-    // Only test inclusivity on the specific usage object `raw_input` was read from so an Anthropic
-    // net `rawUsage` paired with an inclusive normalized `usage` never double-subtracts cache tokens.
-    let inclusive = is_inclusive_input_schema(raw_input_source);
-    let net_input = if inclusive {
-        raw_input.saturating_sub(cache_read.saturating_add(cache_create))
-    } else {
-        raw_input
-    };
-    let input_tokens = net_input.saturating_add(cache_create);
-    let cached_input_tokens = cache_read;
-    let reasoning_tokens = raw_reasoning.min(raw_output);
-    let output_tokens = raw_output.saturating_sub(reasoning_tokens);
-    let total_tokens = input_tokens
-        .saturating_add(cached_input_tokens)
-        .saturating_add(output_tokens)
-        .saturating_add(reasoning_tokens);
-    if total_tokens == 0 {
-        return None;
-    }
+    let totals = usage_totals(primary_usage, fallback_usage)?;
 
     // Deduplication key: prefer non-empty `providerData.messageId` (shared across multi-block
     // items from one API response), then `message.id`, then the top-level JSONL item `id`.
@@ -938,14 +968,14 @@ fn parse_codebuddy_line_core(
         msg_id,
         ts_ms,
         CodebuddyUsageRecord {
-            cache_write_tokens: cache_create,
+            cache_write_tokens: totals.cache_write_tokens.unwrap_or(0),
             local_date,
             model,
-            input_tokens,
-            cached_input_tokens,
-            output_tokens,
-            reasoning_tokens,
-            total_tokens,
+            input_tokens: totals.input_tokens,
+            cached_input_tokens: totals.cached_input_tokens,
+            output_tokens: totals.output_tokens,
+            reasoning_tokens: totals.reasoning_tokens,
+            total_tokens: totals.total_tokens,
             turns: 1,
         },
     ))

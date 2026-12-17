@@ -4361,6 +4361,14 @@ html[data-theme="dark"] .prov-vis-chip.active {
   min-width: 0;
 }
 
+.desktop-log-hint {
+  font: 11px var(--mono);
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .cli-path-detected {
   font-family: var(--mono);
   font-size: 10px;

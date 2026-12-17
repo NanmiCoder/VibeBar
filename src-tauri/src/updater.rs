@@ -9,8 +9,16 @@ use tauri::{AppHandle, Emitter, Runtime};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use url::Url;
 
-pub const GITHUB_RELEASES_LATEST_URL: &str =
-    "https://github.com/NanmiCoder/VibeBar/releases/latest";
+#[cfg(target_os = "linux")]
+mod linux;
+
+enum InstallOutcome {
+    Installed,
+    #[cfg(target_os = "linux")]
+    Cancelled,
+}
+
+pub const GITHUB_RELEASES_LATEST_URL: &str = "https://github.com/NanmiCoder/VibeBar/releases/latest";
 const PRICE_FEED_URL: &str =
     "https://github.com/NanmiCoder/VibeBar/releases/download/pricing-feed/api-prices.json";
 const CHECK_TIMEOUT_SECS: u64 = 18;
@@ -590,15 +598,20 @@ fn is_path_on_readonly_mount(path: &Path) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn is_current_exe_non_updatable() -> bool {
+fn is_current_exe_non_updatable<R: Runtime>(_app: &AppHandle<R>) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
     is_macos_translocated_path(&exe) || is_path_on_readonly_mount(&exe)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn is_current_exe_non_updatable() -> bool {
+#[cfg(target_os = "linux")]
+fn is_current_exe_non_updatable<R: Runtime>(app: &AppHandle<R>) -> bool {
+    linux::install_target(app).is_none()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn is_current_exe_non_updatable<R: Runtime>(_app: &AppHandle<R>) -> bool {
     false
 }
 
@@ -1269,7 +1282,7 @@ impl UpdateManager {
         skipped_version: Option<&str>,
     ) -> UpdateStatusSnapshot {
         let pubkey_configured = configured_pubkey(app).is_some();
-        let installable_location = !is_current_exe_non_updatable();
+        let installable_location = !is_current_exe_non_updatable(app);
         let guard = self.inner.lock().unwrap();
         let skipped = match (guard.available_version.as_deref(), skipped_version) {
             (Some(avail), Some(skip)) => {
@@ -1420,7 +1433,7 @@ impl UpdateManager {
             }
         }
 
-        let pubkey_ok = configured_pubkey(app).is_some() && !is_current_exe_non_updatable();
+        let pubkey_ok = configured_pubkey(app).is_some() && !is_current_exe_non_updatable(app);
         let now_iso = Utc::now().to_rfc3339();
         let current_ver = app.package_info().version.clone();
 
@@ -1559,12 +1572,17 @@ impl UpdateManager {
         skipped_version: Option<&str>,
     ) -> Result<UpdateStatusSnapshot, String> {
         #[cfg(target_os = "macos")]
-        if is_current_exe_non_updatable() {
+        if is_current_exe_non_updatable(app) {
             return Err(
                 "Please move VibeBar.app to a writable Applications folder before running in-app updates."
                     .to_string(),
             );
         }
+
+        #[cfg(target_os = "linux")]
+        let target = linux::install_target(app).ok_or(
+            "This installation requires a manual update. Download the latest release from GitHub.",
+        )?;
 
         if configured_pubkey(app).is_none() {
             return Err(
@@ -1717,12 +1735,30 @@ impl UpdateManager {
         }
 
         let install_res = match download_res {
-            Ok(bytes) => pending.install(&bytes),
-            Err(e) => Err(e),
+            #[cfg(target_os = "linux")]
+            Ok(bytes) => linux::install(target, pending, bytes).await,
+            #[cfg(not(target_os = "linux"))]
+            Ok(bytes) => pending
+                .install(&bytes)
+                .map(|()| InstallOutcome::Installed)
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
         };
 
         match install_res {
-            Ok(()) => {
+            #[cfg(target_os = "linux")]
+            Ok(InstallOutcome::Cancelled) => {
+                {
+                    let mut guard = self.inner.lock().unwrap();
+                    guard.busy = false;
+                    guard.status = "available".to_string();
+                    guard.downloaded_bytes = 0;
+                    guard.total_bytes = None;
+                    guard.last_error = None;
+                }
+                Ok(self.emit_snapshot(app, skipped_version))
+            }
+            Ok(InstallOutcome::Installed) => {
                 {
                     let mut guard = self.inner.lock().unwrap();
                     guard.busy = false;
@@ -1734,8 +1770,7 @@ impl UpdateManager {
                 tauri_plugin_single_instance::destroy(app);
                 app.restart();
             }
-            Err(e) => {
-                let msg = e.to_string();
+            Err(msg) => {
                 {
                     // Preserve `available_version`, `notes`, `pub_date`, and `can_auto_install`
                     // so the user can retry installation without re-checking.

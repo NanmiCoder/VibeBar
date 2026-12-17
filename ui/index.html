@@ -6,11 +6,12 @@
     <title>VibeBar</title>
     <script src="./theme-init.js"></script>
     <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./replay.css" />
   </head>
   <body>
     <div class="shell" id="app">
-      <!-- Left Primary Sidebar: Brand + CLI Providers + Global Actions -->
-      <aside class="sidebar" id="sidebar" aria-label="CLI Providers">
+      <!-- Left Primary Sidebar: Brand + Usage Sources + Global Actions -->
+      <aside class="sidebar" id="sidebar" aria-label="Usage Sources">
         <div class="sidebar-brand" data-tauri-drag-region>
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
@@ -28,7 +29,7 @@
         </div>
 
         <div class="sidebar-providers-scroll">
-        <div class="sidebar-providers" id="provider-pills" role="tablist" aria-label="CLI Providers">
+        <div class="sidebar-providers" id="provider-pills" role="tablist" aria-label="Usage Sources">
           <div class="sidebar-active-thumb" id="sidebar-active-thumb" aria-hidden="true"></div>
           <button type="button" class="provider-nav-item active" id="prov-antigravity" data-provider="antigravity" role="tab" aria-selected="true">
             <span class="prov-hide-btn" data-hide-provider="antigravity" role="button" tabindex="-1" aria-label="Hide Antigravity">
@@ -229,6 +230,63 @@
               <div class="prov-mini-fill" id="prov-bar-commandcode" style="width:0%"></div>
             </div>
           </button>
+          <button type="button" class="provider-nav-item" id="prov-workbuddy" data-provider="workbuddy" role="tab" aria-selected="false">
+            <span class="prov-hide-btn" data-hide-provider="workbuddy" role="button" tabindex="-1" aria-label="Hide WorkBuddy">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
+            <div class="prov-nav-top">
+              <span class="prov-logo-well">
+                <img class="prov-logo" src="./icons/workbuddy-color.png" width="17" height="17" alt="" />
+                <span class="prov-dot" id="prov-dot-workbuddy"></span>
+              </span>
+              <div class="prov-nav-meta">
+                <span class="prov-name">WorkBuddy</span>
+                <span class="prov-sub" id="prov-sub-workbuddy">--</span>
+              </div>
+              <span class="prov-pct hidden" id="prov-pct-workbuddy"></span>
+            </div>
+            <div class="prov-mini-track" aria-hidden="true">
+              <div class="prov-mini-fill" id="prov-bar-workbuddy" style="width:0%"></div>
+            </div>
+          </button>
+          <button type="button" class="provider-nav-item" id="prov-doubaowork" data-provider="doubaowork" role="tab" aria-selected="false">
+            <span class="prov-hide-btn" data-hide-provider="doubaowork" role="button" tabindex="-1" aria-label="Hide Doubao Work">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
+            <div class="prov-nav-top">
+              <span class="prov-logo-well">
+                <img class="prov-logo" src="./icons/doubaowork-color.png" width="17" height="17" alt="" />
+                <span class="prov-dot" id="prov-dot-doubaowork"></span>
+              </span>
+              <div class="prov-nav-meta">
+                <span class="prov-name">Doubao Work</span>
+                <span class="prov-sub" id="prov-sub-doubaowork">--</span>
+              </div>
+              <span class="prov-pct hidden" id="prov-pct-doubaowork"></span>
+            </div>
+            <div class="prov-mini-track" aria-hidden="true">
+              <div class="prov-mini-fill" id="prov-bar-doubaowork" style="width:0%"></div>
+            </div>
+          </button>
+          <button type="button" class="provider-nav-item" id="prov-dsh" data-provider="dsh" role="tab" aria-selected="false">
+            <span class="prov-hide-btn" data-hide-provider="dsh" role="button" tabindex="-1" aria-label="Hide DeepSeek Harness">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
+            <div class="prov-nav-top">
+              <span class="prov-logo-well">
+                <img class="prov-logo" src="./icons/dsh-color.svg" width="17" height="17" alt="" />
+                <span class="prov-dot" id="prov-dot-dsh"></span>
+              </span>
+              <div class="prov-nav-meta">
+                <span class="prov-name" title="DeepSeek Harness">DeepSeek</span>
+                <span class="prov-sub" id="prov-sub-dsh">--</span>
+              </div>
+              <span class="prov-pct hidden" id="prov-pct-dsh"></span>
+            </div>
+            <div class="prov-mini-track" aria-hidden="true">
+              <div class="prov-mini-fill" id="prov-bar-dsh" style="width:0%"></div>
+            </div>
+          </button>
         </div>
 
         <button type="button" class="sidebar-add-more-btn hidden" id="btn-add-more-providers">
@@ -243,6 +301,13 @@
         </div>
 
         <div class="sidebar-footer">
+          <button type="button" class="sidebar-action-btn" id="btn-replay" aria-haspopup="dialog">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="6.6" stroke="currentColor" stroke-width="1.5" />
+              <path d="M6 4.8 11.4 8 6 11.2Z" fill="currentColor" />
+            </svg>
+            <span id="btn-replay-label"></span>
+          </button>
           <button type="button" class="sidebar-action-btn refresh-all-btn" id="btn-refresh-all">
             <svg viewBox="0 0 16 16" width="13" height="13" fill="none" aria-hidden="true">
               <path d="M13.2 8A5.2 5.2 0 1 1 11.7 4.3M13.2 2.5v2.4h-2.4" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" />
@@ -431,6 +496,18 @@
                 <img class="share-mini-icon share-mini-icon-commandcode" src="./icons/commandcode-color.svg" width="13" height="13" alt="" />
                 <span class="share-seg-label">Cmd</span>
               </button>
+              <button type="button" class="share-seg-btn" data-share-scope="workbuddy" title="WorkBuddy" aria-label="WorkBuddy" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-workbuddy" src="./icons/workbuddy-color.png" width="13" height="13" alt="" />
+                <span class="share-seg-label">Work</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-share-scope="doubaowork" title="Doubao Work" aria-label="Doubao Work" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-doubaowork" src="./icons/doubaowork-color.png" width="13" height="13" alt="" />
+                <span class="share-seg-label">Doubao</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-share-scope="dsh" title="DeepSeek Harness" aria-label="DeepSeek Harness" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-dsh" src="./icons/dsh-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">DSH</span>
+              </button>
             </div>
 
             <div class="share-seg share-seg-range" id="share-range-seg" role="radiogroup" aria-label="Time Window">
@@ -545,6 +622,18 @@
                 <img class="share-mini-icon share-mini-icon-commandcode" src="./icons/commandcode-color.svg" width="13" height="13" alt="" />
                 <span class="share-seg-label">Cmd</span>
               </button>
+              <button type="button" class="share-seg-btn" data-req-scope="workbuddy" title="WorkBuddy" aria-label="WorkBuddy" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-workbuddy" src="./icons/workbuddy-color.png" width="13" height="13" alt="" />
+                <span class="share-seg-label">Work</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-req-scope="doubaowork" title="Doubao Work" aria-label="Doubao Work" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-doubaowork" src="./icons/doubaowork-color.png" width="13" height="13" alt="" />
+                <span class="share-seg-label">Doubao</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-req-scope="dsh" title="DeepSeek Harness" aria-label="DeepSeek Harness" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-dsh" src="./icons/dsh-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">DSH</span>
+              </button>
             </div>
 
             <div class="share-seg share-seg-range req-seg-range" id="req-range-seg" role="radiogroup" aria-label="Time Range">
@@ -637,11 +726,16 @@
                       <div class="select-wrap">
                         <select id="opt-refresh-policy" class="settings-select" aria-labelledby="lbl-refresh">
                           <optgroup id="optgrp-refresh-random" label="Smart Jitter">
+                            <option value="random:rapid" id="opt-refresh-random-rapid"></option>
+                            <option value="random:quick" id="opt-refresh-random-quick"></option>
                             <option value="random:active" id="opt-refresh-random-active"></option>
-                            <option value="random:balanced" id="opt-refresh-random-balanced"></option>
+                            <option value="random:balanced" id="opt-refresh-random-balanced" selected></option>
                             <option value="random:relaxed" id="opt-refresh-random-relaxed"></option>
                           </optgroup>
                           <optgroup id="optgrp-refresh-fixed" label="Fixed Interval">
+                            <option value="fixed:2" id="opt-refresh-fixed-2"></option>
+                            <option value="fixed:5" id="opt-refresh-fixed-5"></option>
+                            <option value="fixed:10" id="opt-refresh-fixed-10"></option>
                             <option value="fixed:15" id="opt-refresh-fixed-15"></option>
                             <option value="fixed:30" id="opt-refresh-fixed-30"></option>
                             <option value="fixed:60" id="opt-refresh-fixed-60"></option>
@@ -871,6 +965,21 @@
                       <span>Command Code</span>
                       <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
                     </button>
+                    <button type="button" class="prov-vis-chip active" data-vis-provider="workbuddy" aria-pressed="true">
+                      <img class="cli-mini-logo" src="./icons/workbuddy-color.png" width="13" height="13" alt="" />
+                      <span>WorkBuddy</span>
+                      <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
+                    <button type="button" class="prov-vis-chip active" data-vis-provider="doubaowork" aria-pressed="true">
+                      <img class="cli-mini-logo" src="./icons/doubaowork-color.png" width="13" height="13" alt="" />
+                      <span>Doubao Work</span>
+                      <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
+                    <button type="button" class="prov-vis-chip active" data-vis-provider="dsh" aria-pressed="true">
+                      <img class="cli-mini-logo" src="./icons/dsh-color.svg" width="13" height="13" alt="" />
+                      <span>DeepSeek Harness</span>
+                      <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1016,6 +1125,42 @@
                         <button type="button" class="cli-install-link hidden" id="cli-install-commandcode" data-install-provider="commandcode"></button>
                       </div>
                     </div>
+                    <div class="cli-path-item">
+                      <span class="cli-path-name">
+                        <img class="cli-mini-logo" src="./icons/workbuddy-color.png" width="13" height="13" alt="" />
+                        <span class="prov-dot" id="cli-dot-workbuddy"></span>
+                        <span>WorkBuddy</span>
+                      </span>
+                      <span class="desktop-log-hint">~/.workbuddy</span>
+                      <div class="cli-path-status-cell">
+                        <span class="cli-path-detected" id="cli-status-workbuddy"></span>
+                        <button type="button" class="cli-install-link hidden" id="cli-install-workbuddy" data-install-provider="workbuddy"></button>
+                      </div>
+                    </div>
+                    <div class="cli-path-item">
+                      <span class="cli-path-name">
+                        <img class="cli-mini-logo" src="./icons/doubaowork-color.png" width="13" height="13" alt="" />
+                        <span class="prov-dot" id="cli-dot-doubaowork"></span>
+                        <span>Doubao Work</span>
+                      </span>
+                      <span class="desktop-log-hint">DoubaoWork / IndexedDB</span>
+                      <div class="cli-path-status-cell">
+                        <span class="cli-path-detected" id="cli-status-doubaowork"></span>
+                        <button type="button" class="cli-install-link hidden" id="cli-install-doubaowork" data-install-provider="doubaowork"></button>
+                      </div>
+                    </div>
+                    <div class="cli-path-item">
+                      <span class="cli-path-name">
+                        <img class="cli-mini-logo" src="./icons/dsh-color.svg" width="13" height="13" alt="" />
+                        <span class="prov-dot" id="cli-dot-dsh"></span>
+                        <span>dsh</span>
+                      </span>
+                      <input type="text" class="cli-path-input" id="opt-dsh-path" spellcheck="false" autocomplete="off" />
+                      <div class="cli-path-status-cell">
+                        <span class="cli-path-detected" id="cli-status-dsh"></span>
+                        <button type="button" class="cli-install-link hidden" id="cli-install-dsh" data-install-provider="dsh"></button>
+                      </div>
+                    </div>
                   </div>
                   <div class="disclosure-actions">
                     <button type="button" class="pill-btn-dark pill-btn-sm" id="btn-save-paths"></button>
@@ -1029,7 +1174,7 @@
                     <div class="settings-row-copy">
                       <div class="settings-title-inline">
                         <span class="settings-row-title" id="lbl-updates"></span>
-                        <span class="chip-muted" id="badge-update-version">v0.1.15</span>
+                        <span class="chip-muted" id="badge-update-version">v0.1.17</span>
                       </div>
                       <span class="update-status-text" id="update-status-text"></span>
                     </div>
@@ -1132,7 +1277,7 @@
                 </svg>
                 <span>GitHub</span>
               </button>
-              <span class="settings-footer-meta" id="settings-footer-meta">v0.1.15 · Zero-OAuth</span>
+              <span class="settings-footer-meta" id="settings-footer-meta">v0.1.17 · Zero-OAuth</span>
             </div>
             <div class="settings-footer-right">
               <button type="button" class="pill-btn-light pill-btn-sm" id="btn-back"></button>
@@ -1187,7 +1332,76 @@
       </div>
     </div>
 
+    <dialog id="replay-dialog" aria-labelledby="replay-title">
+      <header>
+        <img src="./replay/vibebar.png" alt="" width="25" height="25" />
+        <h2 id="replay-title">VibeBar Replay</h2>
+        <button type="button" id="replay-back" hidden></button>
+        <button type="button" id="replay-close">×</button>
+      </header>
+      <section id="replay-setup">
+        <div id="replay-cover">
+          <div id="replay-orbit"></div>
+          <strong id="replay-cover-year"></strong>
+          <span>AI CODING &nbsp; / &nbsp; REPLAY</span>
+        </div>
+        <form id="replay-options">
+          <label class="replay-line"><b id="replay-year-label"></b><select id="replay-year"></select></label>
+          <fieldset>
+            <legend id="replay-sources-label"></legend>
+            <div id="replay-sources"></div>
+          </fieldset>
+          <label class="replay-toggle"><input id="replay-stories" type="checkbox" /><span id="replay-stories-label"></span></label>
+          <p id="replay-consent"></p>
+          <button type="submit" class="replay-primary" id="replay-build"></button>
+        </form>
+      </section>
+      <section id="replay-result" hidden>
+        <div id="replay-player">
+          <div id="replay-screen"></div>
+          <div class="replay-controls">
+            <button id="replay-play" type="button"></button>
+            <input id="replay-seek" type="range" min="0" step="0.01" value="0" />
+            <span id="replay-clock"></span>
+          </div>
+        </div>
+        <div id="replay-panel">
+          <div id="replay-summary"></div>
+          <button type="button" id="replay-ranking"></button>
+          <details id="replay-details">
+            <summary id="replay-details-title"></summary>
+            <div id="replay-breakdown"></div>
+          </details>
+          <fieldset id="replay-format">
+            <label>
+              <input id="replay-wide" name="replay-format" type="radio" value="wide" checked />
+              <span id="replay-wide-label"></span>
+            </label>
+            <label>
+              <input id="replay-portrait" name="replay-format" type="radio" value="portrait" />
+              <span id="replay-portrait-label"></span>
+            </label>
+          </fieldset>
+          <label class="replay-toggle"><input id="replay-cost" type="checkbox" /><span id="replay-cost-label"></span></label>
+          <button type="button" class="replay-primary" id="replay-save"></button>
+        </div>
+      </section>
+      <footer id="replay-footer" hidden>
+        <span id="replay-status" role="status" aria-live="polite"></span>
+        <button type="button" id="replay-reveal" hidden>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v2M3 19l3-8h17l-3 8a1.5 1.5 0 0 1-1.5 1H4.4A1.4 1.4 0 0 1 3 19Z"/>
+          </svg>
+          <span id="replay-reveal-label"></span>
+        </button>
+        <button type="button" id="replay-cancel" hidden></button>
+      </footer>
+    </dialog>
+
     <script src="./share-card.js"></script>
+    <script src="./replay-film.js"></script>
+    <script src="./replay.js"></script>
+    <script src="./wallets.js"></script>
     <script src="./app.js"></script>
   </body>
 </html>

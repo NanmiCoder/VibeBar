@@ -115,6 +115,9 @@ const ALL_PROXY_ENV_KEYS_INJECT_ORDER: [&str; 2] = ["all_proxy", "ALL_PROXY"];
 
 impl CliProxyPlan {
     pub fn apply_to_pty_command(&self, cmd: &mut CommandBuilder) {
+        #[cfg(target_os = "linux")]
+        crate::linux_env::prepare_pty(cmd);
+
         match &self.action {
             CliProxyAction::KeepInherited => {}
             CliProxyAction::SanitizeProxyEnv {
@@ -161,6 +164,9 @@ impl CliProxyPlan {
     }
 
     pub fn apply_to_std_command(&self, cmd: &mut Command) {
+        #[cfg(target_os = "linux")]
+        crate::linux_env::prepare_command(cmd);
+
         match &self.action {
             CliProxyAction::KeepInherited => {}
             CliProxyAction::SanitizeProxyEnv {

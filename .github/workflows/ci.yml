@@ -37,7 +37,8 @@ jobs:
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf \
+            dbus-x11 xvfb xauth openbox wmctrl xdotool x11-utils libglib2.0-bin python3-dbus python3-gi
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -53,6 +54,12 @@ jobs:
         working-directory: src-tauri
         run: cargo check --locked --all-targets
 
+      - name: Smoke test Linux desktop with and without a tray host
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --manifest-path src-tauri/Cargo.toml
+          bash scripts/ci-linux-smoke.sh
+
   rust-lint:
     name: Rust Clippy · Linux
     runs-on: ubuntu-22.04
@@ -64,7 +71,7 @@ jobs:
       - name: Install Linux Tauri dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -120,7 +127,17 @@ jobs:
           fi
 
       - name: Run headless Chromium UI E2E suite
+        env:
+          VIBEBAR_SCREENSHOT_DIR: ${{ runner.temp }}/vibebar-ui
         run: npm --prefix tests/e2e test
+
+      - name: Save Linux settings screenshots for review
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-settings
+          path: ${{ runner.temp }}/vibebar-ui/*.png
+          retention-days: 14
 
   rust-coverage:
     name: Rust Coverage (Advisory)
@@ -135,7 +152,7 @@ jobs:
       - name: Install Linux Tauri dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
       - uses: dtolnay/rust-toolchain@stable
         with:

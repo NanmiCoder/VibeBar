@@ -74,9 +74,9 @@ pub fn desktop_collection_behavior(existing: usize) -> usize {
 /// mode (`hide_dock_icon == true`, running as `ActivationPolicy::Accessory` without a Dock icon).
 ///
 /// Always clears mutually exclusive AppKit flags first to guarantee no `NSInvalidArgumentException`:
-/// - `CanJoinAllSpaces` (clears `MoveToActiveSpace`): never traps the window on Space 1 when
-///   running without a Dock icon.
-/// - `Transient` (clears `Managed`, `Stationary`): floats cleanly across Spaces.
+/// - Only pinned windows join all Spaces. Otherwise move on activation so a covered window
+///   stays on its desktop when another app enters full screen (#26).
+/// - `Transient` (clears `Managed`, `Stationary`): hides the window in Mission Control.
 /// - `IgnoresCycle` (clears `ParticipatesInCycle`): excludes utility window from Cmd+` cycling.
 /// - `FullScreenAuxiliary` (clears `FullScreenPrimary`, `FullScreenNone`): allows surfacing over
 ///   native fullscreen Spaces without kicking the user back to Desktop 1.
@@ -84,8 +84,9 @@ pub fn desktop_collection_behavior(existing: usize) -> usize {
 /// - `CanJoinAllApplications` (clears `Primary`, `Auxiliary`): allows joining other apps' Stage Manager
 ///   sets and fullscreen Spaces on macOS 13+.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn popover_collection_behavior(existing: usize) -> usize {
-    let conflicting = BEHAVIOR_MOVE_TO_ACTIVE_SPACE
+pub fn popover_collection_behavior(existing: usize, pinned: bool) -> usize {
+    let conflicting = BEHAVIOR_CAN_JOIN_ALL_SPACES
+        | BEHAVIOR_MOVE_TO_ACTIVE_SPACE
         | BEHAVIOR_MANAGED
         | BEHAVIOR_STATIONARY
         | BEHAVIOR_PARTICIPATES_IN_CYCLE
@@ -95,7 +96,12 @@ pub fn popover_collection_behavior(existing: usize) -> usize {
         | BEHAVIOR_PRIMARY
         | BEHAVIOR_AUXILIARY;
 
-    let desired = BEHAVIOR_CAN_JOIN_ALL_SPACES
+    let space_behavior = if pinned {
+        BEHAVIOR_CAN_JOIN_ALL_SPACES
+    } else {
+        BEHAVIOR_MOVE_TO_ACTIVE_SPACE
+    };
+    let desired = space_behavior
         | BEHAVIOR_TRANSIENT
         | BEHAVIOR_IGNORES_CYCLE
         | BEHAVIOR_FULL_SCREEN_AUXILIARY
@@ -186,35 +192,25 @@ pub fn decide_tray_toggle(
     TrayToggleAction::Reveal
 }
 
-/// Compute a centered top-left logical position inside `work_area`, clamped to keep a `margin`
-/// inside the monitor work area when the window is nearly as large as the screen.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn compute_centered_logical_position(
-    win_logical_size: (f64, f64),
-    work_area: LogicalRect,
-    margin: f64,
-) -> (f64, f64) {
-    let (win_w, win_h) = win_logical_size;
-    let raw_x = work_area.x + (work_area.width - win_w) * 0.5;
-    let raw_y = work_area.y + (work_area.height - win_h) * 0.5;
+#[cfg(any(target_os = "macos", test))]
+struct MainWindowRevealPlan {
+    detach: bool,
+    anchor: bool,
+}
 
-    let min_x = work_area.x + margin;
-    let max_x = work_area.x + work_area.width - win_w - margin;
-    let x = if max_x >= min_x {
-        raw_x.clamp(min_x, max_x)
-    } else {
-        work_area.x
-    };
-
-    let min_y = work_area.y + margin;
-    let max_y = work_area.y + work_area.height - win_h - margin;
-    let y = if max_y >= min_y {
-        raw_y.clamp(min_y, max_y)
-    } else {
-        work_area.y
-    };
-
-    (x.round(), y.round())
+/// Decide both actions before orderOut temporarily hides an open window on another Space.
+#[cfg(any(target_os = "macos", test))]
+fn main_window_reveal_plan(
+    placed_on_screen: bool,
+    visible: bool,
+    on_active_space: bool,
+    minimized: bool,
+    pinned: bool,
+) -> MainWindowRevealPlan {
+    MainWindowRevealPlan {
+        detach: visible && !on_active_space,
+        anchor: !placed_on_screen || (!visible && !minimized && !pinned),
+    }
 }
 
 /// Axis-aligned rectangle in macOS top-left global logical coordinates (points).
@@ -529,7 +525,7 @@ mod platform {
     fn apply_main_window_behavior(ns_window: &NSWindow, hide_dock_icon: bool, pinned: bool) {
         let current = ns_window.collectionBehavior().bits();
         let target_bits = if hide_dock_icon {
-            popover_collection_behavior(current)
+            popover_collection_behavior(current, pinned)
         } else {
             desktop_collection_behavior(current)
         };
@@ -591,18 +587,27 @@ mod platform {
         query_with_ns_window(window, true, |ns_window, _mtm| ns_window.isOnActiveSpace())
     }
 
-    /// Re-apply collection behavior & window level, and detach from any stale Space before repositioning.
+    /// Detach from a stale Space and return whether to position the window below the menu bar.
     pub fn prepare_main_window_for_active_space(
         window: &WebviewWindow,
         hide_dock_icon: bool,
         pinned: bool,
-    ) {
-        query_with_ns_window(window, (), move |ns_window, _mtm| {
+        placed_on_screen: bool,
+    ) -> bool {
+        query_with_ns_window(window, !placed_on_screen, move |ns_window, _mtm| {
             apply_main_window_behavior(ns_window, hide_dock_icon, pinned);
-            if ns_window.isVisible() && !ns_window.isOnActiveSpace() {
+            let plan = main_window_reveal_plan(
+                placed_on_screen,
+                ns_window.isVisible(),
+                ns_window.isOnActiveSpace(),
+                ns_window.isMiniaturized(),
+                pinned,
+            );
+            if plan.detach {
                 ns_window.orderOut(None);
             }
-        });
+            plan.anchor
+        })
     }
 
     /// Reveal and focus the main window cleanly on the current active Space without triggering
@@ -734,7 +739,9 @@ mod platform {
         _window: &WebviewWindow,
         _hide_dock_icon: bool,
         _pinned: bool,
-    ) {
+        placed_on_screen: bool,
+    ) -> bool {
+        !placed_on_screen
     }
 
     pub fn reveal_main_window_native(
@@ -820,7 +827,7 @@ mod tests {
 
     #[test]
     fn desktop_collection_behavior_sets_managed_flags_and_clears_popover_flags() {
-        let popover_existing = popover_collection_behavior(0);
+        let popover_existing = popover_collection_behavior(0, true);
         let result = desktop_collection_behavior(popover_existing);
 
         assert_ne!(result & BEHAVIOR_MOVE_TO_ACTIVE_SPACE, 0);
@@ -846,7 +853,21 @@ mod tests {
     }
 
     #[test]
-    fn popover_collection_behavior_sets_multi_space_flags_and_clears_conflicts() {
+    fn unpinned_popover_moves_on_activation_instead_of_following_other_apps_into_fullscreen() {
+        let pinned = popover_collection_behavior(0, true);
+        for existing in [0, desktop_collection_behavior(0), pinned] {
+            let result = popover_collection_behavior(existing, false);
+            assert_eq!(result & BEHAVIOR_CAN_JOIN_ALL_SPACES, 0);
+            assert_ne!(result & BEHAVIOR_MOVE_TO_ACTIVE_SPACE, 0);
+            // An explicit menu-bar click can still reveal the window over fullscreen content.
+            assert_ne!(result & BEHAVIOR_FULL_SCREEN_AUXILIARY, 0);
+            assert_eq!(popover_collection_behavior(result, false), result);
+            assert_eq!(popover_collection_behavior(result, true), pinned);
+        }
+    }
+
+    #[test]
+    fn pinned_popover_sets_multi_space_flags_and_clears_conflicts() {
         let conflicting_existing = BEHAVIOR_MOVE_TO_ACTIVE_SPACE
             | BEHAVIOR_MANAGED
             | BEHAVIOR_STATIONARY
@@ -857,7 +878,7 @@ mod tests {
             | BEHAVIOR_PRIMARY
             | BEHAVIOR_AUXILIARY;
 
-        let result = popover_collection_behavior(conflicting_existing);
+        let result = popover_collection_behavior(conflicting_existing, true);
 
         assert_ne!(result & BEHAVIOR_CAN_JOIN_ALL_SPACES, 0);
         assert_ne!(result & BEHAVIOR_TRANSIENT, 0);
@@ -878,7 +899,7 @@ mod tests {
         assert_eq!(result & BEHAVIOR_AUXILIARY, 0);
 
         // Idempotent when applied repeatedly.
-        assert_eq!(popover_collection_behavior(result), result);
+        assert_eq!(popover_collection_behavior(result, true), result);
     }
 
     #[test]
@@ -1004,22 +1025,61 @@ mod tests {
     }
 
     #[test]
-    fn centered_logical_position_centers_and_clamps_within_work_area() {
+    fn moving_an_open_window_between_spaces_preserves_its_manual_position() {
+        let other_space = main_window_reveal_plan(true, true, false, false, false);
+        assert!(other_space.detach);
+        assert!(!other_space.anchor);
+
+        let hidden = main_window_reveal_plan(true, false, false, false, false);
+        assert!(!hidden.detach);
+        assert!(hidden.anchor);
+
+        let disconnected = main_window_reveal_plan(false, true, false, false, false);
+        assert!(disconnected.detach);
+        assert!(disconnected.anchor);
+    }
+
+    #[test]
+    fn main_window_anchors_on_open_but_keeps_manual_positions_on_focus_and_restore() {
+        let plan = |placed, visible, minimized, pinned| {
+            main_window_reveal_plan(placed, visible, true, minimized, pinned)
+        };
+        assert!(plan(false, false, false, false).anchor);
+        assert!(plan(true, false, false, false).anchor);
+        let focused = plan(true, true, false, false);
+        assert!(!focused.detach);
+        assert!(!focused.anchor);
+        assert!(!plan(true, false, true, false).anchor);
+        assert!(!plan(true, false, false, true).anchor);
+        // An initial launch or disconnected display wins even when pinned.
+        assert!(plan(false, true, false, true).anchor);
+    }
+
+    #[test]
+    fn main_window_opens_under_status_item_and_stays_inside_work_area() {
         let area = LogicalRect {
             x: 0.0,
             y: 37.0,
             width: 1512.0,
             height: 945.0,
         };
-        assert_eq!(
-            compute_centered_logical_position((984.0, 584.0), area, 12.0),
-            (264.0, 218.0)
-        );
-        // Oversized window clamps cleanly to top-left of work area.
-        assert_eq!(
-            compute_centered_logical_position((1600.0, 1000.0), area, 12.0),
-            (0.0, 37.0)
-        );
+        let tray = LogicalRect {
+            x: 870.0,
+            y: 0.0,
+            width: 60.0,
+            height: 37.0,
+        };
+        let anchor = |x| {
+            compute_popover_logical_position(
+                LogicalRect { x, ..tray },
+                (984.0, 584.0),
+                Some(area),
+                8.0,
+            )
+        };
+        assert_eq!(anchor(tray.x), (408.0, 45.0));
+        assert_eq!(anchor(1450.0), (520.0, 45.0));
+        assert_eq!(anchor(0.0), (8.0, 45.0));
     }
 
     #[test]

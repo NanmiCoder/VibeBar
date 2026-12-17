@@ -9,12 +9,14 @@ pub const REFRESH_MODE_FIXED: &str = "fixed";
 pub const REFRESH_MODE_LOCAL: &str = "local";
 pub const REFRESH_MODE_MANUAL: &str = "manual";
 
+pub const RANDOM_TIER_RAPID: &str = "rapid";
+pub const RANDOM_TIER_QUICK: &str = "quick";
 pub const RANDOM_TIER_ACTIVE: &str = "active";
 pub const RANDOM_TIER_BALANCED: &str = "balanced";
 pub const RANDOM_TIER_RELAXED: &str = "relaxed";
 
-/// Allowed low-frequency fixed auto-refresh intervals (minutes).
-pub const ALLOWED_FIXED_INTERVALS: &[u32] = &[15, 30, 60];
+/// Fixed auto-refresh intervals (minutes), all above the per-provider cooldown.
+pub const ALLOWED_FIXED_INTERVALS: &[u32] = &[2, 5, 10, 15, 30, 60];
 pub const DEFAULT_FIXED_INTERVAL_MINUTES: u32 = 30;
 
 /// Ceiling for adaptive random backoff (150 minutes = 2.5 hours).
@@ -59,6 +61,8 @@ pub fn normalize_refresh_mode(raw: &str) -> &'static str {
 
 pub fn normalize_random_tier(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
+        "rapid" => RANDOM_TIER_RAPID,
+        "quick" => RANDOM_TIER_QUICK,
         "active" => RANDOM_TIER_ACTIVE,
         "relaxed" => RANDOM_TIER_RELAXED,
         _ => RANDOM_TIER_BALANCED,
@@ -68,6 +72,8 @@ pub fn normalize_random_tier(raw: &str) -> &'static str {
 /// Base (L0) random interval window in seconds for each cadence tier.
 pub fn tier_base_window_secs(tier: &str) -> (u64, u64) {
     match normalize_random_tier(tier) {
+        RANDOM_TIER_RAPID => (2 * 60, 5 * 60),
+        RANDOM_TIER_QUICK => (5 * 60, 10 * 60),
         RANDOM_TIER_ACTIVE => (12 * 60, 24 * 60),
         RANDOM_TIER_RELAXED => (40 * 60, 70 * 60),
         _ => (20 * 60, 40 * 60),
@@ -226,7 +232,7 @@ pub fn lowest_remaining_across_providers<'a>(
 /// Ignores `resets_in` countdown strings so passive time passing counts as idle.
 pub fn quota_usage_changed(prev: &QuotaSnapshot, next: &QuotaSnapshot) -> bool {
     const EPS: f64 = 0.01;
-    if prev.groups.len() != next.groups.len() {
+    if prev.balance != next.balance || prev.groups.len() != next.groups.len() {
         return true;
     }
     for (a, b) in prev.groups.iter().zip(next.groups.iter()) {
@@ -264,6 +270,7 @@ mod tests {
             provider: "antigravity".to_string(),
             source: "official_agy_cli_usage".to_string(),
             agy_binary: "/bin/agy".to_string(),
+            balance: None,
             cli_version: Some("1.5.21".to_string()),
             account: None,
             plan: None,
@@ -287,6 +294,20 @@ mod tests {
                     resets_in: Some("3d".to_string()),
                 }),
             }],
+        }
+    }
+
+    #[test]
+    fn short_tiers_use_their_base_windows_and_back_off_when_idle_or_failing() {
+        for (tier, min, max, idle_max, error_max) in
+            [("rapid", 2, 5, 12, 15), ("quick", 5, 10, 24, 30)]
+        {
+            let base = compute_random_window(tier, 0, 0);
+            assert_eq!((base.min_secs, base.max_secs), (min * 60, max * 60));
+            let idle = compute_random_window(tier, MAX_GRADIENT_LEVEL, 0);
+            assert_eq!(idle.max_secs, idle_max * 60);
+            let failed = compute_random_window(tier, 0, MAX_GRADIENT_LEVEL);
+            assert_eq!(failed.max_secs, error_max * 60);
         }
     }
 
