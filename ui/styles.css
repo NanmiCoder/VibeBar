@@ -6099,7 +6099,9 @@ html[data-theme="dark"] .prov-vis-chip.active {
   gap: 8px;
   min-height: 0;
   flex: 1;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .req-rail {
@@ -6761,7 +6763,8 @@ html[data-theme="dark"] .req-model-select {
 /* Request Log & Model Speed Table Card */
 .req-table-card {
   flex: 1;
-  min-height: 0;
+  /* Leave room for the sticky table header and rows even with two toolbar rows. */
+  min-height: 180px;
   padding: 9px 12px 8px;
   display: flex;
   flex-direction: column;
@@ -7223,6 +7226,16 @@ html[data-theme="dark"] .req-model-select {
 }
 
 @media (max-width: 860px) {
+  /* Keep the range and speed controls intact while the provider list scrolls. */
+  .req-rail {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .req-controls-left,
+  .req-controls-right {
+    justify-content: space-between;
+    margin-left: 0;
+  }
   .req-top-grid {
     grid-template-columns: minmax(220px, 0.95fr) minmax(0, 1.25fr);
     gap: 7px;

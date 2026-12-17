@@ -2066,6 +2066,49 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       await context.close();
     }
   });
+
+  it("keeps request filters and rows reachable across the narrow toolbar breakpoint", async () => {
+    for (const language of ["en", "zh"]) {
+      const { context, page, errors } = await openPage("index.html", { width: 720, height: 440 }, {
+        language, requestTimingGaps: true,
+      });
+      try {
+        await page.click("#nav-requests");
+        await page.click("#req-range-cycle");
+        await page.locator("#req-cycle-scope summary").waitFor();
+        const firstRow = page.locator("#req-table-scroll tbody tr").first();
+        await firstRow.waitFor();
+        for (const width of [720, 860, 861, 984]) {
+          await page.setViewportSize({ width, height: 440 });
+          const clipped = await page.locator(".req-rail").evaluate((rail) => {
+            const bounds = rail.getBoundingClientRect();
+            return ["#req-scope-all", "#req-range-cycle", "#req-mode-decode", "#req-model-select"].filter((id) => {
+              const control = rail.querySelector(id);
+              const rect = control.getBoundingClientRect();
+              const parent = control.parentElement.getBoundingClientRect();
+              return rect.width === 0 || rect.left < Math.max(bounds.left, parent.left) - 1
+                || rect.right > Math.min(bounds.right, parent.right) + 1;
+            });
+          });
+          assert.deepEqual(clipped, [], `${language} request toolbar at ${width}px`);
+          await firstRow.scrollIntoViewIfNeeded();
+          const visible = await firstRow.evaluate((row) => {
+            const rect = row.getBoundingClientRect();
+            const header = row.closest("table").querySelector("thead th").getBoundingClientRect();
+            const pane = row.closest("#view-requests").getBoundingClientRect();
+            const scroller = row.closest("#req-table-scroll").getBoundingClientRect();
+            return rect.top >= Math.max(header.bottom, pane.top) - 1
+              && rect.bottom <= Math.min(scroller.bottom, pane.bottom) + 1;
+          });
+          assert.ok(visible, `${language} request row at ${width}px`);
+        }
+        assert.deepEqual(errors, []);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
   it("opens Replay without scanning, then reports exact annual tokens independently of price coverage", async () => {
     const {context,page,errors} = await openPage("index.html", {width:720,height:440});
     try {
