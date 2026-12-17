@@ -129,6 +129,7 @@ fn fetch_from_home(
     original: &Path,
 ) -> Result<QuotaSnapshot, String> {
     let mut snapshot = QuotaSnapshot {
+        account_observed_since_ms: None,
         provider: PROVIDER_DSH.into(),
         source: LOCAL_SOURCE.into(),
         agy_binary: String::new(),
@@ -284,6 +285,8 @@ impl Sample {
             reasoning_tokens: self.reasoning_tokens,
             total_tokens,
             turns: 1,
+            cache_write_tokens: self.cache_write_tokens,
+            ..Default::default()
         })
     }
 }
@@ -367,21 +370,21 @@ impl ParsedSession {
     }
 }
 
-pub fn parse_file(path: &Path) -> ParsedSession {
-    let Ok(file) = File::open(path) else {
-        return ParsedSession::default();
-    };
+pub(crate) fn try_parse_file(path: &Path) -> io::Result<ParsedSession> {
+    let file = File::open(path)?;
     if path.extension().is_some_and(|ext| ext == "zstd") {
-        let Ok(reader) = zstd::stream::read::Decoder::new(file) else {
-            return ParsedSession::default();
-        };
-        parse(BufReader::new(reader))
+        try_parse(BufReader::new(zstd::stream::read::Decoder::new(file)?))
     } else {
-        parse(BufReader::new(file))
+        try_parse(BufReader::new(file))
     }
 }
 
-fn parse(mut reader: impl BufRead) -> ParsedSession {
+#[cfg(test)]
+fn parse(reader: impl BufRead) -> ParsedSession {
+    try_parse(reader).unwrap()
+}
+
+fn try_parse(mut reader: impl BufRead) -> io::Result<ParsedSession> {
     const LIMIT: u64 = 16 * 1024 * 1024;
     let mut line = Vec::new();
     let mut turns = Vec::new();
@@ -393,12 +396,10 @@ fn parse(mut reader: impl BufRead) -> ParsedSession {
     let mut first_line = true;
     loop {
         line.clear();
-        match reader.by_ref().take(LIMIT).read_until(b'\n', &mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(n) if n as u64 == LIMIT && !line.ends_with(b"\n") => {
-                if reader.skip_until(b'\n').is_err() {
-                    break;
-                }
+        match reader.by_ref().take(LIMIT).read_until(b'\n', &mut line)? {
+            0 => break,
+            n if n as u64 == LIMIT && !line.ends_with(b"\n") => {
+                reader.skip_until(b'\n')?;
                 continue;
             }
             _ => {}
@@ -540,10 +541,10 @@ fn parse(mut reader: impl BufRead) -> ParsedSession {
             inherited_count = turns.len();
         }
     }
-    ParsedSession {
+    Ok(ParsedSession {
         turns,
         inherited_count,
-    }
+    })
 }
 
 pub fn scan_local_usage(cutoff_date: NaiveDate, cutoff: SystemTime) -> (u64, Vec<UsageEvent>) {
@@ -562,7 +563,7 @@ fn scan_sessions(
     let mut events = Vec::new();
     let mut sessions = 0;
     for path in candidates(root, cutoff) {
-        let session = parse_file(&path);
+        let Ok(session) = try_parse_file(&path) else { continue };
         sessions += u64::from(session.latest_own_date().is_some_and(|d| d >= cutoff_date));
         for turn in session.turns {
             if turn.event.local_date >= cutoff_date && seen.insert(turn.id) {
@@ -772,6 +773,8 @@ mod tests {
                 reasoning_tokens: 7,
                 total_tokens: 90,
                 turns: 1,
+                cache_write_tokens: Some(8),
+                ..Default::default()
             }
         );
     }

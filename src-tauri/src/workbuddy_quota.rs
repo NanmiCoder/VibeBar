@@ -6,7 +6,6 @@ use crate::codebuddy_quota::{
 };
 use crate::desktop_usage::{digest, Record, SourceFile};
 use crate::token_usage::TokenTotals;
-use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -42,19 +41,7 @@ impl SessionModels {
 }
 
 fn session_models(db: &Path) -> Option<BTreeMap<String, String>> {
-    // Plain read-only SQLite can still create -wal/-shm next to a closed
-    // WAL-mode DB. Only join an existing live WAL when both sidecars exist.
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let live = db.with_extension("db-wal").is_file() && db.with_extension("db-shm").is_file();
-    let conn = if live {
-        Connection::open_with_flags(db, flags)
-    } else {
-        let uri = crate::token_usage::encode_sqlite_file_uri(&std::path::absolute(db).ok()?)?;
-        Connection::open_with_flags(uri, flags | OpenFlags::SQLITE_OPEN_URI)
-    }
-    .ok()?;
-    conn.busy_timeout(std::time::Duration::from_millis(100))
-        .ok()?;
+    let conn = crate::log_db::open(db).ok()?;
     let mut stmt = conn
         .prepare("SELECT id, model FROM sessions WHERE length(model) BETWEEN 1 AND 200")
         .ok()?;
@@ -136,6 +123,8 @@ fn parse_line(line: &str, fallback_session: &str, models: &SessionModels) -> Opt
             reasoning_tokens: 0,
             total_tokens: input + output,
             turns: 1,
+            cache_write_tokens: Some(count("cache_creation_input_tokens")?.min(input - cached)),
+            ..Default::default()
         }
     } else {
         // An empty message.usage can be a placeholder for the raw response.
@@ -157,7 +146,7 @@ pub fn parse_file(path: &Path, models: &SessionModels) -> Option<Vec<Record>> {
     let mut rows = Vec::new();
     let session = crate::codebuddy_quota::codebuddy_session_key(path);
     let fallback = session.file_name()?.to_string_lossy();
-    while let Some(valid) = crate::request_metrics::read_capped_line(&mut reader, &mut buf) {
+    while let Some(valid) = crate::request_metrics::try_read_capped_line(&mut reader, &mut buf).ok()? {
         if !valid {
             continue;
         }

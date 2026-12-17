@@ -594,6 +594,7 @@ mod tests {
             rows.insert(
                 format!("old/{key}"),
                 IndexedEntry {
+                    parser_version: 0,
                     stamp: vec![],
                     mtime_secs: 1,
                     mtime_nanos: 0,
@@ -602,6 +603,7 @@ mod tests {
                         source: "claude".into(),
                         session_key: key.into(),
                         daily: vec![DailyModelTotals {
+                            message_ids: Vec::new(),
                             local_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
                             model: "claude-sonnet-4-6".into(),
                             totals: TokenTotals {

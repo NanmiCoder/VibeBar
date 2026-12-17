@@ -163,6 +163,7 @@ mod tests {
             reasoning_tokens: 100,
             total_tokens: 3300,
             turns: 1,
+            ..Default::default()
         };
         e.add("codex", "gpt-5.4", &t, CacheWrites::default());
         assert_eq!(
@@ -207,6 +208,7 @@ mod tests {
             reasoning_tokens: 500,
             total_tokens: 11000,
             turns: 1,
+            ..Default::default()
         };
         for (id, expected, long_rates) in [
             ("gpt-6.1-sol", 15_300_000, [4000, 200, 15000, 5000, 5000]),

@@ -1,0 +1,114 @@
+# Optional fallback for maintainers who want to publish signed price snapshots.
+# The desktop app can refresh public price documents without this workflow.
+# To opt in, review the signing steps, configure the release signing secrets,
+# and copy this file to .github/workflows/pricing-feed.yml on the default branch.
+name: Model pricing feed
+
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pricing-feed
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event_name == 'schedule' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PRICE_TAG: pricing-feed
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test the parsers and signature verifier offline
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y minisign
+          python3 -B scripts/test-api-prices.py
+      - name: Verify price history, falling back to the last signed backup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VIBEBAR_UPDATER_PUBKEY: ${{ secrets.VIBEBAR_UPDATER_PUBKEY }}
+        run: |
+          mkdir -p price-data
+          if gh release view "$PRICE_TAG" --json assets --jq '.assets[].name' >price-data/assets 2>price-data/release.txt; then
+            for asset in api-prices.json api-prices.previous.json; do
+              grep -Fxq "$asset" price-data/assets || continue
+              gh release download "$PRICE_TAG" --pattern "$asset" --output "price-data/old-$asset"
+              if python3 scripts/verify-api-prices.py "price-data/old-$asset" --output price-data/previous.json; then
+                if [ "$asset" = api-prices.json ]; then
+                  cp "price-data/old-$asset" price-data/api-prices.previous.json
+                else
+                  echo "::warning::Using the verified backup price feed."
+                fi
+                break
+              fi
+            done
+            test -s price-data/previous.json || { echo "::error::No verified previous history"; exit 1; }
+          elif grep -qi 'release not found' price-data/release.txt; then
+            cp src-tauri/src/api-prices-bundled.json price-data/previous.json
+            touch price-data/first-release
+          else
+            cat price-data/release.txt >&2
+            exit 1
+          fi
+      - name: Check official price pages
+        run: python3 scripts/collect-api-prices.py --previous price-data/previous.json --output price-data/prices.payload
+      - name: Sign the data with the updater key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::Configure TAURI_SIGNING_PRIVATE_KEY before publishing price updates."
+            exit 1
+          fi
+          npx --yes --package @tauri-apps/cli@2.12.0 tauri signer sign price-data/prices.payload
+      - name: Verify the new envelope with the desktop application key
+        env:
+          VIBEBAR_UPDATER_PUBKEY: ${{ secrets.VIBEBAR_UPDATER_PUBKEY }}
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import json
+          target = Path("price-data")
+          envelope = {
+              "payload": (target / "prices.payload").read_text(encoding="utf-8"),
+              "signature": (target / "prices.payload.sig").read_text(encoding="utf-8").strip(),
+          }
+          (target / "api-prices.json").write_text(json.dumps(envelope, ensure_ascii=False), encoding="utf-8")
+          PY
+          python3 scripts/verify-api-prices.py price-data/api-prices.json --output price-data/verified.payload
+          cmp price-data/prices.payload price-data/verified.payload
+      - name: Preserve signed intraday observations separately from the v1 daily table
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-prices-${{ github.run_id }}-${{ github.run_attempt }}
+          path: price-data/api-prices.json
+          if-no-files-found: error
+      - name: Publish the price feed without changing the latest app release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f price-data/first-release ]; then
+            # Never overwrite the backup when recovering from it.
+            if [ -f price-data/api-prices.previous.json ]; then
+              gh release upload "$PRICE_TAG" price-data/api-prices.previous.json --clobber
+              gh release download "$PRICE_TAG" --pattern api-prices.previous.json --output price-data/check-backup.json
+              cmp price-data/api-prices.previous.json price-data/check-backup.json
+            fi
+            gh release upload "$PRICE_TAG" price-data/api-prices.json --clobber
+          else
+            cp price-data/api-prices.json price-data/api-prices.previous.json
+            gh release create "$PRICE_TAG" price-data/api-prices.json price-data/api-prices.previous.json \
+              --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Model pricing data" --notes "Signed pricing data for VibeBar."
+          fi

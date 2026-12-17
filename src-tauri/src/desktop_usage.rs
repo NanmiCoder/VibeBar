@@ -135,6 +135,7 @@ impl Roots {
             .detected_path(provider)
             .ok_or_else(|| format!("No local {provider} desktop logs found"))?;
         Ok(QuotaSnapshot {
+            account_observed_since_ms: None,
             provider: provider.into(),
             source: format!("{provider}_desktop_local"),
             agy_binary: path.to_string_lossy().into_owned(),
@@ -816,6 +817,37 @@ mod tests {
         assert_eq!(upgraded.last_30d.workbuddy.total_tokens, 100);
         assert_eq!(upgraded.last_30d.codebuddy.total_tokens, 20);
         assert_eq!(upgraded.last_30d.totals.total_tokens, 120);
+    }
+
+    #[test]
+    fn workbuddy_migration_counts_an_aliased_transcript_once_and_keeps_write_prices() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let projects = home.join(".workbuddy/projects");
+        let proj = projects.join("p");
+        fs::create_dir_all(&proj).unwrap();
+        let t = json!({"id":"m","sessionId":"s","timestamp":Utc::now().timestamp_millis(),
+            "type":"message","providerData":{"model":"claude-opus-5-5"},
+            "message":{"usage":{"input_tokens":90,"cache_creation_input_tokens":20,"output_tokens":10}}});
+        aged_write(&proj.join("s.jsonl"), t.to_string(), 30);
+        let mut old = ScanRoots::under_home(home);
+        old.codebuddy_projects_dirs.push(projects);
+        old.desktop.workbuddy = None;
+        let path = home.join("requests.sqlite");
+        let old_report = RequestMetricsManager::with_config(path.clone(), old)
+            .query(&RequestMetricsQuery::default()).unwrap();
+        assert_eq!(old_report.total_rows, 1);
+        // The upstream table predates the cache-write column.
+        Connection::open(&path).unwrap().execute_batch(
+            "ALTER TABLE workbuddy_candidates DROP COLUMN cache_write_tokens;
+             UPDATE file_sync_state SET parser_version = 2;"
+        ).unwrap();
+        let requests = query(home, "all");
+        let summary = index(home).local_token_usage(None, true).0.last_7d;
+        assert_eq!(requests.total_rows, 1);
+        assert_eq!(requests.rows[0].provider, "workbuddy");
+        assert!(requests.summary.api_estimate.cache_write_nanos > 0);
+        assert_eq!(summary.totals.api_estimate, requests.summary.api_estimate);
     }
 
     #[test]

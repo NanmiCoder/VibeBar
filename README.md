@@ -117,7 +117,7 @@ Choose **Year in review** in the sidebar, pick a year and sources, then select *
 
 ## How VibeBar Queries Each Provider
 
-VibeBar **never** sends HTTP requests to any AI provider and **never** reads your OS Keychain, API keys, or OAuth tokens. Live quota is queried strictly through each **unmodified official local CLI**, paired with **pure offline local log scanning** for token and cache-hit analytics:
+VibeBar does not call model or account APIs or read your OS Keychain, API keys, or OAuth tokens. Live quota is queried strictly through each **unmodified official local CLI**, paired with **pure offline local log scanning** for token and cache-hit analytics:
 
 | Provider | Official CLI | Live Quota Query Method (Zero-OAuth) | Offline Local Token Log Source (Read-Only) |
 |---|---|---|---|
@@ -190,7 +190,11 @@ When Harness omits cache details, VibeBar keeps the model’s reported token tot
   <img src="./assets/readme/comparison.svg" width="100%" alt="Comparison between risky direct OAuth quota trackers and VibeBar running unmodified official CLIs locally">
 </p>
 
-Third-party quota tools that extract personal OAuth tokens from your OS Keychain and embed official client secrets to poll private AI endpoints directly risk violating provider Terms of Service. **VibeBar is auditable by inspection:** open [`src-tauri/src/`](./src-tauri/src/) — there is **zero Keychain/credential reading** and **zero HTTP requests to any AI vendor**. The only optional network module (`updater.rs` + `tauri-plugin-updater`) exclusively checks and downloads Ed25519-signed VibeBar binaries from GitHub Releases.
+**Model rankings** follow the provider selected in the sidebar. Select **All models** beside the title or in the **Models and prices** menu to see models used across providers for the selected range. Select **Total API est.** to expand totals by pricing vendor. The tags on model rows identify the calling CLI. Sort by tokens or API estimate in descending order. VibeBar remembers the selection. Estimates are ranked within each currency, with partial prices sorted by their known amount and unpriced models last. Ranking filters work independently of Overview. **Cycle** uses the longest known window for each quota pool and counts each matching request once across overlapping pools. Hover over the cycle summary for the individual time ranges. Expired windows, windows without known bounds and API accounts are excluded. For API usage, choose Today, 7D, 30D or 180D.
+
+**Model and price updates** run about 30 seconds after startup and every three hours while VibeBar is open. In **Settings → CLIs & Updates → Models and prices**, use **Update all** or expand **Update by provider**. On the model leaderboard the refresh icon checks all providers and its arrow selects one.
+
+[The updater](./src-tauri/src/updater.rs) fetches [allowlisted public price documents](./src-tauri/src/api_pricing/documents.rs) over HTTPS. It sends no usage data, credentials or prompts. A failed check keeps existing rates. Qoder, CodeBuddy and TRAE are reference-only until comparable per-token rates can be verified. Maintainers can use the [optional workflow example](./scripts/examples/pricing-feed.yml) to publish a signed fallback price list on GitHub Releases. API estimates use documented token rates and do not represent subscription charges.
 
 ---
 
@@ -271,7 +275,7 @@ cargo tauri build --target x86_64-unknown-linux-gnu --bundles deb,appimage
 | **Alternative modes** | Random (`Rapid 2–5m` / `Quick 5–10m` / `Active 12–24m` / `Relaxed 40–70m`), Fixed (`2m` / `5m` / `10m` / `15m` / `30m` / `60m`), or Manual (`0` wakeups) | A wall-clock `Condvar` scheduler respects each provider’s cooldown |
 | **Cooldown debounce** | `10s` manual / `60s` auto | Prevents accidental double-click storms |
 | **Incremental log scanner** | File-level `(mtime, size)` index · 4 workers max · `150s` TTL | Zero re-parsing of unchanged historical sessions, zero idle disk writes, 0ms idle tray checks |
-| **Credential &amp; AI network access** | None | Never touches Keychain, Secret Service, API keys, or OAuth files; never calls AI provider endpoints |
+| **Credential &amp; AI network access** | None | Never touches Keychain, Secret Service, API keys, or OAuth files; never calls model or account APIs |
 | **Signed online updates** | Optional · GitHub Releases only | Ed25519 signature verified against embedded public key; supports OS system proxy, custom proxy, or direct |
 | **Local state** | `~/.config/vibebar/` | Stores only `settings.json`, quota/heatmap caches, and `token-index-v1.json.zst` (no credentials) |
 

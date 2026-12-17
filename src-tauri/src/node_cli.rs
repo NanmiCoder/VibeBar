@@ -4,13 +4,12 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::cli_guard::{is_executable_file, ProbeChild};
 
 const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 const PIPE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
@@ -30,31 +29,6 @@ fn expand_tilde(raw: &str) -> PathBuf {
         }
     }
     PathBuf::from(trimmed)
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path)
-            .map(|meta| (meta.permissions().mode() & 0o111) != 0)
-            .unwrap_or(false)
-    }
-    #[cfg(windows)]
-    {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase());
-        matches!(ext.as_deref(), Some("exe" | "cmd" | "bat" | "com"))
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        true
-    }
 }
 
 fn find_in_path(binary_name: &str) -> Option<PathBuf> {
@@ -272,60 +246,6 @@ fn strip_socks_proxies_from_command(cmd: &mut Command) {
     }
 }
 
-struct ChildGuard {
-    child: Child,
-    #[cfg_attr(not(any(unix, windows)), allow(dead_code))]
-    pid: u32,
-}
-
-impl ChildGuard {
-    fn new(child: Child) -> Self {
-        let pid = child.id();
-        Self { child, pid }
-    }
-
-    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
-        self.child.try_wait()
-    }
-
-    fn force_kill_process_group(&self) {
-        #[cfg(windows)]
-        if self.pid > 0 {
-            use std::os::windows::process::CommandExt;
-            let _ = Command::new("taskkill")
-                .args(["/PID", &self.pid.to_string(), "/T", "/F"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-        }
-        #[cfg(unix)]
-        if self.pid > 1 {
-            unsafe {
-                libc::kill(-(self.pid as i32), libc::SIGKILL);
-            }
-        }
-    }
-
-    fn force_kill(&mut self) {
-        #[cfg(windows)]
-        self.force_kill_process_group();
-        let _ = self.child.kill();
-        #[cfg(unix)]
-        self.force_kill_process_group();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            self.force_kill();
-        }
-    }
-}
-
 struct PipeCapture {
     buf: Arc<Mutex<Vec<u8>>>,
     eof_rx: mpsc::Receiver<()>,
@@ -384,8 +304,8 @@ pub(crate) fn run(
                 .as_deref(),
             Some("cmd" | "bat")
         );
-        let mut c = if is_batch {
-            let comspec = env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
+        if is_batch {
+            let comspec = crate::cli_guard::system_cmd();
             let mut inner = Command::new(comspec);
             let raw_cmd =
                 crate::pty_quota::format_windows_cmd_c_raw_arg(&binary.to_string_lossy(), args);
@@ -395,9 +315,7 @@ pub(crate) fn run(
             let mut inner = Command::new(binary);
             inner.args(args);
             inner
-        };
-        c.creation_flags(CREATE_NO_WINDOW);
-        c
+        }
     };
 
     #[cfg(not(windows))]
@@ -421,17 +339,15 @@ pub(crate) fn run(
     strip_socks_proxies_from_command(&mut cmd);
 
     configure(&mut cmd);
-    let mut child = cmd
-        .spawn()
+    let mut guard = ProbeChild::spawn(&mut cmd, binary)
         .map_err(|e| format!("Failed to spawn official {name} CLI: {e}"))?;
 
-    let stdout_cap = child.stdout.take().map(spawn_pipe_reader);
-    let stderr_cap = child.stderr.take().map(spawn_pipe_reader);
-    let mut guard = ChildGuard::new(child);
+    let stdout_cap = guard.child.stdout.take().map(spawn_pipe_reader);
+    let stderr_cap = guard.child.stderr.take().map(spawn_pipe_reader);
 
     let deadline = Instant::now() + timeout;
     let status = loop {
-        match guard.try_wait() {
+        match guard.child.try_wait() {
             Ok(Some(st)) => break st,
             Ok(None) => {
                 if Instant::now() >= deadline {
