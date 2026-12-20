@@ -419,14 +419,20 @@ fn sibling_path(path: &Path, suffix: &str) -> PathBuf {
 fn encode_sqlite_immutable_ro_uri_str(raw: &str, is_windows: bool) -> String {
     let (prefix, normalized) = if is_windows {
         if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-            ("file://", unc.replace('\\', "/"))
+            (
+                "file:////",
+                unc.replace('\\', "/").trim_start_matches('/').to_string(),
+            )
         } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
             (
                 "file:///",
                 stripped.replace('\\', "/").trim_start_matches('/').to_string(),
             )
         } else if let Some(unc) = raw.strip_prefix(r"\\") {
-            ("file://", unc.replace('\\', "/"))
+            (
+                "file:////",
+                unc.replace('\\', "/").trim_start_matches('/').to_string(),
+            )
         } else {
             (
                 "file:///",
@@ -705,13 +711,32 @@ pub(crate) fn normalize_model(raw: Option<&str>) -> String {
     s.to_string()
 }
 
+fn prefers_disjoint_input(provider_id: Option<&str>, model_id: Option<&str>) -> bool {
+    let prov = provider_id.unwrap_or_default().to_ascii_lowercase();
+    let model = model_id.unwrap_or_default().to_ascii_lowercase();
+    // Anthropic / Claude APIs emit uncached `input_tokens` disjoint from `cache_read` /
+    // `cache_creation`, with `output_tokens` inclusive of thinking tokens.
+    // Exclude Z.AI / BigModel / GLM coding-plan endpoints even when routed via Anthropic compat.
+    if prov.contains("bigmodel") || prov.contains("z.ai") || prov.contains("zai") || model.starts_with("glm") {
+        return false;
+    }
+    prov.contains("anthropic")
+        || prov.contains("claude")
+        || prov.contains("bedrock")
+        || model.contains("claude")
+}
+
 /// Normalize ZCode `model_usage` token counts into VibeBar's 4-part disjoint invariant:
 /// `input_tokens + cached_input_tokens + output_tokens + reasoning_tokens == total_tokens`.
 ///
 /// Jointly resolves `(input_disjoint, reasoning_disjoint)` against `provider_total` /
-/// `computed_total` so cache-inclusive inputs paired with disjoint reasoning never contaminate
-/// each other, and preserves explicit `Some(0)` cache writes for Replay pricing precision.
+/// `computed_total` using provider/model semantics as the tie-breaker so ambiguous equal-total
+/// layouts (e.g., Anthropic disjoint input + inclusive reasoning vs. inclusive input + disjoint
+/// reasoning) resolve accurately, while preserving explicit `Some(0)` cache writes for Replay.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn normalize_zcode_tokens(
+    provider_id: Option<&str>,
+    model_id: Option<&str>,
     raw_input: u64,
     raw_output: u64,
     raw_reasoning: u64,
@@ -726,6 +751,7 @@ pub(crate) fn normalize_zcode_tokens(
         .filter(|&v| v > 0)
         .or_else(|| computed_total.filter(|&v| v > 0))
         .unwrap_or(0);
+    let prefer_disjoint_inp = prefers_disjoint_input(provider_id, model_id);
 
     let input_must_be_disjoint = raw_input == 0 || raw_input < cache_sum;
     let input_candidates: &[bool] = if input_must_be_disjoint {
@@ -733,7 +759,6 @@ pub(crate) fn normalize_zcode_tokens(
     } else if cache_sum == 0 {
         &[false]
     } else {
-        // Prefer cache-inclusive on ties (standard GLM / BigModel / Z.AI / OpenAI semantics).
         &[false, true]
     };
 
@@ -744,7 +769,6 @@ pub(crate) fn normalize_zcode_tokens(
     } else if reasoning_must_be_disjoint {
         &[true]
     } else {
-        // Prefer output-inclusive reasoning on ties (standard OpenAI/GLM semantics).
         &[false, true]
     };
 
@@ -773,8 +797,11 @@ pub(crate) fn normalize_zcode_tokens(
             } else {
                 0
             };
-            // Deterministic tie-breaker: prefer inclusive input, then inclusive reasoning.
-            let tie_rank = (u8::from(inp_disjoint) << 1) | u8::from(reas_disjoint);
+            // Deterministic provider-aware tie-breaker: prefer provider's native input semantics
+            // first (disjoint for Anthropic/Claude, cache-inclusive for GLM/OpenAI), then
+            // output-inclusive reasoning.
+            let input_mismatch = inp_disjoint != prefer_disjoint_inp;
+            let tie_rank = (u8::from(input_mismatch) << 1) | u8::from(reas_disjoint);
             let replace = match best {
                 None => true,
                 Some((best_err, best_rank, _, _, _, _)) => {
@@ -865,12 +892,13 @@ pub fn parse_usage_rows(
         };
 
         let sql = format!(
-            "SELECT {session_id}, {model_id}, {completed_at}, {started_at}, \
+            "SELECT {session_id}, {provider_id}, {model_id}, {completed_at}, {started_at}, \
                     {input_tokens}, {output_tokens}, {reasoning_tokens}, \
                     {cache_creation}, {cache_read}, {provider_total}, {computed_total} \
              FROM \"model_usage\" \
              {where_clause}",
             session_id = col("session_id"),
+            provider_id = col("provider_id"),
             model_id = col("model_id"),
             completed_at = col("completed_at"),
             started_at = col("started_at"),
@@ -897,9 +925,10 @@ pub fn parse_usage_rows(
         {
             let session_id = sql_value_text(row.get(0).unwrap_or(SqlValue::Null))
                 .unwrap_or_default();
-            let model_raw = sql_value_text(row.get(1).unwrap_or(SqlValue::Null));
-            let completed_ms = parse_sqlite_timestamp(row.get(2).unwrap_or(SqlValue::Null));
-            let started_ms = parse_sqlite_timestamp(row.get(3).unwrap_or(SqlValue::Null));
+            let provider_raw = sql_value_text(row.get(1).unwrap_or(SqlValue::Null));
+            let model_raw = sql_value_text(row.get(2).unwrap_or(SqlValue::Null));
+            let completed_ms = parse_sqlite_timestamp(row.get(3).unwrap_or(SqlValue::Null));
+            let started_ms = parse_sqlite_timestamp(row.get(4).unwrap_or(SqlValue::Null));
             let Some(ts_ms) = completed_ms.or(started_ms) else {
                 continue;
             };
@@ -914,15 +943,17 @@ pub fn parse_usage_rows(
                 continue;
             }
 
-            let raw_input = sql_value_u64(row.get(4).unwrap_or(SqlValue::Null)).unwrap_or(0);
-            let raw_output = sql_value_u64(row.get(5).unwrap_or(SqlValue::Null)).unwrap_or(0);
-            let raw_reasoning = sql_value_u64(row.get(6).unwrap_or(SqlValue::Null)).unwrap_or(0);
-            let cache_write = sql_value_u64(row.get(7).unwrap_or(SqlValue::Null));
-            let cache_read = sql_value_u64(row.get(8).unwrap_or(SqlValue::Null)).unwrap_or(0);
-            let provider_total = sql_value_u64(row.get(9).unwrap_or(SqlValue::Null));
-            let computed_total = sql_value_u64(row.get(10).unwrap_or(SqlValue::Null));
+            let raw_input = sql_value_u64(row.get(5).unwrap_or(SqlValue::Null)).unwrap_or(0);
+            let raw_output = sql_value_u64(row.get(6).unwrap_or(SqlValue::Null)).unwrap_or(0);
+            let raw_reasoning = sql_value_u64(row.get(7).unwrap_or(SqlValue::Null)).unwrap_or(0);
+            let cache_write = sql_value_u64(row.get(8).unwrap_or(SqlValue::Null));
+            let cache_read = sql_value_u64(row.get(9).unwrap_or(SqlValue::Null)).unwrap_or(0);
+            let provider_total = sql_value_u64(row.get(10).unwrap_or(SqlValue::Null));
+            let computed_total = sql_value_u64(row.get(11).unwrap_or(SqlValue::Null));
 
             let Some(norm) = normalize_zcode_tokens(
+                provider_raw.as_deref(),
+                model_raw.as_deref(),
                 raw_input,
                 raw_output,
                 raw_reasoning,
@@ -1032,6 +1063,8 @@ mod tests {
     #[test]
     fn normalizes_cache_inclusive_glm_tokens_without_double_counting() {
         let norm = normalize_zcode_tokens(
+            Some("account:zai-individual-coding-plan"),
+            Some("GLM-5.4"),
             725_812,
             593,
             0,
@@ -1052,6 +1085,8 @@ mod tests {
     #[test]
     fn normalizes_disjoint_anthropic_style_tokens_and_reasoning() {
         let norm = normalize_zcode_tokens(
+            Some("anthropic"),
+            Some("claude-opus-5-5"),
             100,
             200,
             50,
@@ -1067,12 +1102,34 @@ mod tests {
         assert_eq!(norm.reasoning_tokens, 50);
         assert_eq!(norm.total_tokens, 1_750);
         assert_eq!(norm.cache_writes, Some(400));
+
+        // Ambiguous equal-total tie (both layouts sum to 2,500):
+        // Anthropic/Claude must pick disjoint input (1,000 + 500 cached) + inclusive output (500 + 500 reasoning).
+        let tied = normalize_zcode_tokens(
+            Some("anthropic"),
+            Some("claude-opus-5-5"),
+            1_000,
+            1_000,
+            500,
+            Some(0),
+            500,
+            Some(2_500),
+            Some(2_500),
+        )
+        .unwrap();
+        assert_eq!(tied.input_tokens, 1_000);
+        assert_eq!(tied.cached_input_tokens, 500);
+        assert_eq!(tied.output_tokens, 500);
+        assert_eq!(tied.reasoning_tokens, 500);
+        assert_eq!(tied.total_tokens, 2_500);
     }
 
     #[test]
     fn joint_resolution_avoids_cache_vs_disjoint_reasoning_cross_contamination() {
         // Cache-inclusive input (1000 includes 500 cache_read) + disjoint reasoning (600) -> 1800 total.
         let norm = normalize_zcode_tokens(
+            Some("account:zai-individual-coding-plan"),
+            Some("GLM-5.4"),
             1_000,
             200,
             600,
@@ -1089,7 +1146,18 @@ mod tests {
         assert_eq!(norm.total_tokens, 1_800);
 
         // Reasoning-only interrupted turn (output=0, reasoning=500, no reference_total) must not drop reasoning.
-        let norm2 = normalize_zcode_tokens(1_000, 0, 500, None, 200, None, None).unwrap();
+        let norm2 = normalize_zcode_tokens(
+            Some("account:zai-individual-coding-plan"),
+            Some("GLM-5.4"),
+            1_000,
+            0,
+            500,
+            None,
+            200,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(norm2.input_tokens, 800);
         assert_eq!(norm2.cached_input_tokens, 200);
         assert_eq!(norm2.output_tokens, 0);
@@ -1216,17 +1284,22 @@ mod tests {
 
     #[test]
     fn encodes_windows_extended_drive_unc_and_unix_sqlite_uris_correctly() {
+        let win_ext =
+            encode_sqlite_immutable_ro_uri_str(r"\\?\C:\Users\demo\.zcode\cli\db\db.sqlite", true);
+        let win_ext_unc =
+            encode_sqlite_immutable_ro_uri_str(r"\\?\UNC\server\share\db.sqlite", true);
+        let win_unc = encode_sqlite_immutable_ro_uri_str(r"\\server\share\db.sqlite", true);
         assert_eq!(
-            encode_sqlite_immutable_ro_uri_str(r"\\?\C:\Users\demo\.zcode\cli\db\db.sqlite", true),
+            win_ext,
             "file:///C:/Users/demo/.zcode/cli/db/db.sqlite?mode=ro&immutable=1"
         );
         assert_eq!(
-            encode_sqlite_immutable_ro_uri_str(r"\\?\UNC\server\share\db.sqlite", true),
-            "file://server/share/db.sqlite?mode=ro&immutable=1"
+            win_ext_unc,
+            "file:////server/share/db.sqlite?mode=ro&immutable=1"
         );
         assert_eq!(
-            encode_sqlite_immutable_ro_uri_str(r"\\server\share\db.sqlite", true),
-            "file://server/share/db.sqlite?mode=ro&immutable=1"
+            win_unc,
+            "file:////server/share/db.sqlite?mode=ro&immutable=1"
         );
         assert_eq!(
             encode_sqlite_immutable_ro_uri_str(r"C:\Users\demo\my db.sqlite", true),
@@ -1236,6 +1309,20 @@ mod tests {
             encode_sqlite_immutable_ro_uri_str("/Users/demo/.zcode/cli/db/db.sqlite", false),
             "file:///Users/demo/.zcode/cli/db/db.sqlite?mode=ro&immutable=1"
         );
+
+        // Verify against the actual bundled SQLite URI parser that empty-authority UNC URIs are
+        // accepted (never failing with `invalid uri authority`).
+        let flags =
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI;
+        for uri in [&win_ext, &win_ext_unc, &win_unc] {
+            if let Err(err) = Connection::open_with_flags(uri, flags) {
+                let msg = err.to_string().to_ascii_lowercase();
+                assert!(
+                    !msg.contains("invalid uri authority"),
+                    "SQLite rejected URI authority for {uri}: {msg}"
+                );
+            }
+        }
     }
 
     #[test]

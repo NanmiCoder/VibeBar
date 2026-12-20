@@ -5623,7 +5623,7 @@ fn query_zcode_requests_conn(
 
     let (sql_cutoff_ms, sql_cutoff_secs) = opencode_sql_cutoff_params(cutoff_ms);
     let sql = format!(
-        "SELECT {id}, {model_id}, {started_at}, {first_token_at}, {completed_at}, \
+        "SELECT {id}, {provider_id}, {model_id}, {started_at}, {first_token_at}, {completed_at}, \
                 {duration_ms}, {ttft_ms}, {input_tokens}, {output_tokens}, {reasoning_tokens}, \
                 {cache_creation}, {cache_read}, {provider_total}, {computed_total} \
          FROM \"model_usage\" \
@@ -5631,6 +5631,7 @@ fn query_zcode_requests_conn(
             OR ({ts_expr} >= ?1) \
             OR ({ts_expr} < 100000000000 AND {ts_expr} >= ?2)",
         id = col("id"),
+        provider_id = col("provider_id"),
         model_id = col("model_id"),
         started_at = col("started_at"),
         first_token_at = col("first_token_at"),
@@ -5662,14 +5663,16 @@ fn query_zcode_requests_conn(
         seq += 1;
         let id = zcode_quota::sql_value_text(row.get(0).unwrap_or(rusqlite::types::Value::Null))
             .filter(|s| s.len() <= 256 && !s.chars().any(char::is_control));
-        let model_raw =
+        let provider_raw =
             zcode_quota::sql_value_text(row.get(1).unwrap_or(rusqlite::types::Value::Null));
+        let model_raw =
+            zcode_quota::sql_value_text(row.get(2).unwrap_or(rusqlite::types::Value::Null));
         let started_ms =
-            zcode_quota::parse_sqlite_timestamp(row.get(2).unwrap_or(rusqlite::types::Value::Null));
-        let first_token_ms =
             zcode_quota::parse_sqlite_timestamp(row.get(3).unwrap_or(rusqlite::types::Value::Null));
-        let completed_ms =
+        let first_token_ms =
             zcode_quota::parse_sqlite_timestamp(row.get(4).unwrap_or(rusqlite::types::Value::Null));
+        let completed_ms =
+            zcode_quota::parse_sqlite_timestamp(row.get(5).unwrap_or(rusqlite::types::Value::Null));
         let Some(ts_ms) = completed_ms.or(started_ms) else {
             continue;
         };
@@ -5678,25 +5681,27 @@ fn query_zcode_requests_conn(
         }
 
         let raw_input =
-            zcode_quota::sql_value_u64(row.get(7).unwrap_or(rusqlite::types::Value::Null))
-                .unwrap_or(0);
-        let raw_output =
             zcode_quota::sql_value_u64(row.get(8).unwrap_or(rusqlite::types::Value::Null))
                 .unwrap_or(0);
-        let raw_reasoning =
+        let raw_output =
             zcode_quota::sql_value_u64(row.get(9).unwrap_or(rusqlite::types::Value::Null))
                 .unwrap_or(0);
+        let raw_reasoning =
+            zcode_quota::sql_value_u64(row.get(10).unwrap_or(rusqlite::types::Value::Null))
+                .unwrap_or(0);
         let cache_write =
-            zcode_quota::sql_value_u64(row.get(10).unwrap_or(rusqlite::types::Value::Null));
+            zcode_quota::sql_value_u64(row.get(11).unwrap_or(rusqlite::types::Value::Null));
         let cache_read =
-            zcode_quota::sql_value_u64(row.get(11).unwrap_or(rusqlite::types::Value::Null))
+            zcode_quota::sql_value_u64(row.get(12).unwrap_or(rusqlite::types::Value::Null))
                 .unwrap_or(0);
         let provider_total =
-            zcode_quota::sql_value_u64(row.get(12).unwrap_or(rusqlite::types::Value::Null));
-        let computed_total =
             zcode_quota::sql_value_u64(row.get(13).unwrap_or(rusqlite::types::Value::Null));
+        let computed_total =
+            zcode_quota::sql_value_u64(row.get(14).unwrap_or(rusqlite::types::Value::Null));
 
         let Some(norm) = zcode_quota::normalize_zcode_tokens(
+            provider_raw.as_deref(),
+            model_raw.as_deref(),
             raw_input,
             raw_output,
             raw_reasoning,
@@ -5708,7 +5713,7 @@ fn query_zcode_requests_conn(
             continue;
         };
 
-        let explicit_raw = zcode_sql_i64(row.get(5).unwrap_or(rusqlite::types::Value::Null));
+        let explicit_raw = zcode_sql_i64(row.get(6).unwrap_or(rusqlite::types::Value::Null));
         let explicit_duration = explicit_raw.filter(|&d| {
             (MIN_PLAUSIBLE_LATENCY_MS..=MAX_PLAUSIBLE_LATENCY_MS).contains(&d)
         });
@@ -5730,7 +5735,7 @@ fn query_zcode_requests_conn(
             (None, None, false)
         } else {
             let explicit_ttft =
-                zcode_sql_i64(row.get(6).unwrap_or(rusqlite::types::Value::Null)).filter(|&t| {
+                zcode_sql_i64(row.get(7).unwrap_or(rusqlite::types::Value::Null)).filter(|&t| {
                     t > 0
                         && t <= MAX_PLAUSIBLE_LATENCY_MS
                         && latency_ms.is_none_or(|lat| t <= lat)
