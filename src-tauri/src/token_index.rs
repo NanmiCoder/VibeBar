@@ -33,8 +33,10 @@ use crate::storage::{
     ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEBUDDY, PROVIDER_CODEX,
     PROVIDER_COMMANDCODE, PROVIDER_DOUBAOWORK, PROVIDER_DSH, PROVIDER_GROK, PROVIDER_KIMI,
     PROVIDER_MINIMAX, PROVIDER_OPENCODE, PROVIDER_QODER, PROVIDER_TRAE, PROVIDER_WORKBUDDY,
+    PROVIDER_ZCODE,
 };
 use crate::trae_quota;
+use crate::zcode_quota;
 use crate::token_usage::{
     self, AntigravityCandidate, HeatmapUsageReport, LocalTokenRangeReport, LocalTokenUsageReport,
     TokenTotals, UsageEvent, HEATMAP_SCAN_DAYS, HEATMAP_SCHEMA_VERSION, LONG_RANGE_DAYS, SCAN_DAYS,
@@ -84,6 +86,7 @@ pub fn expected_parser_version(provider: &str) -> u32 {
         PROVIDER_COMMANDCODE => 2,
         PROVIDER_DSH => 2,
         PROVIDER_OPENCODE => 1,
+        PROVIDER_ZCODE => 1,
         _ => 1,
     }
 }
@@ -123,6 +126,7 @@ pub struct ScanRoots {
     pub dsh_sessions_dir: Option<PathBuf>,
     pub commandcode_projects_dirs: Vec<PathBuf>,
     pub opencode_db: Option<PathBuf>,
+    pub zcode_db: Option<PathBuf>,
 }
 
 impl ScanRoots {
@@ -142,6 +146,7 @@ impl ScanRoots {
             dsh_sessions_dir: dsh_quota::sessions_dir(),
             commandcode_projects_dirs: commandcode_quota::default_commandcode_projects_dirs(),
             opencode_db: opencode_quota::default_db_path(),
+            zcode_db: zcode_quota::default_db_path(),
         }
     }
 
@@ -175,6 +180,7 @@ impl ScanRoots {
             dsh_sessions_dir: Some(home.join(".dsh/sessions")),
             commandcode_projects_dirs: vec![home.join(".commandcode").join("projects")],
             opencode_db: Some(opencode_quota::db_path_under_home(home)),
+            zcode_db: Some(zcode_quota::db_path_under_home(home)),
         }
     }
     pub fn effective_qoder_migration_dbs(&self) -> Vec<PathBuf> {
@@ -355,6 +361,10 @@ pub enum IndexedPayload {
         turns: Vec<ClaudeIndexedTurn>,
     },
     OpenCode {
+        daily: Vec<DailyModelTotals>,
+        session_dates: Vec<(String, NaiveDate)>,
+    },
+    ZCode {
         daily: Vec<DailyModelTotals>,
         session_dates: Vec<(String, NaiveDate)>,
     },
@@ -708,6 +718,13 @@ enum DirtyJobSpec {
         hot: bool,
     },
     OpenCodeDb {
+        entry_key: String,
+        path: PathBuf,
+        stamp: Vec<Option<FileStamp>>,
+        mtime: (i64, u32),
+        hot: bool,
+    },
+    ZCodeDb {
         entry_key: String,
         path: PathBuf,
         stamp: Vec<Option<FileStamp>>,
@@ -1305,6 +1322,53 @@ impl DirtyJob {
                     },
                 ))
             }
+            DirtyJobSpec::ZCodeDb {
+                entry_key,
+                path,
+                stamp,
+                mtime,
+                hot,
+            } => {
+                let rows = zcode_quota::parse_usage_rows(path, retention_cutoff_date).ok()?;
+                let mut sess_dates_set: HashSet<(String, NaiveDate)> = HashSet::new();
+                let mut tuples = Vec::with_capacity(rows.len());
+                for row in rows {
+                    if !row.session_id.is_empty() {
+                        sess_dates_set.insert((row.session_id.clone(), row.local_date));
+                    }
+                    tuples.push((
+                        row.local_date,
+                        token_usage::pretty_model_name(&row.model),
+                        TokenTotals {
+                            input_tokens: row.input_tokens,
+                            cached_input_tokens: row.cached_input_tokens,
+                            output_tokens: row.output_tokens,
+                            reasoning_tokens: row.reasoning_tokens,
+                            total_tokens: row.total_tokens,
+                            turns: row.turns,
+                        },
+                        row.cache_writes,
+                    ));
+                }
+                let daily = model_rows(tuples, replay);
+                let mut session_dates: Vec<(String, NaiveDate)> =
+                    sess_dates_set.into_iter().collect();
+                session_dates.sort();
+                Some((
+                    self.provider,
+                    entry_key.clone(),
+                    IndexedEntry {
+                        stamp: stamp.clone(),
+                        mtime_secs: mtime.0,
+                        mtime_nanos: mtime.1,
+                        hot_on_last_scan: *hot,
+                        payload: IndexedPayload::ZCode {
+                            daily,
+                            session_dates,
+                        },
+                    },
+                ))
+            }
         }
     }
 }
@@ -1774,6 +1838,29 @@ fn discover_provider_plan(
                         cached_hits += 1;
                     } else {
                         dirty_specs.push(DirtyJobSpec::OpenCodeDb {
+                            entry_key,
+                            path: db_path.clone(),
+                            stamp,
+                            mtime,
+                            hot,
+                        });
+                    }
+                }
+            }
+        }
+        PROVIDER_ZCODE => {
+            if let Some(ref db_path) = roots.zcode_db {
+                let wal = zcode_quota::effective_wal_path(db_path);
+                // Intentionally exclude `-shm`: read-only WAL inspection can touch `-shm` mtime.
+                let (stamp, mtime, hot) = inspect_composite_paths(&[db_path, &wal], scan_started);
+                if mtime.0 != i64::MIN {
+                    let entry_key = String::from("zcode:db");
+                    seen_keys.insert(entry_key.clone());
+                    let existing = existing_meta.get(&entry_key);
+                    if is_meta_cache_hit(existing, &stamp, hot) {
+                        cached_hits += 1;
+                    } else {
+                        dirty_specs.push(DirtyJobSpec::ZCodeDb {
                             entry_key,
                             path: db_path.clone(),
                             stamp,
@@ -2496,7 +2583,10 @@ fn apply_sync_results(
             if !entry.modified_since(retention_cutoff_tuple) {
                 return false;
             }
-            if matches!(plan.provider, PROVIDER_MINIMAX | PROVIDER_OPENCODE) {
+            if matches!(
+                plan.provider,
+                PROVIDER_MINIMAX | PROVIDER_OPENCODE | PROVIDER_ZCODE
+            ) {
                 // Single SQLite-backed providers are absent from `seen_keys` only when
                 // their database file is gone.
                 return false;
@@ -2552,6 +2642,7 @@ struct ProjectedData {
     doubaowork_sessions: u64,
     dsh_sessions: u64,
     opencode_sessions: u64,
+    zcode_sessions: u64,
 }
 
 fn project_from_index(
@@ -3083,6 +3174,45 @@ fn project_with_usage(
                 }
             }
             out.opencode_sessions = seen_sessions.len() as u64;
+        }
+    }
+
+    if filter == "all" || filter == PROVIDER_ZCODE {
+        if let Some(sec) = index.providers.get(PROVIDER_ZCODE) {
+            let mut seen_sessions: HashSet<&str> = HashSet::new();
+            for entry in sec.entries.values() {
+                if !entry.modified_since(cutoff_tuple) {
+                    continue;
+                }
+                let IndexedPayload::ZCode {
+                    daily,
+                    session_dates,
+                } = &entry.payload
+                else {
+                    continue;
+                };
+                for (sess_id, dt) in session_dates {
+                    if *dt >= query_cutoff_date && !sess_id.is_empty() {
+                        seen_sessions.insert(sess_id.as_str());
+                    }
+                }
+                for row in daily {
+                    if row.local_date < query_cutoff_date || row.totals.total_tokens == 0 {
+                        continue;
+                    }
+                    on_request(
+                        &mut out.events,
+                        UsageEvent {
+                            local_date: row.local_date,
+                            source: "zcode",
+                            model: row.model.clone(),
+                            totals: row.totals.clone(),
+                        },
+                        RequestDetail::from_total(row.cache_writes),
+                    );
+                }
+            }
+            out.zcode_sessions = seen_sessions.len() as u64;
         }
     }
 
@@ -4029,6 +4159,7 @@ impl TokenIndexManager {
             doubaowork_sessions: projected.doubaowork_sessions,
             dsh_sessions: projected.dsh_sessions,
             opencode_sessions: projected.opencode_sessions,
+            zcode_sessions: projected.zcode_sessions,
             today: token_usage::aggregate_range(&projected.events, today, 1),
             last_7d: token_usage::aggregate_range(&projected.events, today, 7),
             last_30d: token_usage::aggregate_range(&projected.events, today, SCAN_DAYS),
@@ -6087,6 +6218,126 @@ mod tests {
         );
         let (rep2, _) = mgr2.local_token_usage(Some("opencode"), false);
         assert_eq!(rep2.today.opencode.total_tokens, 215);
+        assert_eq!(mgr2.stats().files_parsed, 0);
+        assert!(mgr2.stats().files_cached >= 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn zcode_sqlite_incremental_index_reports_models_dates_and_sessions() {
+        let root = make_temp_test_dir("inc-zcode");
+        let home = root.join("home");
+        let index_path = root.join("token-index-v1.json.zst");
+        let db = home.join(".zcode/cli/db/db.sqlite");
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let now_ms = Utc::now().timestamp_millis();
+        {
+            let conn = rusqlite::Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE model_usage (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    provider_id TEXT,
+                    model_id TEXT,
+                    status TEXT NOT NULL,
+                    started_at INTEGER NOT NULL,
+                    first_token_at INTEGER,
+                    completed_at INTEGER,
+                    duration_ms INTEGER,
+                    time_to_first_token_ms INTEGER,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_read_input_tokens INTEGER NOT NULL DEFAULT 0,
+                    provider_total_tokens INTEGER,
+                    computed_total_tokens INTEGER NOT NULL DEFAULT 0
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO model_usage VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                rusqlite::params![
+                    "z1",
+                    "sess_1",
+                    "account:zai-individual-coding-plan",
+                    "GLM-5.4",
+                    "completed",
+                    now_ms - 8_000,
+                    now_ms - 6_500,
+                    now_ms - 1_000,
+                    7_000i64,
+                    1_500i64,
+                    10_000i64,
+                    400i64,
+                    0i64,
+                    0i64,
+                    9_200i64,
+                    10_400i64,
+                    10_400i64,
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO model_usage VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                rusqlite::params![
+                    "z2",
+                    "sess_2",
+                    "account:bigmodel-individual-coding-plan",
+                    "GLM-5.3-Flash",
+                    "completed",
+                    now_ms - 3_000,
+                    now_ms - 2_500,
+                    now_ms,
+                    3_000i64,
+                    500i64,
+                    2_000i64,
+                    100i64,
+                    0i64,
+                    0i64,
+                    1_500i64,
+                    2_100i64,
+                    2_100i64,
+                ],
+            )
+            .unwrap();
+        }
+        if let Ok(file) = fs::File::options().write(true).open(&db) {
+            let _ = file.set_modified(
+                SystemTime::now()
+                    .checked_sub(Duration::from_secs(5))
+                    .unwrap_or(SystemTime::UNIX_EPOCH),
+            );
+        }
+
+        let mgr = TokenIndexManager::with_config(
+            index_path.clone(),
+            Some(ScanRoots::under_home(&home)),
+            Duration::ZERO,
+        );
+        let (rep, _) = mgr.local_token_usage(Some("zcode"), true);
+        assert_eq!(rep.zcode_sessions, 2);
+        assert_eq!(rep.today.zcode.input_tokens, 1_300); // (10000-9200) + (2000-1500)
+        assert_eq!(rep.today.zcode.cached_input_tokens, 10_700); // 9200 + 1500
+        assert_eq!(rep.today.zcode.output_tokens, 500);
+        assert_eq!(rep.today.zcode.total_tokens, 12_500);
+        assert_eq!(rep.today.daily[0].zcode_tokens, 12_500);
+        assert!(rep.today.models.iter().any(|m| m.model == "GLM-5.4"));
+        assert!(rep.today.models.iter().any(|m| m.model == "GLM-5.3-Flash"));
+
+        let (heatmap, _) = mgr.heatmap_token_usage(false, |_| {});
+        let last = heatmap.daily.last().unwrap();
+        assert_eq!(last.zcode.total_tokens, 12_500);
+
+        drop(mgr);
+        let mgr2 = TokenIndexManager::with_config(
+            index_path,
+            Some(ScanRoots::under_home(&home)),
+            Duration::ZERO,
+        );
+        let (rep2, _) = mgr2.local_token_usage(Some("zcode"), false);
+        assert_eq!(rep2.today.zcode.total_tokens, 12_500);
         assert_eq!(mgr2.stats().files_parsed, 0);
         assert!(mgr2.stats().files_cached >= 1);
 

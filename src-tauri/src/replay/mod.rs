@@ -124,7 +124,7 @@ fn model_id(source: &str, raw: &str) -> Option<String> {
     let id = match raw.split_once('/') {
         Some((
             "openai" | "anthropic" | "google" | "models" | "kimi-code" | "xai" | "deepseek"
-            | "deepseek-ai" | "minimax" | "qwen" | "openrouter",
+            | "deepseek-ai" | "minimax" | "qwen" | "openrouter" | "z-ai" | "zhipu" | "bigmodel",
             id,
         )) => id,
         Some(("moonshotai", id @ ("kimi-k3" | "kimi-k3.1-pro" | "kimi-k3.1-pro-highspeed"))) => id,

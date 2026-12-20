@@ -43,10 +43,12 @@ use crate::storage::{
     self, ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEBUDDY, PROVIDER_CODEX,
     PROVIDER_COMMANDCODE, PROVIDER_DOUBAOWORK, PROVIDER_DSH, PROVIDER_GROK, PROVIDER_KIMI,
     PROVIDER_MINIMAX, PROVIDER_OPENCODE, PROVIDER_QODER, PROVIDER_TRAE, PROVIDER_WORKBUDDY,
+    PROVIDER_ZCODE,
 };
 use crate::token_index::ScanRoots;
 use crate::token_usage;
 use crate::trae_quota;
+use crate::zcode_quota;
 
 pub const REQUEST_METRICS_DB_FILENAME: &str = "request-metrics-v1.sqlite";
 const RETENTION_DAYS: i64 = 35;
@@ -109,6 +111,7 @@ fn expected_parser_version(provider: &str) -> i64 {
         PROVIDER_COMMANDCODE => 2,
         PROVIDER_DSH => 2,
         PROVIDER_OPENCODE => 2,
+        PROVIDER_ZCODE => 1,
         _ => 2,
     }
 }
@@ -969,6 +972,11 @@ enum ParseJob {
         stamp: FileSyncStamp,
         db_path: PathBuf,
     },
+    ZCode {
+        file_key: String,
+        stamp: FileSyncStamp,
+        db_path: PathBuf,
+    },
 }
 
 struct ParsedFileBatch {
@@ -1171,6 +1179,26 @@ fn prepare_sync_batches(
                 seen_file_keys.insert(file_key.clone());
                 if !stamp_unchanged(existing.get(&file_key), &stamp) {
                     jobs.push(ParseJob::OpenCode {
+                        file_key,
+                        stamp,
+                        db_path: db_path.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    // ZCode CLI/Desktop shared SQLite (`~/.zcode/cli/db/db.sqlite`, read-only `model_usage` projection).
+    if let Some(ref db_path) = roots.zcode_db {
+        if db_path.is_file() {
+            let ver = expected_parser_version(PROVIDER_ZCODE);
+            let wal_path = zcode_quota::effective_wal_path(db_path);
+            let aux = wal_path.is_file().then_some(wal_path.as_path());
+            let file_key = format!("zcode:{}", db_path.to_string_lossy());
+            if let Some(stamp) = build_stamp(db_path, aux, ver, scan_now_secs) {
+                seen_file_keys.insert(file_key.clone());
+                if !stamp_unchanged(existing.get(&file_key), &stamp) {
+                    jobs.push(ParseJob::ZCode {
                         file_key,
                         stamp,
                         db_path: db_path.clone(),
@@ -2073,6 +2101,20 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
             ParsedFileBatch {
                 file_key,
                 provider: PROVIDER_OPENCODE,
+                stamp,
+                events,
+                commit_stamp: ok,
+            }
+        }
+        ParseJob::ZCode {
+            file_key,
+            stamp,
+            db_path,
+        } => {
+            let (events, ok) = parse_zcode_db_requests(&db_path, cutoff_ms);
+            ParsedFileBatch {
+                file_key,
+                provider: PROVIDER_ZCODE,
                 stamp,
                 events,
                 commit_stamp: ok,
@@ -5533,6 +5575,246 @@ fn parse_opencode_db_requests(db_path: &Path, cutoff_ms: i64) -> (Vec<ParsedRequ
     }
     match opencode_quota::with_opencode_readonly_retry(db_path, |conn| {
         query_opencode_requests_conn(conn, cutoff_ms).map_err(|e| e.to_string())
+    }) {
+        Ok(events) => (events, true),
+        Err(_) => (Vec::new(), false),
+    }
+}
+
+// ============================================================================
+// 12. ZCode CLI/Desktop shared SQLite (`~/.zcode/cli/db/db.sqlite`)
+// ============================================================================
+
+fn zcode_sql_i64(value: rusqlite::types::Value) -> Option<i64> {
+    match value {
+        rusqlite::types::Value::Integer(n) => Some(n),
+        rusqlite::types::Value::Real(f) if f.is_finite() => Some(f.round() as i64),
+        rusqlite::types::Value::Text(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+fn query_zcode_requests_conn(
+    conn: &Connection,
+    cutoff_ms: i64,
+) -> Result<Vec<ParsedRequestEvent>, String> {
+    let cols = zcode_quota::table_columns(conn, "model_usage")?;
+    if cols.is_empty() {
+        return Ok(Vec::new());
+    }
+    let has = |name: &str| cols.iter().any(|c| c == name);
+    let col = |name: &str| {
+        if has(name) {
+            format!("\"{name}\"")
+        } else {
+            "NULL".to_string()
+        }
+    };
+
+    let ts_expr = if has("completed_at") && has("started_at") {
+        "COALESCE(NULLIF(\"completed_at\", 0), \"started_at\")"
+    } else if has("completed_at") {
+        "NULLIF(\"completed_at\", 0)"
+    } else if has("started_at") {
+        "\"started_at\""
+    } else {
+        return Ok(Vec::new());
+    };
+
+    let (sql_cutoff_ms, sql_cutoff_secs) = opencode_sql_cutoff_params(cutoff_ms);
+    let sql = format!(
+        "SELECT {id}, {model_id}, {started_at}, {first_token_at}, {completed_at}, \
+                {duration_ms}, {ttft_ms}, {input_tokens}, {output_tokens}, {reasoning_tokens}, \
+                {cache_creation}, {cache_read}, {provider_total}, {computed_total} \
+         FROM \"model_usage\" \
+         WHERE {ts_expr} IS NULL OR typeof({ts_expr}) = 'text' \
+            OR ({ts_expr} >= ?1) \
+            OR ({ts_expr} < 100000000000 AND {ts_expr} >= ?2)",
+        id = col("id"),
+        model_id = col("model_id"),
+        started_at = col("started_at"),
+        first_token_at = col("first_token_at"),
+        completed_at = col("completed_at"),
+        duration_ms = col("duration_ms"),
+        ttft_ms = col("time_to_first_token_ms"),
+        input_tokens = col("input_tokens"),
+        output_tokens = col("output_tokens"),
+        reasoning_tokens = col("reasoning_tokens"),
+        cache_creation = col("cache_creation_input_tokens"),
+        cache_read = col("cache_read_input_tokens"),
+        provider_total = col("provider_total_tokens"),
+        computed_total = col("computed_total_tokens"),
+    );
+
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| format!("Failed to prepare ZCode request query: {e}"))?;
+    let mut rows = stmt
+        .query(rusqlite::params![sql_cutoff_ms, sql_cutoff_secs])
+        .map_err(|e| format!("Failed to execute ZCode request query: {e}"))?;
+
+    let mut out = Vec::new();
+    let mut seq: u64 = 0;
+    while let Some(row) = rows
+        .next()
+        .map_err(|e| format!("Failed to read ZCode request row: {e}"))?
+    {
+        seq += 1;
+        let id = zcode_quota::sql_value_text(row.get(0).unwrap_or(rusqlite::types::Value::Null))
+            .filter(|s| s.len() <= 256 && !s.chars().any(char::is_control));
+        let model_raw =
+            zcode_quota::sql_value_text(row.get(1).unwrap_or(rusqlite::types::Value::Null));
+        let started_ms =
+            zcode_quota::parse_sqlite_timestamp(row.get(2).unwrap_or(rusqlite::types::Value::Null));
+        let first_token_ms =
+            zcode_quota::parse_sqlite_timestamp(row.get(3).unwrap_or(rusqlite::types::Value::Null));
+        let completed_ms =
+            zcode_quota::parse_sqlite_timestamp(row.get(4).unwrap_or(rusqlite::types::Value::Null));
+        let Some(ts_ms) = completed_ms.or(started_ms) else {
+            continue;
+        };
+        if ts_ms < cutoff_ms {
+            continue;
+        }
+
+        let raw_input =
+            zcode_quota::sql_value_u64(row.get(7).unwrap_or(rusqlite::types::Value::Null))
+                .unwrap_or(0);
+        let raw_output =
+            zcode_quota::sql_value_u64(row.get(8).unwrap_or(rusqlite::types::Value::Null))
+                .unwrap_or(0);
+        let raw_reasoning =
+            zcode_quota::sql_value_u64(row.get(9).unwrap_or(rusqlite::types::Value::Null))
+                .unwrap_or(0);
+        let cache_write =
+            zcode_quota::sql_value_u64(row.get(10).unwrap_or(rusqlite::types::Value::Null));
+        let cache_read =
+            zcode_quota::sql_value_u64(row.get(11).unwrap_or(rusqlite::types::Value::Null))
+                .unwrap_or(0);
+        let provider_total =
+            zcode_quota::sql_value_u64(row.get(12).unwrap_or(rusqlite::types::Value::Null));
+        let computed_total =
+            zcode_quota::sql_value_u64(row.get(13).unwrap_or(rusqlite::types::Value::Null));
+
+        let Some(norm) = zcode_quota::normalize_zcode_tokens(
+            raw_input,
+            raw_output,
+            raw_reasoning,
+            cache_write,
+            cache_read,
+            provider_total,
+            computed_total,
+        ) else {
+            continue;
+        };
+
+        let explicit_raw = zcode_sql_i64(row.get(5).unwrap_or(rusqlite::types::Value::Null));
+        let explicit_duration = explicit_raw.filter(|&d| {
+            (MIN_PLAUSIBLE_LATENCY_MS..=MAX_PLAUSIBLE_LATENCY_MS).contains(&d)
+        });
+        let wall_diff = match (started_ms, completed_ms) {
+            (Some(s), Some(c)) => c.checked_sub(s),
+            _ => None,
+        };
+        let derived_duration = wall_diff.filter(|&d| {
+            (MIN_PLAUSIBLE_LATENCY_MS..=MAX_PLAUSIBLE_LATENCY_MS).contains(&d)
+        });
+        let latency_ms = explicit_duration.or(derived_duration);
+
+        // If raw duration evidence existed but was rejected (< MIN_PLAUSIBLE_LATENCY_MS, > max,
+        // or clock-inverted), suppress ttft_ms and decode_ms so sub-100ms artifacts never leak.
+        let duration_rejected =
+            latency_ms.is_none() && (explicit_raw.is_some() || wall_diff.is_some());
+
+        let (ttft_ms, decode_ms, used_derived_timing) = if duration_rejected {
+            (None, None, false)
+        } else {
+            let explicit_ttft =
+                zcode_sql_i64(row.get(6).unwrap_or(rusqlite::types::Value::Null)).filter(|&t| {
+                    t > 0
+                        && t <= MAX_PLAUSIBLE_LATENCY_MS
+                        && latency_ms.is_none_or(|lat| t <= lat)
+                });
+            let derived_ttft = match (started_ms, first_token_ms) {
+                (Some(s), Some(f)) => f.checked_sub(s).filter(|&d| {
+                    d > 0
+                        && d <= MAX_PLAUSIBLE_LATENCY_MS
+                        && latency_ms.is_none_or(|lat| d <= lat)
+                }),
+                _ => None,
+            };
+            let ttft = explicit_ttft.or(derived_ttft);
+
+            // Prefer native `(explicit_duration - explicit_ttft)` when both instrumented fields
+            // are valid so wall-clock jumps cannot make `decode_ms` exceed `latency_ms`.
+            let native_decode = match (explicit_duration, explicit_ttft) {
+                (Some(lat), Some(t)) if lat > t => Some(lat - t),
+                _ => None,
+            };
+            // Require strict `f > s` and valid `ttft` when deriving decode from wall-clock
+            // timestamps so `first_token_at == started_at` never masquerades full latency as decode.
+            let derived_decode = match (started_ms, first_token_ms, completed_ms, ttft) {
+                (Some(s), Some(f), Some(c), Some(t)) if f > s && c > f => {
+                    c.checked_sub(f).filter(|&d| {
+                        d > 0
+                            && d <= MAX_PLAUSIBLE_LATENCY_MS
+                            && latency_ms.is_none_or(|lat| d <= lat && t.saturating_add(d) <= lat)
+                    })
+                }
+                _ => None,
+            };
+            let decode = native_decode.or(derived_decode).or_else(|| match (latency_ms, ttft) {
+                (Some(lat), Some(t)) if lat > t => Some(lat - t),
+                _ => None,
+            });
+            let derived_any = (explicit_duration.is_none() && latency_ms.is_some())
+                || (ttft.is_some() && explicit_ttft.is_none())
+                || (decode.is_some() && native_decode.is_none());
+            (ttft, decode, derived_any)
+        };
+
+        let timing_precision = if latency_ms.is_none() && ttft_ms.is_none() && decode_ms.is_none() {
+            PRECISION_NONE
+        } else if explicit_duration.is_some() && !used_derived_timing {
+            PRECISION_EXACT
+        } else {
+            PRECISION_ESTIMATED
+        };
+
+        let request_id = match id {
+            Some(row_id) => format!("zcode:mu:{row_id}"),
+            None => format!("zcode:seq:{seq}:{ts_ms}"),
+        };
+
+        out.push(ParsedRequestEvent {
+            request_id,
+            provider: PROVIDER_ZCODE,
+            source: PROVIDER_ZCODE,
+            model: token_usage::pretty_model_name(&zcode_quota::normalize_model(
+                model_raw.as_deref(),
+            )),
+            ts_ms,
+            input_tokens: norm.input_tokens,
+            cached_input_tokens: norm.cached_input_tokens,
+            output_tokens: norm.output_tokens,
+            reasoning_tokens: norm.reasoning_tokens,
+            total_tokens: norm.total_tokens,
+            latency_ms,
+            ttft_ms,
+            decode_ms,
+            timing_precision,
+            model_calls: 1,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_zcode_db_requests(db_path: &Path, cutoff_ms: i64) -> (Vec<ParsedRequestEvent>, bool) {
+    if !db_path.is_file() {
+        return (Vec::new(), false);
+    }
+    match zcode_quota::with_zcode_readonly_retry(db_path, |conn| {
+        query_zcode_requests_conn(conn, cutoff_ms)
     }) {
         Ok(events) => (events, true),
         Err(_) => (Vec::new(), false),
@@ -10116,5 +10398,234 @@ mod tests {
         let _ = fs::remove_file(&tmp_db);
         let _ = fs::remove_file(tmp_db.with_extension("sqlite-wal"));
         let _ = fs::remove_file(tmp_db.with_extension("sqlite-shm"));
+    }
+
+    #[test]
+    fn zcode_sqlite_request_metrics_computes_exact_ttft_decode_and_cache_hit() {
+        let dir = std::env::temp_dir().join(format!(
+            "vibebar-req-zcode-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        let db = home.join(".zcode/cli/db/db.sqlite");
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let now_ms = Utc::now().timestamp_millis();
+        {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE model_usage (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    provider_id TEXT,
+                    model_id TEXT,
+                    status TEXT NOT NULL,
+                    started_at INTEGER NOT NULL,
+                    first_token_at INTEGER,
+                    completed_at INTEGER,
+                    duration_ms INTEGER,
+                    time_to_first_token_ms INTEGER,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_creation_input_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_read_input_tokens INTEGER NOT NULL DEFAULT 0,
+                    provider_total_tokens INTEGER,
+                    computed_total_tokens INTEGER NOT NULL DEFAULT 0
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO model_usage VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                rusqlite::params![
+                    "mu_exact_1",
+                    "sess_1",
+                    "account:zai-individual-coding-plan",
+                    "GLM-5.4",
+                    "completed",
+                    now_ms - 10_000,
+                    now_ms - 8_000,
+                    now_ms - 4_000,
+                    6_000i64,
+                    2_000i64,
+                    100_000i64,
+                    400i64,
+                    0i64,
+                    0i64,
+                    90_000i64,
+                    100_400i64,
+                    100_400i64,
+                ],
+            )
+            .unwrap();
+            // Drifted wall-clock timestamps must not let decode_ms exceed latency_ms.
+            conn.execute(
+                "INSERT INTO model_usage VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                rusqlite::params![
+                    "mu_drifted",
+                    "sess_1",
+                    "account:zai-individual-coding-plan",
+                    "GLM-5.4",
+                    "completed",
+                    now_ms - 15_000,
+                    now_ms - 13_000,
+                    now_ms - 4_000,
+                    5_000i64,
+                    2_000i64,
+                    5_000i64,
+                    200i64,
+                    0i64,
+                    0i64,
+                    4_000i64,
+                    5_200i64,
+                    5_200i64,
+                ],
+            )
+            .unwrap();
+            // Sub-100ms rows must suppress latency_ms, ttft_ms, and decode_ms cleanly.
+            conn.execute(
+                "INSERT INTO model_usage VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                rusqlite::params![
+                    "mu_sub100",
+                    "sess_1",
+                    "account:zai-individual-coding-plan",
+                    "GLM-5.4",
+                    "completed",
+                    now_ms - 500,
+                    now_ms - 480,
+                    now_ms - 460,
+                    40i64,
+                    20i64,
+                    1_000i64,
+                    50i64,
+                    0i64,
+                    0i64,
+                    500i64,
+                    1_050i64,
+                    1_050i64,
+                ],
+            )
+            .unwrap();
+            // Native duration_ms paired with wall-clock derived TTFT/decode must stay ESTIMATED.
+            conn.execute(
+                "INSERT INTO model_usage VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                rusqlite::params![
+                    "mu_derived_ttft",
+                    "sess_1",
+                    "account:zai-individual-coding-plan",
+                    "GLM-5.4",
+                    "completed",
+                    now_ms - 8_000,
+                    now_ms - 6_500,
+                    now_ms - 3_000,
+                    5_000i64,
+                    Option::<i64>::None,
+                    3_000i64,
+                    150i64,
+                    0i64,
+                    0i64,
+                    2_000i64,
+                    3_150i64,
+                    3_150i64,
+                ],
+            )
+            .unwrap();
+            // `first_token_at == started_at` with no native TTFT must not report full duration as decode.
+            conn.execute(
+                "INSERT INTO model_usage VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                rusqlite::params![
+                    "mu_zero_ttft_wall",
+                    "sess_1",
+                    "account:zai-individual-coding-plan",
+                    "GLM-5.4",
+                    "completed",
+                    now_ms - 7_000,
+                    now_ms - 7_000,
+                    now_ms - 2_000,
+                    5_000i64,
+                    Option::<i64>::None,
+                    2_000i64,
+                    100i64,
+                    0i64,
+                    0i64,
+                    1_000i64,
+                    2_100i64,
+                    2_100i64,
+                ],
+            )
+            .unwrap();
+        }
+
+        let metrics_db = dir.join("request-metrics-v1.sqlite");
+        let mgr = RequestMetricsManager::with_config(metrics_db, ScanRoots::under_home(&home));
+        let rep = mgr
+            .query(&RequestMetricsQuery {
+                provider: Some("zcode".into()),
+                range: Some("7d".into()),
+                force: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rep.provider, "zcode");
+        assert_eq!(rep.summary.total_requests, 5);
+        assert_eq!(rep.rows.len(), 5);
+        let row = rep
+            .rows
+            .iter()
+            .find(|r| r.request_id == "zcode:mu:mu_exact_1")
+            .unwrap();
+        assert_eq!(row.provider, "zcode");
+        assert_eq!(row.source, "zcode");
+        assert_eq!(row.model, "GLM-5.4");
+        assert_eq!(row.input_tokens, 10_000);
+        assert_eq!(row.cached_input_tokens, 90_000);
+        assert_eq!(row.output_tokens, 400);
+        assert_eq!(row.total_tokens, 100_400);
+        assert_eq!(row.latency_ms, Some(6_000));
+        assert_eq!(row.ttft_ms, Some(2_000));
+        assert_eq!(row.decode_ms, Some(4_000));
+        assert_eq!(row.timing_precision, PRECISION_EXACT);
+
+        let drifted = rep
+            .rows
+            .iter()
+            .find(|r| r.request_id == "zcode:mu:mu_drifted")
+            .unwrap();
+        assert_eq!(drifted.latency_ms, Some(5_000));
+        assert_eq!(drifted.ttft_ms, Some(2_000));
+        assert_eq!(drifted.decode_ms, Some(3_000));
+        assert_eq!(drifted.timing_precision, PRECISION_EXACT);
+
+        let sub100 = rep
+            .rows
+            .iter()
+            .find(|r| r.request_id == "zcode:mu:mu_sub100")
+            .unwrap();
+        assert_eq!(sub100.latency_ms, None);
+        assert_eq!(sub100.ttft_ms, None);
+        assert_eq!(sub100.decode_ms, None);
+        assert_eq!(sub100.timing_precision, PRECISION_NONE);
+
+        let derived_ttft = rep
+            .rows
+            .iter()
+            .find(|r| r.request_id == "zcode:mu:mu_derived_ttft")
+            .unwrap();
+        assert_eq!(derived_ttft.latency_ms, Some(5_000));
+        assert_eq!(derived_ttft.ttft_ms, Some(1_500));
+        assert_eq!(derived_ttft.decode_ms, Some(3_500));
+        assert_eq!(derived_ttft.timing_precision, PRECISION_ESTIMATED);
+
+        let zero_wall = rep
+            .rows
+            .iter()
+            .find(|r| r.request_id == "zcode:mu:mu_zero_ttft_wall")
+            .unwrap();
+        assert_eq!(zero_wall.latency_ms, Some(5_000));
+        assert_eq!(zero_wall.ttft_ms, None);
+        assert_eq!(zero_wall.decode_ms, None);
+        assert_eq!(zero_wall.timing_precision, PRECISION_EXACT);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

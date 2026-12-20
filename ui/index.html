@@ -306,6 +306,25 @@
               <div class="prov-mini-fill" id="prov-bar-opencode" style="width:0%"></div>
             </div>
           </button>
+          <button type="button" class="provider-nav-item" id="prov-zcode" data-provider="zcode" role="tab" aria-selected="false">
+            <span class="prov-hide-btn" data-hide-provider="zcode" role="button" tabindex="-1" aria-label="Hide ZCode">
+              <svg viewBox="0 0 12 12" width="9" height="9" fill="none" aria-hidden="true"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            </span>
+            <div class="prov-nav-top">
+              <span class="prov-logo-well">
+                <img class="prov-logo" src="./icons/zcode-color.svg" width="17" height="17" alt="" />
+                <span class="prov-dot" id="prov-dot-zcode"></span>
+              </span>
+              <div class="prov-nav-meta">
+                <span class="prov-name">ZCode</span>
+                <span class="prov-sub" id="prov-sub-zcode">--</span>
+              </div>
+              <span class="prov-pct hidden" id="prov-pct-zcode"></span>
+            </div>
+            <div class="prov-mini-track" aria-hidden="true">
+              <div class="prov-mini-fill" id="prov-bar-zcode" style="width:0%"></div>
+            </div>
+          </button>
         </div>
 
         <button type="button" class="sidebar-add-more-btn hidden" id="btn-add-more-providers">
@@ -531,6 +550,10 @@
                 <img class="share-mini-icon share-mini-icon-opencode" src="./icons/opencode-color.svg" width="13" height="13" alt="" />
                 <span class="share-seg-label">OpenCode</span>
               </button>
+              <button type="button" class="share-seg-btn" data-share-scope="zcode" title="ZCode" aria-label="ZCode" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-zcode" src="./icons/zcode-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">ZCode</span>
+              </button>
             </div>
 
             <div class="share-seg share-seg-range" id="share-range-seg" role="radiogroup" aria-label="Time Window">
@@ -660,6 +683,10 @@
               <button type="button" class="share-seg-btn" data-req-scope="opencode" title="OpenCode" aria-label="OpenCode" role="radio" aria-checked="false">
                 <img class="share-mini-icon share-mini-icon-opencode" src="./icons/opencode-color.svg" width="13" height="13" alt="" />
                 <span class="share-seg-label">OpenCode</span>
+              </button>
+              <button type="button" class="share-seg-btn" data-req-scope="zcode" title="ZCode" aria-label="ZCode" role="radio" aria-checked="false">
+                <img class="share-mini-icon share-mini-icon-zcode" src="./icons/zcode-color.svg" width="13" height="13" alt="" />
+                <span class="share-seg-label">ZCode</span>
               </button>
             </div>
 
@@ -1019,6 +1046,11 @@
                       <span>OpenCode</span>
                       <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
                     </button>
+                    <button type="button" class="prov-vis-chip active" data-vis-provider="zcode" aria-pressed="true">
+                      <img class="cli-mini-logo" src="./icons/zcode-color.svg" width="13" height="13" alt="" />
+                      <span>ZCode</span>
+                      <svg class="chip-check" viewBox="0 0 12 12" width="10" height="10" fill="none" aria-hidden="true"><path d="M2.5 6.2 4.9 8.6 9.6 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1210,6 +1242,18 @@
                       <div class="cli-path-status-cell">
                         <span class="cli-path-detected" id="cli-status-opencode"></span>
                         <button type="button" class="cli-install-link hidden" id="cli-install-opencode" data-install-provider="opencode"></button>
+                      </div>
+                    </div>
+                    <div class="cli-path-item">
+                      <span class="cli-path-name">
+                        <img class="cli-mini-logo" src="./icons/zcode-color.svg" width="13" height="13" alt="" />
+                        <span class="prov-dot" id="cli-dot-zcode"></span>
+                        <span>ZCode</span>
+                      </span>
+                      <input type="text" class="cli-path-input" id="opt-zcode-path" spellcheck="false" autocomplete="off" />
+                      <div class="cli-path-status-cell">
+                        <span class="cli-path-detected" id="cli-status-zcode"></span>
+                        <button type="button" class="cli-install-link hidden" id="cli-install-zcode" data-install-provider="zcode"></button>
                       </div>
                     </div>
                   </div>
