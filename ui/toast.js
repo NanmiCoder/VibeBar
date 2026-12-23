@@ -78,6 +78,7 @@
     doubaowork: "Doubao Work",
     dsh: "DeepSeek Harness",
     opencode: "OpenCode",
+    zcode: "ZCode",
   };
 
   const TEXT = {

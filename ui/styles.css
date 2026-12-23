@@ -5299,7 +5299,8 @@ html[data-theme="dark"] .prov-vis-chip.active {
 .share-mini-icon-qoder,
 .share-mini-icon-trae,
 .share-mini-icon-commandcode,
-.share-mini-icon-opencode {
+.share-mini-icon-opencode,
+.share-mini-icon-zcode {
   border-radius: 3px;
 }
 
