@@ -74,7 +74,7 @@ pub fn resolve_tray_quota_providers(settings: &AppSettings) -> Vec<&'static str>
     }
 }
 
-fn select_primary_group<'a>(provider: &str, groups: &'a [QuotaGroup]) -> Option<&'a QuotaGroup> {
+pub(crate) fn select_primary_group<'a>(provider: &str, groups: &'a [QuotaGroup]) -> Option<&'a QuotaGroup> {
     if groups.is_empty() {
         return None;
     }
