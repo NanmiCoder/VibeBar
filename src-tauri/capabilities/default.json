@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Minimal capabilities for VibeBar tray popover, hover preview, and alert toast",
-  "windows": ["main", "alert-toast", "tray-hover-preview"],
+  "windows": ["main", "alert-toast", "tray-hover-preview", "dock-widget"],
   "permissions": [
     "core:default",
     "core:window:allow-hide",

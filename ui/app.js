@@ -663,12 +663,25 @@
       settingsTitle: "Settings",
       settingsTabGeneral: "General",
       settingsTabMenubar: "Menu Bar",
+      settingsTabMenubarWindows: "Taskbar",
       settingsTabMenubarLinux: "System Tray",
       settingsTabClis: "CLIs & Updates",
       settingsGroupAppearance: "Appearance & Refresh",
       settingsGroupAlerts: "Alerts & Privacy",
       settingsGroupTrayQuota: "Quota Display",
       settingsGroupTrayTokens: "Today's Tokens",
+      settingsGroupDockWidget: "Floating Taskbar Strip",
+      settingsDockWidgetEnabled: "Show Floating Quota Strip",
+      settingsDockWidgetEnabledSub: "Transparent always-on-top circular gauge strip displaying remaining quotas; drag it onto any empty taskbar area.",
+      settingsDockWidgetOrientation: "Strip Layout",
+      settingsDockWidgetOrientationSub: "Horizontal (default) for bottom taskbar, or Vertical for side taskbar.",
+      settingsDockWidgetHorizontal: "Horizontal",
+      settingsDockWidgetVertical: "Vertical",
+      settingsDockWidgetLocked: "Lock Strip Position",
+      settingsDockWidgetLockedSub: "Prevent accidental dragging once placed on the taskbar.",
+      settingsDockWidgetReset: "Strip Position",
+      settingsDockWidgetResetSub: "Reset to the default taskbar slot for the current layout.",
+      settingsDockWidgetResetBtn: "Reset",
       settingsLanguage: "Language",
       langAuto: "System",
       settingsTheme: "Appearance",
@@ -696,12 +709,14 @@
       helpRefreshFixedShort: (m) => `Fixed refresh every ${m}m`,
       helpRefreshManualShort: "Zero background wakeups · manual refresh only",
       trayPreviewLabel: "Menu Bar Preview",
+      trayPreviewLabelWindows: "Windows Strip Preview",
       trayPreviewLabelLinux: "Tray Summary",
       trayUnavailable: "No system tray detected. Closing minimizes the window to the taskbar.",
       launchMinimized: "Start minimized on the taskbar when you sign in",
       settingsTrayDisplay: "Display Mode",
       trayModeOff: "Off",
       trayModeFollow: "Follow Active",
+      trayModeAllWindows: "All Detected",
       trayModeCustom: "Custom",
       trayMetricLabel: "Quota Metric",
       trayMetricSub: "Choose which remaining window appears in the menu bar",
@@ -715,6 +730,7 @@
       trayHelpOffOnlyLinux: "Tray icon only",
       trayHelpOffWithTokens: "Quota hidden · showing Today's Tokens only",
       trayHelpFollow: "Follows the active CLI selected in the sidebar",
+      trayHelpAllWindows: "Automatically displays all detected quota channels in the floating strip",
       trayHelpCustom: (n) =>
         `Pins ${n === 1 ? "1 selected CLI" : `${n} selected CLIs`} in the ${IS_LINUX ? "tray menu" : "menu bar"}`,
       trayHelpWide: (n) =>
@@ -1232,12 +1248,25 @@
       settingsTitle: "设置",
       settingsTabGeneral: "通用",
       settingsTabMenubar: "顶部状态栏",
+      settingsTabMenubarWindows: "任务栏",
       settingsTabMenubarLinux: "系统托盘",
       settingsTabClis: "CLI 与更新",
       settingsGroupAppearance: "外观与刷新",
       settingsGroupAlerts: "提醒与隐私",
       settingsGroupTrayQuota: "额度显示",
       settingsGroupTrayTokens: "今日 Token",
+      settingsGroupDockWidget: "任务栏悬浮条",
+      settingsDockWidgetEnabled: "显示悬浮周额度条",
+      settingsDockWidgetEnabledSub: "透明置顶圆环表盘小条，实时显示所选渠道的剩余额度与重置倒计时，可直接拖入任务栏空白区。",
+      settingsDockWidgetOrientation: "排列方向",
+      settingsDockWidgetOrientationSub: "默认横排适配底部任务栏，竖排适配左侧/右侧任务栏。",
+      settingsDockWidgetHorizontal: "横排",
+      settingsDockWidgetVertical: "竖排",
+      settingsDockWidgetLocked: "锁定悬浮条位置",
+      settingsDockWidgetLockedSub: "摆放到位后锁定，防止误拖动。",
+      settingsDockWidgetReset: "悬浮条位置",
+      settingsDockWidgetResetSub: "恢复到当前排列方向的默认任务栏位置。",
+      settingsDockWidgetResetBtn: "重置位置",
       settingsLanguage: "界面语言",
       langAuto: "跟随系统",
       settingsTheme: "外观主题",
@@ -1265,12 +1294,14 @@
       helpRefreshFixedShort: (m) => `每 ${m} 分钟固定刷新`,
       helpRefreshManualShort: "零后台唤醒，仅手动刷新",
       trayPreviewLabel: "macOS 顶栏预览",
+      trayPreviewLabelWindows: "Windows 悬浮条预览",
       trayPreviewLabelLinux: "托盘摘要",
       trayUnavailable: "未检测到系统托盘，关闭窗口时将最小化到任务栏",
       launchMinimized: "登录系统后自动启动并最小化到任务栏",
       settingsTrayDisplay: "显示模式",
       trayModeOff: "关闭",
       trayModeFollow: "跟随当前",
+      trayModeAllWindows: "全部渠道",
       trayModeCustom: "自选 CLI",
       trayMetricLabel: "显示指标",
       trayMetricSub: "决定状态栏优先显示的剩余周期",
@@ -1284,6 +1315,7 @@
       trayHelpOffOnlyLinux: "仅保留托盘图标",
       trayHelpOffWithTokens: "已关闭额度，仅显示今日 Token",
       trayHelpFollow: "自动跟随侧边栏当前选中的 CLI",
+      trayHelpAllWindows: "在悬浮条中同时显示所有已检测到的额度渠道",
       trayHelpCustom: (n) => `常驻显示已选的 ${n} 款 CLI 额度`,
       trayHelpWide: (n) => `已选 ${n} 款，刘海屏建议保留 2–4 款`,
       settingsAlert: "余额报警",
@@ -2823,12 +2855,33 @@
 
     setText("lbl-settings-title", dict.settingsTitle);
     setText("lbl-tab-general", dict.settingsTabGeneral);
-    setText("lbl-tab-menubar", IS_LINUX ? dict.settingsTabMenubarLinux : dict.settingsTabMenubar);
+    setText(
+      "lbl-tab-menubar",
+      IS_LINUX
+        ? dict.settingsTabMenubarLinux
+        : IS_WINDOWS
+          ? dict.settingsTabMenubarWindows
+          : dict.settingsTabMenubar
+    );
     setText("lbl-tab-clis", dict.settingsTabClis);
     setText("lbl-group-appearance", dict.settingsGroupAppearance);
     setText("lbl-group-alerts", dict.settingsGroupAlerts);
     setText("lbl-group-tray-quota", dict.settingsGroupTrayQuota);
+    setText("lbl-group-dock-widget", dict.settingsGroupDockWidget);
+    setText("lbl-dock-widget-enabled", dict.settingsDockWidgetEnabled);
+    setText("lbl-dock-widget-enabled-sub", dict.settingsDockWidgetEnabledSub);
+    setText("lbl-dock-widget-orientation", dict.settingsDockWidgetOrientation);
+    setText("lbl-dock-widget-orientation-sub", dict.settingsDockWidgetOrientationSub);
+    setText("btn-dock-orient-horizontal", dict.settingsDockWidgetHorizontal);
+    setText("btn-dock-orient-vertical", dict.settingsDockWidgetVertical);
+    setText("lbl-dock-widget-locked", dict.settingsDockWidgetLocked);
+    setText("lbl-dock-widget-locked-sub", dict.settingsDockWidgetLockedSub);
+    setText("lbl-dock-widget-reset", dict.settingsDockWidgetReset);
+    setText("lbl-dock-widget-reset-sub", dict.settingsDockWidgetResetSub);
+    setText("btn-dock-widget-reset", dict.settingsDockWidgetResetBtn);
     setText("lbl-group-tray-tokens", dict.settingsGroupTrayTokens);
+    const dockSection = $("dock-widget-settings-section");
+    if (dockSection) dockSection.classList.toggle("hidden", !IS_WINDOWS);
 
     setText("lbl-language", dict.settingsLanguage);
     setText("btn-lang-auto", dict.langAuto);
@@ -2877,10 +2930,17 @@
     setText("lbl-mask-account", dict.maskAccountLabel);
     setText("sub-mask-account", dict.maskAccountSub);
 
-    setText("lbl-tray-preview", IS_LINUX ? dict.trayPreviewLabelLinux : dict.trayPreviewLabel);
+    setText(
+      "lbl-tray-preview",
+      IS_LINUX
+        ? dict.trayPreviewLabelLinux
+        : IS_WINDOWS
+          ? dict.trayPreviewLabelWindows
+          : dict.trayPreviewLabel
+    );
     setText("lbl-tray-display", dict.settingsTrayDisplay);
     setText("btn-tray-mode-off", dict.trayModeOff);
-    setText("btn-tray-mode-follow", dict.trayModeFollow);
+    setText("btn-tray-mode-follow", IS_WINDOWS ? dict.trayModeAllWindows : dict.trayModeFollow);
     setText("btn-tray-mode-custom", dict.trayModeCustom);
     setText("lbl-tray-metric", dict.trayMetricLabel);
     setText("sub-tray-metric", IS_LINUX ? dict.trayMetricSubLinux : dict.trayMetricSub);
@@ -3234,6 +3294,18 @@
             : quotaWindowLabel(summary.windowKind);
         } else {
           subEl.textContent = dict.sidebarUncheckedSub;
+        }
+
+        if (!staleQuota && !refreshing && pState?.snapshot?.groups?.length) {
+          const primaryGroup =
+            pState.snapshot.groups.find((g) => g.weekly || g.five_hour) || pState.snapshot.groups[0];
+          const win = primaryGroup?.weekly || primaryGroup?.five_hour;
+          const rawReset = String(win?.resets_in || "").trim()
+            || String(win?.status_text || "").trim().replace(/^(?:Refreshes|Resets)\s+in\s+/i, "");
+          const compactReset = rawReset.split(/\s+/).slice(0, 2).join("");
+          if (compactReset && compactReset.length <= 10 && !subEl.textContent.includes(compactReset)) {
+            subEl.textContent = `${subEl.textContent} · ${compactReset}`;
+          }
         }
       }
 
@@ -6469,6 +6541,83 @@
         : "1.2M";
 
     const parts = [];
+    if (IS_WINDOWS) {
+      let winProvs = [];
+      if (showQuota) {
+        if (pinnedTrayProvs.length > 0) {
+          winProvs = QUOTA_TRAY_PROVIDERS.filter((pid) => pinnedTrayProvs.includes(pid));
+        } else {
+          winProvs = QUOTA_TRAY_PROVIDERS.filter((pid) => {
+            if (hiddenProvs.includes(pid)) return false;
+            const st = getProviderState(view, pid);
+            return !!(st?.snapshot || st?.detected_path);
+          });
+          if (winProvs.length === 0) {
+            winProvs = ["antigravity", "codex", "opencode"];
+          }
+        }
+      }
+      const sampleFallback = {
+        antigravity: { pct: 95, reset: "3d21h" },
+        codex: { pct: 62, reset: "4d1h" },
+        claude: { pct: 78, reset: "1d12h" },
+        opencode: { pct: 41, reset: "1d4h" },
+      };
+      const extraWinCount = Math.max(0, winProvs.length - 4);
+      winProvs.slice(0, 4).forEach((pid) => {
+        const meta = getProviderMeta(pid);
+        const st = getProviderState(view, pid);
+        const q = selectTrayPreviewQuota(pid, view, trayMetric);
+        const parsedPct = parseInt(String(q.value || ""), 10);
+        const hasReal = !q.placeholder && !Number.isNaN(parsedPct);
+        const pctNum = hasReal ? parsedPct : (sampleFallback[pid]?.pct ?? 75);
+        const primaryGroup = st?.snapshot?.groups?.find((g) => g.weekly || g.five_hour) || st?.snapshot?.groups?.[0];
+        const win = trayMetric === "session"
+          ? (primaryGroup?.five_hour || primaryGroup?.weekly)
+          : (primaryGroup?.weekly || primaryGroup?.five_hour);
+        const rawReset = String(win?.resets_in || "").trim()
+          || String(win?.status_text || "").trim().replace(/^(?:Refreshes|Resets)\s+in\s+/i, "");
+        const resetTxt = (rawReset.split(/\s+/).slice(0, 2).join("")) || (hasReal ? "" : (sampleFallback[pid]?.reset || ""));
+        const barColor = pctNum >= 50 ? "#16a34a" : pctNum >= 20 ? "#d97706" : "#dc2626";
+        const c = 2 * Math.PI * 11;
+        const arc = c * 0.78;
+        const fill = pctNum > 0 ? arc * (pctNum / 100) : 0;
+        parts.push(
+          `<span style="display:inline-flex;align-items:center;gap:5px;padding:2px 6px;">` +
+            `<span style="position:relative;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;flex-shrink:0;">` +
+              `<svg width="26" height="26" viewBox="0 0 26 26" style="transform:rotate(130deg);display:block;">` +
+                `<circle cx="13" cy="13" r="11" fill="none" stroke="rgba(15,23,42,0.14)" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="${arc.toFixed(1)} ${c.toFixed(1)}"></circle>` +
+                (fill > 0 ? `<circle cx="13" cy="13" r="11" fill="none" stroke="${barColor}" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="${fill.toFixed(1)} ${c.toFixed(1)}"></circle>` : "") +
+              `</svg>` +
+              `<img src="${escapeHtml(meta.iconSrc)}" width="12" height="12" alt="" style="position:absolute;" />` +
+            `</span>` +
+            `<span style="display:inline-flex;flex-direction:column;align-items:flex-start;line-height:1;">` +
+              `<span style="font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;">${pctNum}%</span>` +
+              (resetTxt ? `<span style="font-size:8.5px;font-weight:600;color:var(--ink-3);margin-top:2px;">${escapeHtml(resetTxt)}</span>` : "") +
+            `</span>` +
+          `</span>`
+        );
+      });
+      if (extraWinCount > 0) {
+        parts.push(
+          `<span style="display:inline-flex;align-items:center;justify-content:center;padding:3px 7px;border-radius:999px;background:rgba(15,23,42,0.06);font-size:10px;font-weight:700;color:var(--ink-2);">+${extraWinCount}</span>`
+        );
+      }
+      if (showTokens) {
+        parts.push(
+          `<span style="display:inline-flex;flex-direction:column;align-items:center;justify-content:center;min-width:48px;padding:3px 9px;gap:1px;border-radius:999px;background:rgba(15,23,42,0.06);margin-left:2px;">` +
+            `<span style="font-size:8.5px;font-weight:600;color:var(--ink-3);line-height:1;">${state.lang === "zh" ? "今日" : "TOK"}</span>` +
+            `<span style="font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums;">${escapeHtml(tokenText)}</span>` +
+          `</span>`
+        );
+      }
+      if (parts.length === 0) {
+        parts.push(`<span class="tray-preview-item"><span class="tray-preview-icon">${TRAY_PREVIEW_ICONS.vibebar}</span></span>`);
+      }
+      strip.innerHTML = parts.join("");
+      return;
+    }
+
     if (previewProvs.length === 0 && !showTokens) {
       parts.push(
         `<span class="tray-preview-item"><span class="tray-preview-icon">${TRAY_PREVIEW_ICONS.vibebar}</span></span>`
@@ -6636,6 +6785,19 @@
     const trayTokensSwitch = $("opt-tray-tokens");
     if (trayTokensSwitch) trayTokensSwitch.checked = showTokens;
 
+    const dockSectionEl = $("dock-widget-settings-section");
+    if (dockSectionEl) dockSectionEl.classList.toggle("hidden", !IS_WINDOWS);
+    const dockEnabledSwitch = $("opt-dock-widget-enabled");
+    if (dockEnabledSwitch) dockEnabledSwitch.checked = s.dock_widget_enabled !== false;
+    const dockLockedSwitch = $("opt-dock-widget-locked");
+    if (dockLockedSwitch) dockLockedSwitch.checked = Boolean(s.dock_widget_locked);
+    const dockOrientation = s.dock_widget_orientation === "vertical" ? "vertical" : "horizontal";
+    document.querySelectorAll("#dock-orientation-segmented .seg-item").forEach((btn) => {
+      const active = btn.dataset.dockOrientation === dockOrientation;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    });
+
     const helpTray = $("help-tray-display");
     if (helpTray) {
       if (view.tray_available === false) {
@@ -6650,7 +6812,7 @@
             ? dict.trayHelpWide(pinnedTrayProvs.length)
             : dict.trayHelpCustom(pinnedTrayProvs.length);
       } else {
-        helpTray.textContent = dict.trayHelpFollow;
+        helpTray.textContent = IS_WINDOWS ? dict.trayHelpAllWindows : dict.trayHelpFollow;
       }
     }
 
@@ -10702,6 +10864,39 @@
     $("opt-tray-tokens").addEventListener("change", async (e) => {
       await saveSettingsPatch({ show_tray_tokens: !!e.target.checked });
     });
+
+    const dockEnabledEl = $("opt-dock-widget-enabled");
+    if (dockEnabledEl) {
+      dockEnabledEl.addEventListener("change", async (e) => {
+        await saveSettingsPatch({ dock_widget_enabled: !!e.target.checked });
+      });
+    }
+    const dockLockedEl = $("opt-dock-widget-locked");
+    if (dockLockedEl) {
+      dockLockedEl.addEventListener("change", async (e) => {
+        await saveSettingsPatch({ dock_widget_locked: !!e.target.checked });
+      });
+    }
+    document
+      .querySelectorAll("#dock-orientation-segmented .seg-item")
+      .forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const orient = btn.dataset.dockOrientation;
+          if (!orient) return;
+          await saveSettingsPatch({ dock_widget_orientation: orient });
+        });
+      });
+    const dockResetBtn = $("btn-dock-widget-reset");
+    if (dockResetBtn) {
+      dockResetBtn.addEventListener("click", async () => {
+        try {
+          const snap = await invoke("reset_dock_widget_position");
+          if (snap) renderAll(snap);
+        } catch (err) {
+          console.error("reset_dock_widget_position failed:", err);
+        }
+      });
+    }
 
     document
       .querySelectorAll("#provider-vis-chips .prov-vis-chip")

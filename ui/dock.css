@@ -1,0 +1,229 @@
+:root {
+  --dock-ink: #141518;
+  --dock-muted: #5b616e;
+  --dock-hover: rgba(15, 23, 42, 0.08);
+  --dock-track: rgba(15, 23, 42, 0.14);
+  --dock-pill: rgba(15, 23, 42, 0.07);
+  --dock-ok: #16a34a;
+  --dock-warn: #d97706;
+  --dock-crit: #dc2626;
+  --dock-none: rgba(15, 23, 42, 0.25);
+}
+
+html[data-theme="dark"] {
+  --dock-ink: #f3f4f6;
+  --dock-muted: #9ca3af;
+  --dock-hover: rgba(255, 255, 255, 0.12);
+  --dock-track: rgba(255, 255, 255, 0.18);
+  --dock-pill: rgba(255, 255, 255, 0.1);
+  --dock-ok: #22c55e;
+  --dock-warn: #f59e0b;
+  --dock-crit: #ef4444;
+  --dock-none: rgba(255, 255, 255, 0.28);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.dock-root {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  cursor: grab;
+}
+
+.dock-root[data-orientation="vertical"] {
+  flex-direction: column;
+  padding: 6px 2px;
+  gap: 5px;
+}
+
+.dock-root[data-orientation="horizontal"] {
+  flex-direction: row;
+  padding: 4px 6px;
+  gap: 6px;
+}
+
+.dock-root.is-locked {
+  cursor: pointer;
+}
+
+.dock-tile {
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--dock-ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: inherit;
+  transition: background-color 120ms ease;
+}
+
+.dock-root[data-orientation="vertical"] .dock-tile {
+  width: 44px;
+  flex-direction: column;
+  padding: 2px 1px;
+  gap: 1px;
+}
+
+.dock-root[data-orientation="horizontal"] .dock-tile {
+  height: 36px;
+  flex-direction: row;
+  padding: 2px 5px;
+  gap: 5px;
+}
+
+.dock-tile:hover {
+  background: var(--dock-hover);
+}
+
+.dock-ring-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dock-root[data-orientation="vertical"] .dock-ring-wrap {
+  width: 30px;
+  height: 30px;
+}
+
+.dock-root[data-orientation="horizontal"] .dock-ring-wrap {
+  width: 28px;
+  height: 28px;
+}
+
+.dock-ring-svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(130deg);
+  display: block;
+}
+
+.dock-ring-track {
+  fill: none;
+  stroke: var(--dock-track);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
+
+.dock-ring-fill {
+  fill: none;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  transition: stroke-dasharray 240ms ease;
+}
+
+.dock-ring-fill.level-ok {
+  stroke: var(--dock-ok);
+}
+
+.dock-ring-fill.level-warn {
+  stroke: var(--dock-warn);
+}
+
+.dock-ring-fill.level-crit {
+  stroke: var(--dock-crit);
+}
+
+.dock-ring-fill.level-none {
+  stroke: var(--dock-none);
+}
+
+.dock-icon {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  display: block;
+  pointer-events: none;
+}
+
+.dock-root[data-orientation="horizontal"] .dock-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.dock-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.dock-root[data-orientation="horizontal"] .dock-meta {
+  align-items: flex-start;
+}
+
+.dock-pct {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--dock-ink);
+}
+
+.dock-root[data-orientation="horizontal"] .dock-pct {
+  font-size: 11px;
+}
+
+.dock-pct.is-muted {
+  color: var(--dock-muted);
+}
+
+.dock-reset {
+  font-size: 8.5px;
+  font-weight: 600;
+  line-height: 1.05;
+  margin-top: 1px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--dock-muted);
+  white-space: nowrap;
+}
+
+.dock-token-tile {
+  background: var(--dock-pill);
+  border-radius: 999px;
+}
+
+.dock-root[data-orientation="vertical"] .dock-token-tile {
+  width: 42px;
+  padding: 5px 2px;
+  margin-top: 2px;
+  gap: 1px;
+}
+
+.dock-root[data-orientation="horizontal"] .dock-token-tile {
+  height: 30px;
+  padding: 3px 9px;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.dock-token-lbl {
+  font-size: 8px;
+  font-weight: 600;
+  color: var(--dock-muted);
+  line-height: 1;
+}

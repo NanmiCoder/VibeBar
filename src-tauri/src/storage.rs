@@ -259,6 +259,36 @@ pub struct AppSettings {
     pub update_custom_proxy: Option<String>,
     /// Version tag skipped by the user so background checks stay quiet for that release.
     pub skipped_update_version: Option<String>,
+    /// Show the always-on-top floating weekly-quota strip on Windows taskbars.
+    #[serde(default = "default_dock_widget_enabled")]
+    pub dock_widget_enabled: bool,
+    /// Lock the floating strip position to prevent accidental dragging.
+    #[serde(default)]
+    pub dock_widget_locked: bool,
+    /// Saved logical X coordinate of the floating strip.
+    #[serde(default)]
+    pub dock_widget_x: Option<i32>,
+    /// Saved logical Y coordinate of the floating strip.
+    #[serde(default)]
+    pub dock_widget_y: Option<i32>,
+    /// Layout orientation of the floating strip: "horizontal" (default) or "vertical".
+    #[serde(default = "default_dock_widget_orientation")]
+    pub dock_widget_orientation: String,
+}
+
+fn default_dock_widget_enabled() -> bool {
+    cfg!(windows)
+}
+
+fn default_dock_widget_orientation() -> String {
+    "horizontal".to_string()
+}
+
+pub fn normalize_dock_widget_orientation(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "vertical" | "v" => "vertical",
+        _ => "horizontal",
+    }
 }
 
 impl Default for AppSettings {
@@ -297,6 +327,11 @@ impl Default for AppSettings {
             update_proxy_mode: "system".to_string(),
             update_custom_proxy: None,
             skipped_update_version: None,
+            dock_widget_enabled: default_dock_widget_enabled(),
+            dock_widget_locked: false,
+            dock_widget_x: None,
+            dock_widget_y: None,
+            dock_widget_orientation: default_dock_widget_orientation(),
         }
     }
 }
@@ -329,6 +364,8 @@ impl AppSettings {
         self.tray_quota_providers =
             sanitize_tray_quota_providers(&self.tray_quota_providers, &self.hidden_providers);
         self.tray_quota_metric = normalize_tray_quota_metric(&self.tray_quota_metric).to_string();
+        self.dock_widget_orientation =
+            normalize_dock_widget_orientation(&self.dock_widget_orientation).to_string();
         self.custom_agy_path = sanitize_optional_path(self.custom_agy_path);
         self.custom_codex_path = sanitize_optional_path(self.custom_codex_path);
         self.custom_claude_path = sanitize_optional_path(self.custom_claude_path);

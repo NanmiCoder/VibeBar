@@ -921,6 +921,51 @@
                 </div>
               </div>
 
+              <div class="settings-section hidden" id="dock-widget-settings-section">
+                <h2 class="settings-group-label" id="lbl-group-dock-widget"></h2>
+                <div class="settings-group">
+                  <label class="settings-row settings-row-clickable" for="opt-dock-widget-enabled">
+                    <span class="settings-row-copy">
+                      <span class="settings-row-title" id="lbl-dock-widget-enabled"></span>
+                      <span class="settings-row-sub" id="lbl-dock-widget-enabled-sub"></span>
+                    </span>
+                    <span class="mini-switch">
+                      <input type="checkbox" id="opt-dock-widget-enabled" />
+                    </span>
+                  </label>
+                  <div class="settings-row">
+                    <div class="settings-row-copy">
+                      <span class="settings-row-title" id="lbl-dock-widget-orientation"></span>
+                      <span class="settings-row-sub" id="lbl-dock-widget-orientation-sub"></span>
+                    </div>
+                    <div class="settings-row-control">
+                      <div class="seg-group settings-seg seg-2" id="dock-orientation-segmented" role="radiogroup" aria-labelledby="lbl-dock-widget-orientation">
+                        <button type="button" class="seg-item" data-dock-orientation="horizontal" id="btn-dock-orient-horizontal" role="radio" aria-checked="true"></button>
+                        <button type="button" class="seg-item" data-dock-orientation="vertical" id="btn-dock-orient-vertical" role="radio" aria-checked="false"></button>
+                      </div>
+                    </div>
+                  </div>
+                  <label class="settings-row settings-row-clickable" for="opt-dock-widget-locked">
+                    <span class="settings-row-copy">
+                      <span class="settings-row-title" id="lbl-dock-widget-locked"></span>
+                      <span class="settings-row-sub" id="lbl-dock-widget-locked-sub"></span>
+                    </span>
+                    <span class="mini-switch">
+                      <input type="checkbox" id="opt-dock-widget-locked" />
+                    </span>
+                  </label>
+                  <div class="settings-row">
+                    <div class="settings-row-copy">
+                      <span class="settings-row-title" id="lbl-dock-widget-reset"></span>
+                      <span class="settings-row-sub" id="lbl-dock-widget-reset-sub"></span>
+                    </div>
+                    <div class="settings-row-control">
+                      <button type="button" class="pill-btn-ghost pill-btn-sm" id="btn-dock-widget-reset"></button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               <div class="settings-section">
                 <h2 class="settings-group-label" id="lbl-group-tray-tokens"></h2>
                 <div class="settings-group">
