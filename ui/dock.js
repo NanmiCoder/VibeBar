@@ -173,11 +173,40 @@
     invoke("dock_widget_toggle_main", { provider }).catch(() => {});
   });
 
-  listen("dock-widget-update", (event) => {
-    render(event.payload);
-  }).catch(() => {});
+  // Subscribe before reading. A late initial reply must never undo a newer event.
+  let generation = 0;
+  async function reconcile() {
+    const request = ++generation;
+    try {
+      const payload = await invoke("get_dock_widget_payload");
+      if (request === generation) render(payload);
+    } catch (err) {
+      console.error("Dock sync failed", err);
+    }
+  }
 
-  invoke("get_dock_widget_payload")
-    .then(render)
-    .catch(() => {});
+  async function subscribe() {
+    try {
+      await listen("dock-widget-update", (event) => {
+        generation++;
+        render(event.payload);
+      });
+    } catch (err) {
+      console.error("Dock subscription failed", err);
+      setTimeout(subscribe, 1000);
+    }
+    await reconcile();
+  }
+
+  // Windows can deliver resize notifications out of order during a burst.
+  // Check the settled viewport once per frame, never replay old resize data.
+  let frame;
+  window.addEventListener("resize", () => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      const expected = innerHeight > innerWidth ? "vertical" : "horizontal";
+      if (root.dataset.orientation !== expected) reconcile();
+    });
+  });
+  subscribe();
 })();

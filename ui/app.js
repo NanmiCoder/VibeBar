@@ -6494,6 +6494,7 @@
     if (chosen) {
       return {
         label: chosen.label,
+        window: chosen.label === "Session" ? w5 : w7,
         value: `${Math.round(clampPct(chosen.pct))}%`,
         placeholder: false,
       };
@@ -6552,9 +6553,6 @@
             const st = getProviderState(view, pid);
             return !!(st?.snapshot || st?.detected_path);
           });
-          if (winProvs.length === 0) {
-            winProvs = ["antigravity", "codex", "opencode"];
-          }
         }
       }
       const sampleFallback = {
@@ -6566,15 +6564,11 @@
       const extraWinCount = Math.max(0, winProvs.length - 4);
       winProvs.slice(0, 4).forEach((pid) => {
         const meta = getProviderMeta(pid);
-        const st = getProviderState(view, pid);
         const q = selectTrayPreviewQuota(pid, view, trayMetric);
         const parsedPct = parseInt(String(q.value || ""), 10);
         const hasReal = !q.placeholder && !Number.isNaN(parsedPct);
         const pctNum = hasReal ? parsedPct : (sampleFallback[pid]?.pct ?? 75);
-        const primaryGroup = st?.snapshot?.groups?.find((g) => g.weekly || g.five_hour) || st?.snapshot?.groups?.[0];
-        const win = trayMetric === "session"
-          ? (primaryGroup?.five_hour || primaryGroup?.weekly)
-          : (primaryGroup?.weekly || primaryGroup?.five_hour);
+        const win = q.window;
         const rawReset = String(win?.resets_in || "").trim()
           || String(win?.status_text || "").trim().replace(/^(?:Refreshes|Resets)\s+in\s+/i, "");
         const resetTxt = (rawReset.split(/\s+/).slice(0, 2).join("")) || (hasReal ? "" : (sampleFallback[pid]?.reset || ""));
@@ -9963,15 +9957,17 @@
       .catch(() => {})
       .then(async () => {
         if (!state.view) return;
+        // A queued save already includes the latest values. Skip superseded clicks.
+        if (!Object.keys(patch).some((key) => state.pendingSettingsPatch.get(key)?.seq === patchSeq)) return;
         const nextSettings = { ...(state.view.settings || {}) };
         for (const [key, entry] of state.pendingSettingsPatch.entries()) {
           nextSettings[key] = entry.value;
         }
         try {
+          const submitted = new Map(state.pendingSettingsPatch);
           const updatedView = await invoke("update_settings", { settings: nextSettings });
-          for (const key of Object.keys(patch)) {
-            const currentPending = state.pendingSettingsPatch.get(key);
-            if (currentPending && currentPending.seq === patchSeq) {
+          for (const [key, entry] of submitted) {
+            if (state.pendingSettingsPatch.get(key) === entry) {
               state.pendingSettingsPatch.delete(key);
             }
           }

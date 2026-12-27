@@ -1022,6 +1022,11 @@ function installMockTauriInitScript(mockOptions = {}) {
     for (const fn of fns) fn({ event, payload });
   };
 
+  window.__emitDock = (payload) => {
+    if (payload.orientation) settings.dock_widget_orientation = payload.orientation;
+    if (payload.locked != null) settings.dock_widget_locked = payload.locked;
+    emit("dock-widget-update", payload);
+  };
   const getResolvedTheme = () => (settings.theme === "dark" ? "dark" : "light");
 
   // Use each smart tier's lower bound so the mock deadline is deterministic.
@@ -3394,6 +3399,56 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       assert.deepEqual(desktopOnly.errors, [], `Qoder desktop-only E2E errors:\n${desktopOnly.errors.join("\n")}`);
     } finally {
       await desktopOnly.context.close();
+    }
+  });
+
+  it("keeps one running Windows dock visible through repeated orientation changes", async () => {
+    const { page, context, errors } = await openPage("dock.html", { width: 310, height: 44 }, { platform: "Win32" });
+    try {
+      await page.waitForSelector(".dock-tile");
+      for (let i = 0; i < 20; i++) {
+        const vertical = i % 2 === 0;
+        const direction = vertical ? "vertical" : "horizontal";
+        await page.evaluate(async (orientation) => {
+          const payload = await window.__TAURI__.core.invoke("get_dock_widget_payload");
+          window.__emitDock({ ...payload, orientation, locked: true });
+        }, direction);
+        await page.setViewportSize(vertical ? { width: 48, height: 246 } : { width: 310, height: 44 });
+        const layout = await page.evaluate(() => {
+          const root = document.getElementById("dock-root");
+          const boxes = [...root.children].map((el) => el.getBoundingClientRect());
+          return [root.dataset.orientation, boxes.length, boxes.every((r) =>
+            r.width > 0 && r.height > 0 && r.top >= 0 && r.left >= 0 &&
+            r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1)];
+        });
+        assert.deepEqual(layout, [direction, 4, true]);
+      }
+      await page.evaluate(() => window.__emitDock({ items: [], today_tokens_label: "123" }));
+      assert.equal(await page.locator(".dock-tile").count(), 1);
+      await page.evaluate(() => window.__emitDock({ items: [], today_tokens_label: null }));
+      assert.equal(await page.locator(".dock-tile").count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("coalesces rapid Windows settings clicks and persists the last direction", async () => {
+    const { page, context } = await openPage("index.html", { width: 984, height: 620 }, { platform: "Win32" });
+    try {
+      await page.click("#nav-settings");
+      await page.click("#tab-settings-menubar");
+      await page.evaluate(() => {
+        for (let i = 0; i < 21; ++i) {
+          document.getElementById("btn-dock-orient-" + (i % 2 ? "horizontal" : "vertical")).click();
+        }
+      });
+      await page.waitForSelector("#btn-dock-orient-vertical.active");
+      const saves = await page.evaluate(() => window.__VIBEBAR_E2E_LOG__.filter((e) => e.cmd === "update_settings"));
+      assert.equal(saves.length, 1);
+      assert.equal(saves[0].args.settings.dock_widget_orientation, "vertical");
+    } finally {
+      await context.close();
     }
   });
 
