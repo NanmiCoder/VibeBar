@@ -494,7 +494,7 @@
       kpiAddonCredits: "Add-on Credits",
       localLogsActive: "Local logs active (offline)",
       kpiTokens: (rangeLabel) => `Tokens (${rangeLabel})`,
-      kpiLocalSessions: "Local Sessions",
+      kpiLocalSessions: (range) => `Sessions (${range})`,
       kpiTurns: (rangeLabel) => `Turns (${rangeLabel})`,
       kpiHealthy: "OK",
       kpiLow: "Low",
@@ -1084,7 +1084,7 @@
       kpiAddonCredits: "加油包积分",
       localLogsActive: "已检测到本地日志（离线统计）",
       kpiTokens: (rangeLabel) => `${rangeLabel} 消耗`,
-      kpiLocalSessions: "本地会话",
+      kpiLocalSessions: (range) => `${range} 本地会话`,
       kpiTurns: (rangeLabel) => `${rangeLabel} 轮次`,
       kpiHealthy: "充足",
       kpiLow: "偏低",
@@ -2587,9 +2587,16 @@
     return meta.localOnlySubEn || dict.obsidianLocalOnlySub;
   }
 
-  function getProviderSessionCount(report, providerId) {
-    if (!report) return 0;
-    return PROVIDERS.includes(providerId) ? Number(report[`${providerId}_sessions`] || 0) : 0;
+  function getSessionRangeLabel() {
+    return state.tokenRange === "last_180d" ? t().range180d : t().range30d;
+  }
+
+  function getProviderSessionCount(providerId) {
+    if (state.tokenRange === "last_180d") {
+      const entry = state.token180dCache.get(getActiveTokenProviderArg());
+      return entry?.sessions_by_provider?.[providerId] ?? null;
+    }
+    return state.tokenReport ? Number(state.tokenReport[`${providerId}_sessions`] || 0) : null;
   }
 
   function getPrimaryGroup(snapshot, providerId = getActiveProvider()) {
@@ -3595,16 +3602,14 @@
         state.tokenScope === "all"
           ? getSourceTotalsByKey(rangeData, activePid) || totals
           : totals;
-      const localSessions = state.tokenReport
-        ? getProviderSessionCount(state.tokenReport, activePid)
-        : null;
+      const localSessions = getProviderSessionCount(activePid);
       const localTurns = localRangeTotals ? Number(localRangeTotals.turns || 0) : null;
       slot1ValRowHtml = tokenLoading
         ? `<span class="skel kpi-val-skel"></span>`
         : `<span class="kpi-val">${escapeHtml(
             localSessions != null ? String(localSessions) : activeScanning ? "…" : "--"
           )}</span>`;
-      slot1Label = dict.kpiLocalSessions;
+      slot1Label = dict.kpiLocalSessions(getSessionRangeLabel());
       slot2ValRowHtml = tokenLoading
         ? `<span class="skel kpi-val-skel"></span>`
         : `<span class="kpi-val">${escapeHtml(
@@ -3698,15 +3703,13 @@
             : `<span class="kpi-val">${escapeHtml(formatCompactPct(addonPct))}</span>${addonBadge}`;
           slot2Label = dict.kpiAddonCredits;
         } else {
-          const localSessions = state.tokenReport
-            ? getProviderSessionCount(state.tokenReport, activePid)
-            : null;
+          const localSessions = getProviderSessionCount(activePid);
           slot2ValRowHtml = tokenLoading
             ? `<span class="skel kpi-val-skel"></span>`
             : `<span class="kpi-val">${escapeHtml(
                 localSessions != null ? String(localSessions) : activeScanning ? "…" : "--"
               )}</span>`;
-          slot2Label = dict.kpiLocalSessions;
+          slot2Label = dict.kpiLocalSessions(getSessionRangeLabel());
         }
       } else {
         slot2ValRowHtml = quotaLoading
@@ -5055,9 +5058,9 @@
     }
 
     const meta = getProviderMeta(activePid);
-    const sessCount = getProviderSessionCount(state.tokenReport, activePid);
+    const sessCount = getProviderSessionCount(activePid);
     const hintText = sessCount
-      ? `${meta.logHint} · ${dict.sessionsCount(sessCount)}`
+      ? `${meta.logHint} · ${getSessionRangeLabel()} · ${dict.sessionsCount(sessCount)}`
       : meta.logHint;
 
     return `
@@ -7935,7 +7938,7 @@
     const s = view?.settings || {};
     const u = state.updateStatus;
 
-    const curVer = u?.current_version || "0.1.20";
+    const curVer = u?.current_version || "0.1.21";
     const versionBadge = $("badge-update-version");
     const hasAvailableVersion = !!u?.available_version;
     const hasUpdate =
@@ -10053,6 +10056,7 @@
         if (res && res.summary) {
           state.token180dCache.set(providerArg, {
             summary: res.summary,
+            sessions_by_provider: res.sessions_by_provider,
             scanned_at: res.scanned_at || new Date().toISOString(),
             loadedAt: Date.now(),
           });

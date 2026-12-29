@@ -191,6 +191,8 @@ pub struct LocalTokenRangeReport {
     pub days: u32,
     pub scanned_at: String,
     pub scan_duration_ms: u64,
+    #[serde(default)]
+    pub sessions_by_provider: BTreeMap<String, u64>,
     pub summary: RangeUsageSummary,
 }
 

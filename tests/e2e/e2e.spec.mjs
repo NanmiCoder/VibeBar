@@ -1249,6 +1249,7 @@ function installMockTauriInitScript(mockOptions = {}) {
               days,
               scanned_at: nowIso,
               scan_duration_ms: 16,
+              sessions_by_provider: { zcode: 13, doubaowork: 16 },
               summary: makeRangeSummary(82, days, args.provider),
             };
           }
@@ -1331,7 +1332,7 @@ function installMockTauriInitScript(mockOptions = {}) {
           case "get_update_status":
             if (opts.updateStatus) return opts.updateStatus;
             return {
-              current_version: "0.1.20",
+              current_version: "0.1.21",
               status: "idle",
               latest_version: null,
               release_notes: null,
@@ -2706,6 +2707,44 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       assert.deepEqual(tray.errors, []);
     } finally {
       await tray.context.close();
+    }
+  });
+
+  it("uses the selected provider's 180-day session count, including in All scope", async () => {
+    const { context, page, errors } = await openPage(
+      "index.html", { width: 984, height: 640 }, { activeProvider: "zcode", language: "en" },
+    );
+    try {
+      const sessions = page.locator("#inline-kpis .kpi-val").first();
+      const sessionLabel = page.locator("#inline-kpis .kpi-label").first();
+      await page.waitForSelector('#prov-zcode[aria-selected="true"]');
+      await page.waitForSelector("#inline-kpis .kpi-val");
+      assert.equal(await sessions.textContent(), "3");
+      await page.click('#analytics-card [data-range="last_180d"]');
+      await page.waitForSelector("#analytics-card .bar-hit");
+      assert.equal(await sessions.textContent(), "13");
+      assert.equal(await sessionLabel.textContent(), "Sessions (180D)");
+      assert.match(await page.textContent("#analytics-card .source-quiet-line"), /13 sessions/);
+      if (process.env.VIBEBAR_SCREENSHOT_DIR) {
+        await page.screenshot({
+          path: path.join(process.env.VIBEBAR_SCREENSHOT_DIR, "zcode-180d-sessions.png"),
+          animations: "disabled",
+        });
+      }
+      await page.click("#prov-doubaowork");
+      await page.waitForSelector('#prov-doubaowork[aria-selected="true"]');
+      await page.waitForSelector("#analytics-card .bar-hit");
+      assert.equal(await sessions.textContent(), "16");
+      await page.click('.scope-link-btn[data-scope="all"]');
+      await page.waitForSelector('.source-pill[data-src="doubaowork"]');
+      assert.equal(await sessions.textContent(), "16");
+      await page.click('#analytics-card [data-range="last_30d"]');
+      assert.equal(await sessions.textContent(), "6");
+      assert.equal(await sessionLabel.textContent(), "Sessions (30D)");
+      await assertNoHorizontalOverflow(page, "session counts after switching ranges");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
     }
   });
 

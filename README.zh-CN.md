@@ -269,10 +269,10 @@ Harness 的缓存明细不完整时，VibeBar 保留模型报告的 Token 总数
 
 ### Linux 安装与使用
 
-任选一种格式安装。下方以 `0.1.20` 为例，请在下载目录中使用实际下载的文件名。
+任选一种格式安装。下方以 `0.1.21` 为例，请在下载目录中使用实际下载的文件名。
 
-- **Ubuntu / Debian** 推荐运行 `sudo apt install ./VibeBar_0.1.20_amd64.deb`，然后从应用菜单打开 VibeBar。升级 deb 包时系统可能要求管理员授权。
-- **AppImage** 将文件放到固定的可写目录，执行 `chmod +x VibeBar_0.1.20_amd64.AppImage` 后双击运行。若系统提示缺少 `libfuse.so.2`，请安装发行版提供的 FUSE 2 兼容库。
+- **Ubuntu / Debian** 推荐运行 `sudo apt install ./VibeBar_0.1.21_amd64.deb`，然后从应用菜单打开 VibeBar。升级 deb 包时系统可能要求管理员授权。
+- **AppImage** 将文件放到固定的可写目录，执行 `chmod +x VibeBar_0.1.21_amd64.AppImage` 后双击运行。若系统提示缺少 `libfuse.so.2`，请安装发行版提供的 FUSE 2 兼容库。
 - **更新** deb 版通过系统授权窗口安装已验签的更新。取消授权会立即停止安装。系统缺少 `pkexec` 或直接运行解包后的 `AppRun` 时，设置中仍会提示有新版本，请前往发布页手动下载。
 - **系统托盘** 在支持 StatusNotifierItem 的桌面上，点击图标可唤起主窗口，菜单可查看额度、今日 Token 和刷新操作。部分 GNOME 桌面需要启用 [AppIndicator 扩展](https://extensions.gnome.org/extension/615/appindicator-support/)。没有托盘时，关闭窗口会最小化到任务栏，再次启动也可唤起原窗口。要结束进程，请在设置中选择退出。
 - **桌面环境** 从应用菜单启动时若找不到 CLI，可在设置中指定可执行文件路径。更新代理支持桌面会话的代理环境变量及手动配置。复制分享图需要 `wl-clipboard`（Wayland）或 `xclip`（X11），也可以直接保存 PNG。年度报告视频导出取决于 WebKitGTK 和系统编码器。
