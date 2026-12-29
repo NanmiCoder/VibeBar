@@ -3848,6 +3848,10 @@ details[open] > .settings-disclosure-summary .disclosure-chevron {
   border: 1px solid var(--border-subtle);
 }
 
+.seg-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .seg-3 {
   grid-template-columns: repeat(3, 1fr);
 }

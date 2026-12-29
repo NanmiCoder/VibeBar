@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::pty_quota::{QuotaGroup, QuotaSnapshot};
+use crate::pty_quota::{QuotaGroup, QuotaSnapshot, QuotaWindow};
 use crate::storage::{
     self, AppSettings, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEX, PROVIDER_GROK,
     PROVIDER_KIMI, PROVIDER_MINIMAX, PROVIDER_OPENCODE, PROVIDER_QODER, QUOTA_TRAY_PROVIDERS,
@@ -141,6 +141,17 @@ pub fn select_quota_metric_for_snapshot(
     snapshot: &QuotaSnapshot,
     metric: &str,
 ) -> Option<(&'static str, i64)> {
+    select_quota_window_for_snapshot(provider, snapshot, metric).map(|(label, window)| {
+        (label, window.remaining_percent.clamp(0.0, 100.0).round() as i64)
+    })
+}
+
+/// Keep the reset time and percentage tied to the same window, including fallback groups.
+pub(crate) fn select_quota_window_for_snapshot<'a>(
+    provider: &str,
+    snapshot: &'a QuotaSnapshot,
+    metric: &str,
+) -> Option<(&'static str, &'a QuotaWindow)> {
     let group = select_primary_group(provider, &snapshot.groups)
         .filter(|g| g.weekly.is_some() || g.five_hour.is_some())
         .or_else(|| {
@@ -150,32 +161,19 @@ pub fn select_quota_metric_for_snapshot(
                 .find(|g| g.weekly.is_some() || g.five_hour.is_some())
         })?;
 
-    let w7 = group.weekly.as_ref();
-    let w5 = group.five_hour.as_ref();
-    let norm_metric = storage::normalize_tray_quota_metric(metric);
-
-    let chosen = match norm_metric {
-        TRAY_METRIC_SESSION => w5
-            .map(|w| ("Session", w.remaining_percent))
-            .or_else(|| w7.map(|w| (weekly_window_label(&w.status_text), w.remaining_percent))),
-        TRAY_METRIC_LOWEST => match (w5, w7) {
-            (Some(s), Some(w)) => {
-                if s.remaining_percent < w.remaining_percent {
-                    Some(("Session", s.remaining_percent))
-                } else {
-                    Some((weekly_window_label(&w.status_text), w.remaining_percent))
-                }
-            }
-            (Some(s), None) => Some(("Session", s.remaining_percent)),
-            (None, Some(w)) => Some((weekly_window_label(&w.status_text), w.remaining_percent)),
-            (None, None) => None,
+    let weekly = group
+        .weekly
+        .as_ref()
+        .map(|w| (weekly_window_label(&w.status_text), w));
+    let session = group.five_hour.as_ref().map(|w| ("Session", w));
+    match storage::normalize_tray_quota_metric(metric) {
+        TRAY_METRIC_SESSION => session.or(weekly),
+        TRAY_METRIC_LOWEST => match (session, weekly) {
+            (Some((_, s)), Some((_, w))) if s.remaining_percent < w.remaining_percent => session,
+            _ => weekly.or(session),
         },
-        _ => w7
-            .map(|w| (weekly_window_label(&w.status_text), w.remaining_percent))
-            .or_else(|| w5.map(|w| ("Session", w.remaining_percent))),
-    };
-
-    chosen.map(|(label, pct)| (label, pct.clamp(0.0, 100.0).round() as i64))
+        _ => weekly.or(session),
+    }
 }
 
 fn placeholder_metric_label(metric: &str) -> &'static str {

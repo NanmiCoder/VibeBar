@@ -480,6 +480,11 @@ function installMockTauriInitScript(mockOptions = {}) {
     update_proxy_mode: "system",
     update_custom_proxy: null,
     skipped_update_version: null,
+    dock_widget_enabled: Boolean(opts.dockEnabled),
+    dock_widget_locked: false,
+    dock_widget_x: null,
+    dock_widget_y: null,
+    dock_widget_orientation: opts.dockOrientation || "horizontal",
   };
 
   let launchAtLogin = false;
@@ -1040,6 +1045,16 @@ function installMockTauriInitScript(mockOptions = {}) {
     for (const fn of fns) fn({ event, payload });
   };
 
+  window.__navigateFromDock = (provider) => {
+    settings.active_provider = provider;
+    emit("quota-state-updated", getAppState());
+    emit("navigate-view", "overview");
+  };
+  window.__emitDock = (payload) => {
+    if (payload.orientation) settings.dock_widget_orientation = payload.orientation;
+    if (payload.locked != null) settings.dock_widget_locked = payload.locked;
+    emit("dock-widget-update", payload);
+  };
   const getResolvedTheme = () => (settings.theme === "dark" ? "dark" : "light");
 
   // Use each smart tier's lower bound so the mock deadline is deterministic.
@@ -1404,7 +1419,26 @@ function installMockTauriInitScript(mockOptions = {}) {
           case "show_alert_toast_window":
           case "dismiss_alert_toast":
           case "open_main_from_toast":
+          case "dock_widget_start_drag":
+          case "dock_widget_toggle_main":
             return null;
+          case "reset_dock_widget_position":
+            settings.dock_widget_x = null;
+            settings.dock_widget_y = null;
+            return getAppState();
+          case "get_dock_widget_payload":
+            return {
+              items: [
+                { provider: "antigravity", name: "Antigravity", remaining_percent: 95, resets_in: "3d21h", metric_label: "Weekly", fetched_at: nowIso, refreshing: false, stale: false },
+                { provider: "codex", name: "Codex", remaining_percent: 62, resets_in: "4d1h", metric_label: "Weekly", fetched_at: nowIso, refreshing: false, stale: false },
+                { provider: "opencode", name: "OpenCode", remaining_percent: 41, resets_in: "1d4h", metric_label: "Weekly", fetched_at: nowIso, refreshing: false, stale: false },
+              ],
+              today_tokens_label: settings.show_tray_tokens ? (settings.language === "en" ? "1.3M" : "130万") : null,
+              locked: Boolean(settings.dock_widget_locked),
+              orientation: settings.dock_widget_orientation || "horizontal",
+              resolved_theme: getResolvedTheme(),
+              language: settings.language === "en" ? "en" : "zh",
+            };
           default:
             throw new Error(`Unexpected invoke command in E2E mock: ${cmd}`);
         }
@@ -3059,7 +3093,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
         () => document.getElementById("prov-pct-opencode")?.textContent?.trim() === "73%",
       );
       assert.equal((await page.textContent("#prov-pct-opencode")).trim(), "73%");
-      assert.equal((await page.textContent("#prov-sub-opencode")).trim(), "OpenCode Go");
+      assert.equal((await page.textContent("#prov-sub-opencode")).trim(), "OpenCode Go · 3d4h");
       assert.equal(await page.$eval("#prov-bar-opencode", (el) => el.style.width), "73%");
       const sidebarTitle = await page.getAttribute("#prov-opencode", "title");
       assert.ok(sidebarTitle && sidebarTitle.startsWith("OpenCode"), sidebarTitle);
@@ -3347,7 +3381,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       await live.page.waitForFunction(
         () => document.getElementById("prov-pct-qoder")?.textContent?.trim() === "78%",
       );
-      assert.equal((await live.page.textContent("#prov-sub-qoder")).trim(), "Pro");
+      assert.equal((await live.page.textContent("#prov-sub-qoder")).trim(), "Pro · 14d2h");
       const kpiText = await live.page.innerText("#inline-kpis");
       assert.match(kpiText, /Plan Credits/);
       assert.match(kpiText, /Add-on Credits/);
@@ -3397,6 +3431,214 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       assert.deepEqual(desktopOnly.errors, [], `Qoder desktop-only E2E errors:\n${desktopOnly.errors.join("\n")}`);
     } finally {
       await desktopOnly.context.close();
+    }
+  });
+
+  it("keeps Windows strip opt-in and pairs live resets with the displayed quota", async () => {
+    const { page, context, errors } = await openPage("index.html", { width: 984, height: 640 }, { platform: "Win32" });
+    try {
+      await page.click("#nav-settings");
+      await page.click("#tab-settings-menubar");
+      assert.equal(await page.isChecked("#opt-dock-widget-enabled"), false);
+      await page.click('label[for="opt-dock-widget-enabled"]');
+      await page.waitForFunction(() => window.__VIBEBAR_E2E_LOG__.some(
+        (entry) => entry.cmd === "update_settings" && entry.args.settings.dock_widget_enabled));
+      await page.evaluate(async () => {
+        const { providers } = await window.__TAURI__.core.invoke("get_state");
+        const agy = providers.antigravity.snapshot;
+        const patch = window.__VIBEBAR_E2E_EMIT_PROVIDER_PATCH__;
+        patch("antigravity", { snapshot: { ...agy, groups: [
+          { ...agy.groups[0], name: "Claude", weekly: { remaining_percent: 19, resets_in: "2h" } },
+          { ...agy.groups[0], name: "Gemini", weekly: { remaining_percent: 88, resets_in: "5d" } },
+        ] } });
+        patch("codex", { snapshot: null, refreshing: true });
+        const claude = providers.claude.snapshot;
+        patch("claude", { snapshot: { ...claude, groups: [{
+          ...claude.groups[0], weekly: { remaining_percent: 33, status_text: "Resets Dec 4 at 12:59am" },
+        }] } });
+      });
+      await page.waitForFunction(() => document.getElementById("prov-pct-antigravity").textContent === "88%");
+      assert.match(await page.textContent("#prov-sub-antigravity"), /· 5d$/);
+      assert.doesNotMatch(await page.textContent("#prov-sub-claude"), /ResetsDec/);
+      const preview = await page.textContent("#tray-preview-strip");
+      assert.match(preview, /88%5d…33%/);
+      assert.doesNotMatch(preview, /62%|ResetsDec/);
+      await page.evaluate(() => window.__navigateFromDock("codex"));
+      await page.waitForSelector("#view-overview:not(.hidden)");
+      assert.equal(await page.getAttribute("#prov-codex", "aria-selected"), "true");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("fits eight Windows quota tiles and tokens, flags stale data and expires relative resets", async () => {
+    const { page, context, errors } = await openPage("dock.html", { width: 752, height: 44 }, { platform: "Win32" });
+    try {
+      await page.waitForSelector(".dock-tile");
+      const durations = await page.evaluate(() => {
+        const now = Date.now();
+        const fetched = new Date(now - 10 * 60_000).toISOString();
+        return ["12m", "10m", "3d 21h", "Dec 4", "75% used"].map(
+          (resets_in) => window.compactQuotaReset({ resets_in }, fetched, now));
+      });
+      assert.deepEqual(durations, ["2m", "", "3d20h", "", ""]);
+      for (const orientation of ["horizontal", "vertical"]) {
+        await page.setViewportSize(orientation === "vertical" ? { width: 48, height: 572 } : { width: 752, height: 44 });
+        await page.evaluate((orientation) => {
+          const names = ["antigravity", "codex", "claude", "grok", "kimi", "minimax", "qoder", "opencode"];
+          window.__emitDock({
+            orientation, language: "en", locked: true, today_tokens_label: "1.2M",
+            items: names.map((provider, i) => ({
+              provider, name: provider, remaining_percent: 100, stale: i === 0,
+              fetched_at: new Date().toISOString(), resets_in: "29d 23h",
+            })),
+          });
+        }, orientation);
+        assert.equal(await page.locator(".dock-tile").count(), 9);
+        assert.equal(await page.textContent(".is-stale .dock-reset"), "Stale");
+        assert.equal(await page.locator(".is-stale .dock-ring-fill").count(), 0);
+        assert.equal(await page.textContent('[data-provider="codex"] .dock-reset'), "29d23h");
+        assert.equal(await page.evaluate(() => [...document.querySelectorAll(".dock-tile, .dock-reset, .dock-pct")]
+          .every((el) => {
+            const r = el.getBoundingClientRect();
+            return r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1;
+          })), true);
+      }
+      await page.click('[data-provider="codex"]');
+      assert.equal(await page.evaluate(() => window.__VIBEBAR_E2E_LOG__.find(
+        (entry) => entry.cmd === "dock_widget_toggle_main").args.provider), "codex");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("keeps one running Windows dock visible through repeated orientation changes", async () => {
+    const { page, context, errors } = await openPage("dock.html", { width: 310, height: 44 }, { platform: "Win32" });
+    try {
+      await page.waitForSelector(".dock-tile");
+      for (let i = 0; i < 20; i++) {
+        const vertical = i % 2 === 0;
+        const direction = vertical ? "vertical" : "horizontal";
+        await page.evaluate(async (orientation) => {
+          const payload = await window.__TAURI__.core.invoke("get_dock_widget_payload");
+          window.__emitDock({ ...payload, orientation, locked: true });
+        }, direction);
+        await page.setViewportSize(vertical ? { width: 48, height: 246 } : { width: 310, height: 44 });
+        const layout = await page.evaluate(() => {
+          const root = document.getElementById("dock-root");
+          const boxes = [...root.children].map((el) => el.getBoundingClientRect());
+          return [root.dataset.orientation, boxes.length, boxes.every((r) =>
+            r.width > 0 && r.height > 0 && r.top >= 0 && r.left >= 0 &&
+            r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1)];
+        });
+        assert.deepEqual(layout, [direction, 4, true]);
+      }
+      await page.evaluate(() => window.__emitDock({ items: [], today_tokens_label: "123" }));
+      assert.equal(await page.locator(".dock-tile").count(), 1);
+      await page.evaluate(() => window.__emitDock({ items: [], today_tokens_label: null }));
+      assert.equal(await page.locator(".dock-tile").count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("coalesces rapid Windows settings clicks and persists the last direction", async () => {
+    const { page, context } = await openPage("index.html", { width: 984, height: 620 }, { platform: "Win32" });
+    try {
+      await page.click("#nav-settings");
+      await page.click("#tab-settings-menubar");
+      await page.evaluate(() => {
+        for (let i = 0; i < 21; ++i) {
+          document.getElementById("btn-dock-orient-" + (i % 2 ? "horizontal" : "vertical")).click();
+        }
+      });
+      await page.waitForSelector("#btn-dock-orient-vertical.active");
+      const saves = await page.evaluate(() => window.__VIBEBAR_E2E_LOG__.filter((e) => e.cmd === "update_settings"));
+      assert.equal(saves.length, 1);
+      assert.equal(saves[0].args.settings.dock_widget_orientation, "vertical");
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("renders Windows Taskbar settings, circular gauge strip preview, and dock.html in horizontal and vertical modes", async () => {
+    const winSettings = await openPage("index.html", { width: 984, height: 620 }, {
+      platform: "Win32",
+      language: "zh",
+    });
+    try {
+      await winSettings.page.click("#nav-settings");
+      await winSettings.page.click("#tab-settings-menubar");
+      await winSettings.page.waitForSelector("#settings-panel-menubar:not(.hidden)");
+      assert.equal(await winSettings.page.textContent("#lbl-tab-menubar"), "任务栏");
+      assert.equal(await winSettings.page.textContent("#lbl-tray-preview"), "Windows 悬浮条预览");
+      assert.equal(await winSettings.page.textContent("#btn-tray-mode-follow"), "全部渠道");
+      assert.equal(await winSettings.page.isVisible("#dock-widget-settings-section"), true);
+
+      await winSettings.page.click("#btn-dock-orient-vertical");
+      await winSettings.page.waitForSelector("#btn-dock-orient-vertical.active");
+      await winSettings.page.click("#btn-dock-widget-reset");
+
+      const screenshots = process.env.VIBEBAR_SCREENSHOT_DIR;
+      if (screenshots) {
+        await winSettings.page.screenshot({
+          path: path.join(screenshots, "windows-taskbar-settings.png"),
+          animations: "disabled",
+        });
+      }
+      assert.deepEqual(winSettings.errors, []);
+    } finally {
+      await winSettings.context.close();
+    }
+
+    const horizDock = await openPage("dock.html", { width: 310, height: 44 }, {
+      platform: "Win32",
+      language: "zh",
+      dockOrientation: "horizontal",
+    });
+    try {
+      await horizDock.page.waitForSelector('#dock-root[data-orientation="horizontal"] .dock-tile');
+      const tiles = await horizDock.page.$$(".dock-tile");
+      assert.equal(tiles.length, 4);
+      const screenshots = process.env.VIBEBAR_SCREENSHOT_DIR;
+      if (screenshots) {
+        await horizDock.page.evaluate(() => {
+          document.body.style.background = "linear-gradient(180deg, #dce3ee 0%, #d4dce8 100%)";
+        });
+        await horizDock.page.screenshot({
+          path: path.join(screenshots, "windows-dock-horizontal.png"),
+          animations: "disabled",
+        });
+      }
+      assert.deepEqual(horizDock.errors, []);
+    } finally {
+      await horizDock.context.close();
+    }
+
+    const vertDock = await openPage("dock.html", { width: 48, height: 236 }, {
+      platform: "Win32",
+      language: "zh",
+      dockOrientation: "vertical",
+    });
+    try {
+      await vertDock.page.waitForSelector('#dock-root[data-orientation="vertical"] .dock-tile');
+      const screenshots = process.env.VIBEBAR_SCREENSHOT_DIR;
+      if (screenshots) {
+        await vertDock.page.evaluate(() => {
+          document.body.style.background = "linear-gradient(180deg, #1c2028 0%, #151820 100%)";
+          document.documentElement.dataset.theme = "dark";
+        });
+        await vertDock.page.screenshot({
+          path: path.join(screenshots, "windows-dock-vertical-dark.png"),
+          animations: "disabled",
+        });
+      }
+      assert.deepEqual(vertDock.errors, []);
+    } finally {
+      await vertDock.context.close();
     }
   });
 });
