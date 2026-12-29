@@ -17,6 +17,7 @@
     "doubaowork",
     "dsh",
     "opencode",
+    "zcode",
   ];
   const LOCAL_TOKEN_PROVIDERS = new Set([
     "codebuddy",
@@ -24,6 +25,7 @@
     "commandcode",
     "workbuddy",
     "doubaowork",
+    "zcode",
   ]);
   const QUOTA_TRAY_PROVIDERS = [
     "antigravity",
@@ -317,6 +319,30 @@
       statusId: "cli-status-opencode",
       installBtnId: "cli-install-opencode",
     },
+    zcode: {
+      id: "zcode",
+      name: "ZCode",
+      shortName: "ZCode",
+      cliName: "zcode",
+      iconSrc: "./icons/zcode-color.svg",
+      engineBadge: "ZCode CLI & Desktop",
+      engineBadgeZh: "ZCode CLI / 桌面端",
+      poolsBadge: "Local Tokens",
+      poolsBadgeZh: "纯离线统计",
+      logHint: "~/.zcode/cli/db/db.sqlite",
+      loginCmd: "zcode login",
+      localOnlyDescEn:
+        "Tracked purely offline from the ZCode CLI & Desktop SQLite store (~/.zcode/cli/db/db.sqlite) — input, output, reasoning & cache breakdown on the right.",
+      localOnlyDescZh:
+        "纯离线解析 ZCode CLI 与桌面端本地 SQLite（~/.zcode/cli/db/db.sqlite），按天与模型汇总输入、输出、思考、缓存及请求测速。",
+      localOnlySubEn: "Offline SQLite · CLI & Desktop",
+      localOnlySubZh: "本地数据库 · CLI 与桌面端",
+      customPathKey: "custom_zcode_path",
+      inputId: "opt-zcode-path",
+      dotId: "cli-dot-zcode",
+      statusId: "cli-status-zcode",
+      installBtnId: "cli-install-zcode",
+    },
     commandcode: {
       id: "commandcode",
       name: "Command Code",
@@ -461,6 +487,7 @@
         doubaowork: "Input only",
         dsh: "Bonus",
         opencode: "5-Hour Limit",
+        zcode: "Local Logs",
       },
       kpiWeekly: "Weekly Pool",
       kpiPlanCredits: "Plan Credits",
@@ -483,6 +510,8 @@
       cliNotFoundDsh: "Install DeepSeek Harness and sign in with a DeepSeek account to check your balance.",
       cliNotFoundOpencode:
         "OpenCode CLI and Desktop share the local SQLite store ~/.local/share/opencode/opencode.db. Start an OpenCode session to populate local token stats.",
+      cliNotFoundZcode:
+        "Zero-OAuth: install ZCode (or set the path to `zcode` / ZCode Desktop bundled `zcode.cjs`) and start a session to track local SQLite tokens and speed.",
       apiBalanceChip: "Pay-as-you-go",
       apiBalanceBadge: "PayG",
       apiBalanceDesc: "Pay-as-you-go · Offline token analytics on the right",
@@ -617,6 +646,7 @@
       srcCommandcode: "CmdCode",
       srcDsh: "DSH",
       srcOpencode: "OpenCode",
+      srcZcode: "ZCode",
       sessionsCount: (n) => (n === 1 ? "1 session" : `${n} sessions`),
       chartMetricTotal: "Local Tokens",
       planLocalTokens: "Local Tokens",
@@ -1031,6 +1061,7 @@
         doubaowork: "仅输入",
         dsh: "赠金",
         opencode: "5小时限额",
+        zcode: "本地统计",
       },
       kpiWeekly: "每周总额度",
       kpiPlanCredits: "套餐积分",
@@ -1053,6 +1084,8 @@
       cliNotFoundDsh: "安装 DeepSeek Harness 并登录 DeepSeek 平台账号即可查询余额。",
       cliNotFoundOpencode:
         "OpenCode CLI 与桌面端共享本地 SQLite（~/.local/share/opencode/opencode.db）。使用 OpenCode 开始会话后即可统计本地 Token 用量。",
+      cliNotFoundZcode:
+        "零 OAuth 架构：安装 ZCode（或在设置中指定 `zcode` / ZCode 桌面端内置 `zcode.cjs` 路径）并开始会话后，即可纯离线统计本地 Token 与测速。",
       apiBalanceChip: "按量计费",
       apiBalanceBadge: "按量",
       apiBalanceDesc: "按量计费 · 右侧实时统计本地 Token 消耗",
@@ -1186,6 +1219,7 @@
       srcCommandcode: "CmdCode",
       srcDsh: "DSH",
       srcOpencode: "OpenCode",
+      srcZcode: "ZCode",
       sessionsCount: (n) => `${n} 个会话`,
       chartMetricTotal: "本地消耗",
       planLocalTokens: "本地 Token",
@@ -2176,6 +2210,7 @@
     if (activePid === "commandcode") return dict.cliNotFoundCommandcode;
     if (activePid === "dsh") return dict.cliNotFoundDsh;
     if (activePid === "opencode") return dict.cliNotFoundOpencode;
+    if (activePid === "zcode") return dict.cliNotFoundZcode;
     return dict.cliNotFoundInstall(meta.name, meta.loginCmd);
   }
 
@@ -2499,7 +2534,8 @@
       snap.source === "official_trae_cli_local" ||
       snap.source === "official_commandcode_cli_local" ||
       snap.source === "official_dsh_cli_local" ||
-      snap.source === "official_opencode_cli_local"
+      snap.source === "official_opencode_cli_local" ||
+      snap.source === "official_zcode_cli_local"
     );
   }
 
@@ -2639,7 +2675,7 @@
 
   function getScanPathHint() {
     if (state.tokenScope === "all") {
-      return "~/.gemini · ~/.codex · ~/.claude · ~/.grok · ~/.kimi-code · ~/.minimax · ~/.codebuddy · ~/.qoder / ~/.qoder-cn · ~/.trae/cli · ~/.commandcode · ~/.workbuddy · DoubaoWork · ~/.dsh/sessions · ~/.local/share/opencode/opencode.db";
+      return "~/.gemini · ~/.codex · ~/.claude · ~/.grok · ~/.kimi-code · ~/.minimax · ~/.codebuddy · ~/.qoder / ~/.qoder-cn · ~/.trae/cli · ~/.commandcode · ~/.workbuddy · DoubaoWork · ~/.dsh/sessions · ~/.local/share/opencode/opencode.db · ~/.zcode/cli/db/db.sqlite";
     }
     return getProviderMeta(getActiveProvider()).logHint;
   }
@@ -2713,6 +2749,7 @@
     if (s === "doubaowork") return t().srcDoubaowork;
     if (s === "dsh") return "DSH";
     if (s === "opencode") return "OpenCode";
+    if (s === "zcode") return "ZCode";
     return s || "";
   }
 
@@ -2929,6 +2966,7 @@
     setPlaceholder("opt-commandcode-path", dict.cliPathPlaceholder("command-code"));
     setPlaceholder("opt-dsh-path", dict.cliPathPlaceholder("dsh"));
     setPlaceholder("opt-opencode-path", dict.cliPathPlaceholder("opencode"));
+    setPlaceholder("opt-zcode-path", dict.cliPathPlaceholder("zcode"));
     setText("btn-save-paths", dict.saveBtn);
     setText("btn-back", dict.backBtn);
     setText("btn-quit", dict.quitBtn);
@@ -4912,6 +4950,7 @@
         { key: "doubaowork", label: dict.srcDoubaowork },
         { key: "dsh", label: dict.srcDsh },
         { key: "opencode", label: dict.srcOpencode },
+        { key: "zcode", label: dict.srcZcode },
       ];
       return `
         <div class="source-tabs" role="tablist">
@@ -10170,6 +10209,7 @@
     const commandcodeVal = ($("opt-commandcode-path")?.value || "").trim();
     const dshVal = ($("opt-dsh-path")?.value || "").trim();
     const opencodeVal = ($("opt-opencode-path")?.value || "").trim();
+    const zcodeVal = ($("opt-zcode-path")?.value || "").trim();
     state.dirtyPathInputs.clear();
     await saveSettingsPatch({
       custom_agy_path: agyVal || null,
@@ -10184,6 +10224,7 @@
       custom_commandcode_path: commandcodeVal || null,
       custom_dsh_path: dshVal || null,
       custom_opencode_path: opencodeVal || null,
+      custom_zcode_path: zcodeVal || null,
     });
   }
 
@@ -10927,6 +10968,8 @@
       "opt-trae-path",
       "opt-commandcode-path",
       "opt-dsh-path",
+      "opt-opencode-path",
+      "opt-zcode-path",
     ].forEach((id) => {
       const el = $(id);
       if (el) {

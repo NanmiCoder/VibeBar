@@ -56,6 +56,7 @@
     doubaowork: "./icons/doubaowork-color.png",
     dsh: "./icons/dsh-color.svg",
     opencode: "./icons/opencode-color.svg",
+    zcode: "./icons/zcode-color.svg",
   };
 
   const SHORT_NAMES = {
@@ -73,6 +74,7 @@
     doubaowork: "Doubao",
     dsh: "DSH",
     opencode: "OpenCode",
+    zcode: "ZCode",
   };
 
   const TEXT = {

@@ -269,6 +269,24 @@ function installMockTauriInitScript(mockOptions = {}) {
       cooldown_remaining_secs: null,
       detected_path: "~/.local/share/opencode/opencode.db",
     },
+    zcode: {
+      provider: "zcode",
+      snapshot: {
+        provider: "zcode",
+        source: "official_zcode_cli_local",
+        agy_binary: "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
+        cli_version: "0.18.4",
+        account: null,
+        plan: "Local Tokens",
+        fetched_at: nowIso,
+        cached: false,
+        groups: [],
+      },
+      refreshing: false,
+      last_error: null,
+      cooldown_remaining_secs: null,
+      detected_path: "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
+    },
   };
 
   if (opts.opencodeQuota) {
@@ -446,6 +464,7 @@ function installMockTauriInitScript(mockOptions = {}) {
     custom_commandcode_path: null,
     custom_dsh_path: null,
     custom_opencode_path: null,
+    custom_zcode_path: null,
     show_tray_title: true,
     show_tray_tokens: true,
     tray_provider: "active",
@@ -539,8 +558,10 @@ function installMockTauriInitScript(mockOptions = {}) {
         doubaowork_tokens: 321 * wave,
         dsh_tokens: 1_500 * wave * scale,
         opencode_tokens: 0,
+        zcode_tokens: 2_600 * wave * scale,
         dsh: makeTotals(800 * wave * scale, 500 * wave * scale, 200 * wave * scale, 0, wave, 0),
         opencode: makeTotals(0, 0, 0, 0, 0, 0),
+        zcode: makeTotals(400 * wave * scale, 2_000 * wave * scale, 200 * wave * scale, 0, wave, 0),
         totals: tot,
         antigravity: agyTok,
         gemini: zeroTok(),
@@ -562,7 +583,7 @@ function installMockTauriInitScript(mockOptions = {}) {
   const makeRangeSummary = (mult, days = 7, provider = "all") => {
     const daily = makeCalendarDaily(days, 1);
     const bySource = {};
-    for (const [id, model] of [["workbuddy", "hy4dev"], ["doubaowork", "doubao-model-38"], ["dsh", "deepseek-flash"], ["opencode", "opencode-go/deepseek-v4.1-flash"]]) {
+    for (const [id, model] of [["workbuddy", "hy4dev"], ["doubaowork", "doubao-model-38"], ["dsh", "deepseek-flash"], ["opencode", "opencode-go/deepseek-v4.1-flash"], ["zcode", "GLM-5.4"]]) {
       const sum = (key) => daily.reduce((n, day) => n + day[id][key], 0);
       const totals = makeTotals(sum("input_tokens"), sum("cached_input_tokens"), sum("output_tokens"), 0, sum("turns"), 0);
       bySource[id] = totals;
@@ -648,6 +669,7 @@ function installMockTauriInitScript(mockOptions = {}) {
     commandcode_sessions: 2,
     dsh_sessions: 8,
     opencode_sessions: 0,
+    zcode_sessions: 3,
     workbuddy_sessions: 8,
     doubaowork_sessions: 6,
     today: makeRangeSummary(1, 1, providerFilter),
@@ -711,6 +733,7 @@ function installMockTauriInitScript(mockOptions = {}) {
           doubaowork: makeTotals(321, 0, 0, 0, 1, 0),
           dsh: makeTotals(800 * base, 500 * base, 200 * base, 0, base, 0),
           opencode: zeroTok(),
+          zcode: makeTotals(400 * base, 2_000 * base, 200 * base, 0, base, 0),
         };
       }),
       models_30d: makeRangeSummary(18, 30).models,
@@ -1517,7 +1540,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
   it("renders the top ten in both Replay formats and keeps the full mixed-source breakdown", async () => {
     const { context, page, errors } = await openPage("index.html", { width: 720, height: 440 }, {
       replayMixed: true,
-      hiddenProviders: ["antigravity", "codex", "claude", "grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode", "opencode"],
+      hiddenProviders: ["antigravity", "codex", "claude", "grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode", "opencode", "zcode"],
     });
     try {
       await page.click("#btn-replay");
@@ -1977,8 +2000,8 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       "index.html",
       { width: 984, height: 584 },
       {
-        hiddenProviders: ["grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh", "opencode"],
-        missingProviders: ["antigravity", "grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh", "opencode"],
+        hiddenProviders: ["grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh", "opencode", "zcode"],
+        missingProviders: ["antigravity", "grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh", "opencode", "zcode"],
         activeProvider: "antigravity",
         language: "zh",
       },
@@ -1992,7 +2015,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
         (els) => els.map((el) => el.dataset.provider),
       );
       assert.deepEqual(visibleProviders, ["antigravity", "codex", "claude"]);
-      assert.equal(await page.textContent("#btn-manage-providers"), "+11 更多");
+      assert.equal(await page.textContent("#btn-manage-providers"), "+12 更多");
       await page.waitForSelector("#btn-add-more-providers:not(.hidden)");
       assert.equal(
         await page.locator("#sidebar-add-more-icons .sidebar-add-more-icon").count(),
@@ -2056,7 +2079,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       await page.waitForSelector("#settings-panel-clis:not(.hidden)");
       await page.click('#provider-vis-chips [data-vis-provider="kimi"]');
       await page.waitForSelector("#prov-kimi:not(.hidden)");
-      assert.equal(await page.textContent("#btn-manage-providers"), "+10 更多");
+      assert.equal(await page.textContent("#btn-manage-providers"), "+11 更多");
 
       // 5. Simulate installing Antigravity CLI, return to Overview, click Re-check -> live quota gauge!
       await page.click("#prov-antigravity");
@@ -2665,6 +2688,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
         { pid: "doubaowork", descMatch: "Input tokens only", sessions: "6", tokens: "9.0K" },
         { pid: "commandcode", descMatch: "commandcode", sessions: "2" },
         { pid: "opencode", descMatch: "opencode.db", sessions: "0" },
+        { pid: "zcode", descMatch: "db.sqlite", sessions: "3" },
       ];
       for (const c of cases) {
         await page.click(`#prov-${c.pid}`);
@@ -2703,16 +2727,16 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       // 3. Share Studio scope pills work for the local providers without overflow or runtime errors
       await page.click("#nav-share");
       await page.waitForSelector("#view-share:not(.hidden)");
-      for (const pid of ["qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh", "opencode"]) {
+      for (const pid of ["qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh", "opencode", "zcode"]) {
         await page.click(`#share-scope-seg [data-share-scope="${pid}"]`);
         await page.waitForSelector(`#share-scope-seg [data-share-scope="${pid}"].active`);
       }
-      await assertNoHorizontalOverflow(page, "share (14 providers)");
+      await assertNoHorizontalOverflow(page, "share (15 providers)");
 
       // 4. Requests view scope pills work for the local providers without overflow
       await page.click("#nav-requests");
       await page.waitForSelector("#view-requests:not(.hidden)");
-      for (const pid of ["qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh", "opencode"]) {
+      for (const pid of ["qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh", "opencode", "zcode"]) {
         await page.click(`#req-scope-seg [data-req-scope="${pid}"]`);
         await page.waitForSelector(`#req-scope-seg [data-req-scope="${pid}"].active`);
       }
@@ -2722,15 +2746,16 @@ describe("VibeBar UI Headless Chromium E2E", () => {
           .map((e) => e.args?.query?.provider),
       );
       assert.ok(reqScopesSent.includes("opencode"), "Expected OpenCode request-metrics scope query");
+      assert.ok(reqScopesSent.includes("zcode"), "Expected ZCode request-metrics scope query");
       await page.click("#req-scope-all");
       await page.waitForSelector('#req-scope-seg [data-req-scope="all"].active');
-      await assertNoHorizontalOverflow(page, "requests (14 providers)");
+      await assertNoHorizontalOverflow(page, "requests (15 providers)");
 
-      // 5. Settings -> CLIs & Updates lists 14/14 visible providers and persists custom CLI paths
+      // 5. Settings -> CLIs & Updates lists 15/15 visible providers and persists custom CLI paths
       await page.click("#nav-settings");
       await page.click("#tab-settings-clis");
       await page.waitForSelector("#settings-panel-clis:not(.hidden)");
-      assert.equal(await page.textContent("#badge-visible-count"), "14/14");
+      assert.equal(await page.textContent("#badge-visible-count"), "15/15");
       await page.evaluate(() => {
         const d = document.getElementById("cli-paths-disclosure");
         if (d) d.open = true;
@@ -2740,6 +2765,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       await page.fill("#opt-dsh-path", "/opt/bin/dsh");
       await page.fill("#opt-commandcode-path", "/opt/bin/command-code");
       await page.fill("#opt-opencode-path", "/opt/bin/opencode");
+      await page.fill("#opt-zcode-path", "/opt/bin/zcode");
       await page.click("#btn-save-paths");
       const lastSaved = await page.evaluate(() => {
         const updates = window.__VIBEBAR_E2E_LOG__.filter((e) => e.cmd === "update_settings");
@@ -2750,6 +2776,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       assert.equal(lastSaved.custom_dsh_path, "/opt/bin/dsh");
       assert.equal(lastSaved.custom_commandcode_path, "/opt/bin/command-code");
       assert.equal(lastSaved.custom_opencode_path, "/opt/bin/opencode");
+      assert.equal(lastSaved.custom_zcode_path, "/opt/bin/zcode");
 
       assert.deepEqual(errors, [], `New local-token providers E2E errors:\n${errors.join("\n")}`);
     } finally {
