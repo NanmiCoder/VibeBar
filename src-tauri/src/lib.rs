@@ -33,6 +33,7 @@ mod trae_quota;
 mod tray_render;
 mod updater;
 mod workbuddy_quota;
+mod zcode_quota;
 
 use alerts::{AlertTracker, QuotaAlertPayload};
 use chrono::{DateTime, Utc};
@@ -56,7 +57,7 @@ use storage::{
     AppSettings, CachedHeatmapUsage, ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE,
     PROVIDER_CODEBUDDY, PROVIDER_CODEX, PROVIDER_COMMANDCODE, PROVIDER_DOUBAOWORK, PROVIDER_DSH,
     PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX, PROVIDER_OPENCODE, PROVIDER_QODER,
-    PROVIDER_TRAE, PROVIDER_WORKBUDDY,
+    PROVIDER_TRAE, PROVIDER_WORKBUDDY, PROVIDER_ZCODE,
 };
 use tauri::image::Image;
 #[cfg(target_os = "macos")]
@@ -150,8 +151,12 @@ struct AutoSweepTracker {
 fn is_networked_provider(provider_id: &str) -> bool {
     !matches!(
         provider_id,
-        PROVIDER_CODEBUDDY | PROVIDER_TRAE | PROVIDER_COMMANDCODE
-            | PROVIDER_WORKBUDDY | PROVIDER_DOUBAOWORK
+        PROVIDER_CODEBUDDY
+            | PROVIDER_TRAE
+            | PROVIDER_COMMANDCODE
+            | PROVIDER_WORKBUDDY
+            | PROVIDER_DOUBAOWORK
+            | PROVIDER_ZCODE
     )
 }
 
@@ -463,7 +468,11 @@ async fn apply_app_theme_on_main_thread(app: &AppHandle, state: &AppStateHandle,
     }
 }
 
-fn detect_provider_path(provider: &str, settings: &AppSettings) -> Option<String> {
+fn detect_provider_path(
+    provider: &str,
+    settings: &AppSettings,
+    snapshot: Option<&QuotaSnapshot>,
+) -> Option<String> {
     let found = match provider {
         PROVIDER_ANTIGRAVITY => {
             pty_quota::find_agy_binary(settings.custom_agy_path.as_deref()).ok()
@@ -501,6 +510,9 @@ fn detect_provider_path(provider: &str, settings: &AppSettings) -> Option<String
             desktop_usage::Roots::from_env().detected_path(provider)
         }
         PROVIDER_OPENCODE => opencode_quota::detect_provider_path(settings.custom_opencode_path.as_deref()),
+        PROVIDER_ZCODE => {
+            zcode_quota::detect_provider_path(settings.custom_zcode_path.as_deref(), snapshot)
+        }
         _ => None,
     };
     found.map(|p| p.to_string_lossy().into_owned())
@@ -517,6 +529,7 @@ fn has_local_provider_logs(provider: &str) -> bool {
         PROVIDER_DSH => dsh_quota::sessions_dir().is_some_and(|p| p.is_dir()),
         PROVIDER_COMMANDCODE => commandcode_quota::has_local_commandcode_logs(),
         PROVIDER_OPENCODE => opencode_quota::has_local_opencode_db(),
+        PROVIDER_ZCODE => zcode_quota::has_local_zcode_db(),
         _ => false,
     }
 }
@@ -524,9 +537,9 @@ fn has_local_provider_logs(provider: &str) -> bool {
 fn is_provider_refreshable_with(
     binary_detected: bool,
     has_custom_path: bool,
-    has_local_logs: bool,
+    has_local_logs: impl FnOnce() -> bool,
 ) -> bool {
-    binary_detected || (!has_custom_path && has_local_logs)
+    binary_detected || (!has_custom_path && has_local_logs())
 }
 
 /// Returns true when a provider can produce a live or local-log snapshot: either its CLI binary
@@ -534,9 +547,9 @@ fn is_provider_refreshable_with(
 /// existing session logs on disk.
 fn is_provider_refreshable(provider: &str, settings: &AppSettings) -> bool {
     is_provider_refreshable_with(
-        detect_provider_path(provider, settings).is_some(),
+        detect_provider_path(provider, settings, None).is_some(),
         has_custom_provider_path(provider, settings),
-        has_local_provider_logs(provider),
+        || has_local_provider_logs(provider),
     )
 }
 
@@ -570,6 +583,7 @@ fn provider_display_name(provider: &str) -> &'static str {
         PROVIDER_DOUBAOWORK => "Doubao Work",
         PROVIDER_DSH => "DeepSeek Harness",
         PROVIDER_OPENCODE => "OpenCode",
+        PROVIDER_ZCODE => "ZCode",
         _ => "Antigravity",
     }
 }
@@ -674,8 +688,12 @@ impl AppStateHandle {
         let paths = if reuse_paths {
             self.detected_paths.lock().unwrap().clone()
         } else {
-            let paths: BTreeMap<_, _> = ALL_PROVIDERS.iter()
-                .map(|&id| (id.to_string(), detect_provider_path(id, &settings)))
+            let paths: BTreeMap<_, _> = ALL_PROVIDERS
+                .iter()
+                .map(|&id| {
+                    let snapshot = raw_providers.get(id).and_then(|(snap, ..)| snap.as_ref());
+                    (id.to_string(), detect_provider_path(id, &settings, snapshot))
+                })
                 .collect();
             *self.detected_paths.lock().unwrap() = paths.clone();
             paths
@@ -805,6 +823,13 @@ fn compact_group_tag(provider: &str, group_name: &str) -> String {
         PROVIDER_COMMANDCODE => {
             if upper.is_empty() || upper == "COMMANDCODE" || upper == "COMMAND CODE" {
                 "Command Code".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        PROVIDER_ZCODE => {
+            if upper.is_empty() || upper == "ZCODE" || upper == "Z-CODE" {
+                "ZCode".to_string()
             } else {
                 trimmed.to_string()
             }
@@ -2843,6 +2868,7 @@ fn fetch_provider_quota_once(
         }
         PROVIDER_DSH => dsh_quota::fetch_dsh_quota(custom_path, timeout),
         PROVIDER_OPENCODE => opencode_quota::fetch_opencode_quota(custom_path, timeout),
+        PROVIDER_ZCODE => zcode_quota::fetch_zcode_quota(custom_path, timeout),
         _ => pty_quota::fetch_live_quota(custom_path, timeout),
     }
 }
@@ -2861,6 +2887,7 @@ fn provider_custom_path<'a>(settings: &'a AppSettings, provider_id: &str) -> Opt
         PROVIDER_WORKBUDDY | PROVIDER_DOUBAOWORK => None,
         PROVIDER_DSH => settings.custom_dsh_path.as_deref(),
         PROVIDER_OPENCODE => settings.custom_opencode_path.as_deref(),
+        PROVIDER_ZCODE => settings.custom_zcode_path.as_deref(),
         _ => settings.custom_agy_path.as_deref(),
     };
     raw.map(str::trim).filter(|s| !s.is_empty())
@@ -3340,7 +3367,7 @@ fn maybe_self_heal_errored_provider(app: &AppHandle, state: &AppStateHandle, pro
         guard.settings.clone()
     };
 
-    if detect_provider_path(provider_id, &settings_for_detect).is_some() {
+    if detect_provider_path(provider_id, &settings_for_detect, None).is_some() {
         trigger_refresh_provider(
             app.clone(),
             state.clone(),
@@ -3377,7 +3404,7 @@ fn maybe_bootstrap_local_only_provider(app: &AppHandle, state: &AppStateHandle, 
     // DSH / OpenCode / Qoder may have local records without a CLI. With a CLI, respect
     // the usual network refresh policy, including manual-only settings.
     if matches!(provider_id, PROVIDER_DSH | PROVIDER_OPENCODE | PROVIDER_QODER)
-        && detect_provider_path(provider_id, &settings).is_some()
+        && detect_provider_path(provider_id, &settings, None).is_some()
     {
         return;
     }
@@ -4393,6 +4420,7 @@ async fn update_settings(
     custom_commandcode_path: Option<String>,
     custom_dsh_path: Option<String>,
     custom_opencode_path: Option<String>,
+    custom_zcode_path: Option<String>,
     show_tray_title: Option<bool>,
     show_tray_tokens: Option<bool>,
     pinned: Option<bool>,
@@ -4508,6 +4536,11 @@ async fn update_settings(
                 } else {
                     custom_opencode_path.or(current.custom_opencode_path)
                 },
+                custom_zcode_path: if is_full_flat_payload {
+                    custom_zcode_path
+                } else {
+                    custom_zcode_path.or(current.custom_zcode_path)
+                },
                 show_tray_title: show_tray_title.unwrap_or(current.show_tray_title),
                 show_tray_tokens: show_tray_tokens.unwrap_or(current.show_tray_tokens),
                 tray_provider: tray_provider.unwrap_or(current.tray_provider),
@@ -4598,6 +4631,8 @@ async fn update_settings(
                 guard.settings.custom_dsh_path != clean.custom_dsh_path;
             let opencode_path_changed =
                 guard.settings.custom_opencode_path != clean.custom_opencode_path;
+            let zcode_path_changed =
+                guard.settings.custom_zcode_path != clean.custom_zcode_path;
             let lang_changed = guard.settings.language != clean.language;
             let theme_changed = guard.settings.theme != clean.theme;
             let pinned_changed = guard.settings.pinned != clean.pinned;
@@ -4624,6 +4659,7 @@ async fn update_settings(
                 (PROVIDER_COMMANDCODE, commandcode_path_changed),
                 (PROVIDER_DSH, dsh_path_changed),
                 (PROVIDER_OPENCODE, opencode_path_changed),
+                (PROVIDER_ZCODE, zcode_path_changed),
             ] {
                 if let Some(entry) = guard.providers.get_mut(provider_id) {
                     entry.cooldown_until = None;
@@ -5190,6 +5226,7 @@ fn provider_install_url(provider: &str, lang: &str) -> &'static str {
         PROVIDER_DOUBAOWORK => "https://www.doubao.com/work",
         PROVIDER_DSH => "https://github.com/deepseek-ai/deepseek-harness",
         PROVIDER_OPENCODE => "https://opencode.ai/docs/",
+        PROVIDER_ZCODE => "https://zcode.z.ai",
         _ => "https://antigravity.google/download",
     }
 }
@@ -6889,14 +6926,14 @@ mod tests {
     #[test]
     fn provider_refreshable_supports_local_log_only_fallback_unless_custom_path_overrides() {
         // Binary detected -> always refreshable.
-        assert!(is_provider_refreshable_with(true, false, false));
-        assert!(is_provider_refreshable_with(true, true, false));
+        assert!(is_provider_refreshable_with(true, false, || false));
+        assert!(is_provider_refreshable_with(true, true, || false));
         // No binary, no custom override, local logs exist -> refreshable (Local Token Mode).
-        assert!(is_provider_refreshable_with(false, false, true));
+        assert!(is_provider_refreshable_with(false, false, || true));
         // No binary, explicit custom path broken -> NOT silently masked by local logs.
-        assert!(!is_provider_refreshable_with(false, true, true));
+        assert!(!is_provider_refreshable_with(false, true, || true));
         // Neither binary nor local logs -> not refreshable.
-        assert!(!is_provider_refreshable_with(false, false, false));
+        assert!(!is_provider_refreshable_with(false, false, || false));
 
         let mut settings = AppSettings::default();
         assert!(!has_custom_provider_path(PROVIDER_QODER, &settings));

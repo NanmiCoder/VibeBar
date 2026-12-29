@@ -7,6 +7,7 @@ use crate::storage::{
     normalize_provider, normalize_theme, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEBUDDY,
     PROVIDER_CODEX, PROVIDER_COMMANDCODE, PROVIDER_DOUBAOWORK, PROVIDER_GROK, PROVIDER_KIMI,
     PROVIDER_MINIMAX, PROVIDER_OPENCODE, PROVIDER_QODER, PROVIDER_TRAE, PROVIDER_WORKBUDDY,
+    PROVIDER_ZCODE,
 };
 
 pub const DEFAULT_ALERT_THRESHOLDS: &[u32] = &[10, 5];
@@ -189,6 +190,13 @@ pub fn short_group_name_for(provider: &str, name: &str) -> String {
         PROVIDER_OPENCODE => {
             if upper.is_empty() || upper == "OPENCODE" || upper == "OPENCODE GO" {
                 "OpenCode Go".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        }
+        PROVIDER_ZCODE => {
+            if upper.is_empty() || upper == "ZCODE" || upper == "Z-CODE" {
+                "ZCode".to_string()
             } else {
                 trimmed.to_string()
             }
@@ -397,6 +405,7 @@ impl AlertTracker {
             PROVIDER_WORKBUDDY => ("WORKBUDDY", "WorkBuddy", QuotaWindowKind::Weekly),
             PROVIDER_DOUBAOWORK => ("DOUBAO WORK", "Doubao Work", QuotaWindowKind::Weekly),
             PROVIDER_OPENCODE => ("OPENCODE GO", "OpenCode Go", QuotaWindowKind::Weekly),
+            PROVIDER_ZCODE => ("ZCODE", "ZCode", QuotaWindowKind::Weekly),
             _ => ("GEMINI MODELS", "Gemini", QuotaWindowKind::FiveHour),
         };
 

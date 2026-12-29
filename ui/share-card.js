@@ -36,6 +36,7 @@
     "doubaowork",
     "dsh",
     "opencode",
+    "zcode",
   ];
 
   const THEMES = {
@@ -89,6 +90,7 @@
         doubaowork: "#7359DA",
         dsh: "#4D6BFE",
         opencode: "#111827",
+        zcode: "#2563EB",
       },
       watermarkAlpha: 0.9,
       footerPillBg: "#F3F5F8",
@@ -154,6 +156,7 @@
         doubaowork: "#B4A6FF",
         dsh: "#8BA3FF",
         opencode: "#F1F5F9",
+        zcode: "#60A5FA",
       },
       watermarkAlpha: 0.92,
       footerPillBg: "rgba(255, 255, 255, 0.068)",
@@ -196,6 +199,7 @@
     doubaowork: { name: "Doubao Work", short: "Doubao", icon: "./icons/doubaowork-color.png" },
     dsh: { name: "DeepSeek Harness", short: "DSH", icon: "./icons/dsh-color.svg" },
     opencode: { name: "OpenCode", short: "OC", icon: "./icons/opencode-color.svg" },
+    zcode: { name: "ZCode", short: "ZCode", icon: "./icons/zcode-color.svg" },
   };
 
   const SOURCE_SHORT = {
@@ -214,6 +218,7 @@
     doubaowork: "Doubao",
     dsh: "DSH",
     opencode: "OpenCode",
+    zcode: "ZCode",
   };
 
   const iconCache = new Map();
@@ -350,6 +355,7 @@
     if (scope === "doubaowork") return addTotals(emptyTotals(), dayPoint.doubaowork);
     if (scope === "dsh") return addTotals(emptyTotals(), dayPoint.dsh);
     if (scope === "opencode") return addTotals(emptyTotals(), dayPoint.opencode);
+    if (scope === "zcode") return addTotals(emptyTotals(), dayPoint.zcode);
     return addTotals(emptyTotals(), dayPoint.totals);
   }
 
@@ -456,6 +462,7 @@
       doubaowork: 0,
       dsh: 0,
       opencode: 0,
+      zcode: 0,
     };
 
     const cells = [];
@@ -492,6 +499,7 @@
           agentTotals.doubaowork += Number(pt.doubaowork?.total_tokens) || 0;
           agentTotals.dsh += Number(pt.dsh?.total_tokens) || 0;
           agentTotals.opencode += Number(pt.opencode?.total_tokens) || 0;
+          agentTotals.zcode += Number(pt.zcode?.total_tokens) || 0;
         }
 
         const val = dayTot.total_tokens;
@@ -538,6 +546,7 @@
             agentTotals.doubaowork += Number(pt.doubaowork?.total_tokens) || 0;
             agentTotals.dsh += Number(pt.dsh?.total_tokens) || 0;
             agentTotals.opencode += Number(pt.opencode?.total_tokens) || 0;
+            agentTotals.zcode += Number(pt.zcode?.total_tokens) || 0;
           }
 
           const val = dayTot.total_tokens;
@@ -595,6 +604,7 @@
       { id: "doubaowork", tokens: agentTotals.doubaowork },
       { id: "dsh", tokens: agentTotals.dsh },
       { id: "opencode", tokens: agentTotals.opencode },
+      { id: "zcode", tokens: agentTotals.zcode },
     ]
       .filter((a) => a.tokens > 0)
       .sort((a, b) => b.tokens - a.tokens);

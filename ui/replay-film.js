@@ -125,6 +125,7 @@ window.createReplayFilm = async function ({
       .replace(/^kimi-k(?=\d)/, "Kimi K")
       .replace(/^kimi-/, "Kimi ")
       .replace(/^grok-/, "Grok ")
+      .replace(/^glm-/, "GLM-")
       .replace(/^qwen(?=\d|-)/, "Qwen")
       .replace(/[- ](max|build|sol|astra|terra|luna|pro|codex|neon|carbon|argon|hydrogen)$/, (_, word) =>
         " " + word[0].toUpperCase() + word.slice(1));
@@ -332,7 +333,7 @@ window.createReplayFilm = async function ({
       [...ids, ...ranking.map((r) => r.icon), talkId, night?.source].filter(Boolean),
     )) {
       logo[id] = iconsById[id] ? await loadImage(iconsById[id]) : vb;
-      const dark = ["grok", "kimi", "opencode"].includes(id);
+      const dark = ["grok", "kimi", "opencode", "zcode"].includes(id);
       card[id] = surface(640, 662, () => {
         g.shadowColor = "#00000060";
         g.shadowBlur = 28;
