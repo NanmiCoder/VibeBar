@@ -351,6 +351,7 @@ fn fetch_zcode_quota_from_candidates(
                 account: None,
                 plan: Some(LOCAL_TOKENS_PLAN.to_string()),
                 fetched_at: Utc::now().to_rfc3339(),
+                anonymous_since: None,
                 cached: false,
                 groups: Vec::new(),
             });
@@ -368,6 +369,7 @@ fn fetch_zcode_quota_from_candidates(
             account: None,
             plan: Some(LOCAL_TOKENS_PLAN.to_string()),
             fetched_at: Utc::now().to_rfc3339(),
+            anonymous_since: None,
             cached: false,
             groups: Vec::new(),
         });
@@ -401,6 +403,7 @@ pub fn fetch_zcode_quota(
                     account: None,
                     plan: Some(LOCAL_TOKENS_PLAN.to_string()),
                     fetched_at: Utc::now().to_rfc3339(),
+                    anonymous_since: None,
                     cached: false,
                     groups: Vec::new(),
                 });

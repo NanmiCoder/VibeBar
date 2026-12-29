@@ -523,6 +523,8 @@ mod tests {
 
     fn make_window(pct: f64, status: &str) -> QuotaWindow {
         QuotaWindow {
+            window_role: None,
+            window_minutes: None,
             remaining_percent: pct,
             used_percent: (100.0 - pct).max(0.0),
             status_text: status.to_string(),
@@ -545,8 +547,10 @@ mod tests {
             account: None,
             plan: None,
             fetched_at: "2026-12-05T00:00:00Z".to_string(),
+            anonymous_since: None,
             cached: false,
             groups: vec![QuotaGroup {
+                pool_id: None,
                 name: group_name.to_string(),
                 models: vec![],
                 weekly: weekly.map(|p| make_window(p, "Resets in 2d")),
@@ -836,11 +840,15 @@ mod tests {
             plan: Some("Pro".to_string()),
             balance: None,
             fetched_at: "2026-12-19T00:00:00Z".to_string(),
+            anonymous_since: None,
             cached: false,
             groups: vec![QuotaGroup {
+                pool_id: None,
                 name: "QODER CREDITS".to_string(),
                 models: vec!["Plan Credits".to_string()],
                 weekly: Some(crate::pty_quota::QuotaWindow {
+                    window_role: None,
+                    window_minutes: None,
                     remaining_percent: 77.5,
                     used_percent: 22.5,
                     status_text: "Monthly Plan Credits · 1550/2000 left".to_string(),

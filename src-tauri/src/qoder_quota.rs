@@ -1115,9 +1115,12 @@ fn build_credit_group(
     let rem_pct = (100.0 - used_pct).clamp(0.0, 100.0);
     let rem = (total - used).max(0.0);
     QuotaGroup {
+        pool_id: None,
         name: name.to_string(),
         models: vec![model_label.to_string()],
         weekly: Some(QuotaWindow {
+            window_role: None,
+            window_minutes: None,
             remaining_percent: rem_pct,
             used_percent: used_pct,
             status_text: format!(
@@ -1385,6 +1388,7 @@ fn local_qoder_snapshot(
         account,
         plan,
         fetched_at: Utc::now().to_rfc3339(),
+        anonymous_since: None,
         cached: false,
         groups: Vec::new(),
     }
@@ -1486,6 +1490,7 @@ fn fetch_qoder_quota_from_candidates(
                 account,
                 plan: plan.or(status_plan),
                 fetched_at: Utc::now().to_rfc3339(),
+                anonymous_since: None,
                 cached: false,
                 groups,
             })

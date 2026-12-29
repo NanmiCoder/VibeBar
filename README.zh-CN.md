@@ -5,6 +5,13 @@
 <h1 align="center">VibeBar</h1>
 
 <p align="center">
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-NO%20CLAUDE-B91C1C?style=for-the-badge" alt="License: NO CLAUDE"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/Commercial%20Resale-Requires%20Permission-374151?style=for-the-badge" alt="Commercial Resale Requires Permission"></a>
+</p>
+
+<p align="center"><strong>抵制 Anthropic。我们拒绝授权 Anthropic 使用 VibeBar 代码，包括用于训练或评测 Claude。</strong></p>
+
+<p align="center">
   <strong>零 OAuth、零封号风险的跨平台 AI 编程 CLI 桌面与托盘监控器 —— 支持 12 款官方 CLI 与 2 款桌面助手（8 款实时额度、1 款按量余额、5 款仅本地统计）、文件级增量 Token 与缓存命中分析、单次请求测速、热力图分享卡片及验签在线更新。</strong>
 </p>
 
@@ -95,6 +102,10 @@
 
 ---
 
+## 特别致谢
+
+[@informalgit](https://github.com/informalgit)，谢谢你，兄弟！你当时在直播间分享的那个点子，给了我最初的灵感。后来，就有了 VibeBar。
+
 ## 核心特性
 
 - **原生 Rust + Tauri v2**：零 `node_modules`、零前端打包器、约 11 MB 轻量体积，macOS 版经 Developer ID 签名与 Apple 公证（支持 Windows x64 / ARM64 与 Linux x64）；支持独立 Dock/任务栏桌面应用与后台托盘常驻（可选仅托盘模式）、浅色/深色/跟随系统主题，配合持久化本地缓存实现秒开即显。
@@ -107,6 +118,28 @@
 - **低余额悬浮预警、过期缓存提示与双语细节**：支持每周/5H 双窗口多档阈值（`20%` / `10%` / `5%`）不抢焦点桌面浮窗提醒；刷新失败时清晰标注过期缓存额度与上次同步时间；自动跟随系统语言（中文原生 **亿/万** · 英文 `B/M/K`），并支持点击邮箱一键隐私遮罩。
 
 ---
+
+### 每日额度消耗
+
+在**概览 → 核心额度**点击**今日消耗**，可查看近 7 个本地自然日（00:00–23:59）的累计降幅、首次和末次剩余额度、采样时段与次数。用下拉菜单切换额度池和窗口。周额度与 5 小时额度可能反映同一批请求，请分开看。
+
+![近 7 天的订阅额度消耗，使用 Codex 示例数据](./assets/readme/quota-history.png)
+
+- 每天以第一次成功刷新为起点，只累计相邻读数的下降。例如剩余 80% → 60% → 100% → 90%，累计下降 30 个百分点。多次重置后可能超过 100 个百分点。只有一次采样时，面板会提示采样次数，消耗尚未知。
+- 沿用现有的自动或手动刷新设置。不会把缓存当作新采样，也不会跨午夜推算。关闭应用、休眠或两次刷新之间发生的消耗和回补可能漏计。该数值仅为观测结果，不能直接折算成 Token 或金额。
+- 每个额度池和窗口的日汇总写入本机配置目录的 `quota-history.sqlite`，不会上传。历史库用带本机随机盐的散列区分可识别的账号和套餐，不存明文邮箱。CLI 不提供账号时（如 Kimi 和 OpenCode），切换账号可能混算。退出 VibeBar 后删除该文件可清空记录。
+- Antigravity 明确提示退出登录时，VibeBar 会清除额度缓存。未返回账号的连续读数单独统计，可在重启后接续。账号从可识别变为未知时会重新设定基线。若本次写入失败，面板仍展示之前保存的记录并提示本次未保存。
+
+**分析字段**保存在 `daily_quota` 表中。版本 2 按服务、账号与套餐范围、本地日期、额度池和窗口分别累计。旧版记录保留在下拉菜单中，单独显示，缺失的指标留空。
+
+| 字段 | 含义 |
+| --- | --- |
+| `plan_tier` | 标准化的已知套餐名。无法确定或仅能从模型推断时留空，临时加速倍数不计入套餐名。 |
+| `pool_id` | 服务内的稳定标识。Codex 使用 CLI 返回的额度池 ID，其他服务使用统一大小写和空白的池名。 |
+| `window_minutes` | 已知窗口时长，单位为分钟。时长未知、按自然月或按积分结算时留空。Codex 未给时长时按原始主、次窗口分开记录。 |
+| `reset_count` | 当天相邻采样中剩余额度回升的次数。部分回补也会计入，采样之间的重置可能漏计。 |
+| `max_sample_gap` | 当天相邻有效采样的最长间隔，单位为秒。仅一次采样时留空。判断覆盖程度还要看首末采样时间。 |
+| `schema_version` | 日汇总的记录格式版本。分析新字段时可筛选版本 2。 |
 
 ### 年度报告 · VibeBar Replay
 
@@ -236,10 +269,10 @@ Harness 的缓存明细不完整时，VibeBar 保留模型报告的 Token 总数
 
 ### Linux 安装与使用
 
-任选一种格式安装。下方以 `0.1.19` 为例，请在下载目录中使用实际下载的文件名。
+任选一种格式安装。下方以 `0.1.20` 为例，请在下载目录中使用实际下载的文件名。
 
-- **Ubuntu / Debian** 推荐运行 `sudo apt install ./VibeBar_0.1.19_amd64.deb`，然后从应用菜单打开 VibeBar。升级 deb 包时系统可能要求管理员授权。
-- **AppImage** 将文件放到固定的可写目录，执行 `chmod +x VibeBar_0.1.19_amd64.AppImage` 后双击运行。若系统提示缺少 `libfuse.so.2`，请安装发行版提供的 FUSE 2 兼容库。
+- **Ubuntu / Debian** 推荐运行 `sudo apt install ./VibeBar_0.1.20_amd64.deb`，然后从应用菜单打开 VibeBar。升级 deb 包时系统可能要求管理员授权。
+- **AppImage** 将文件放到固定的可写目录，执行 `chmod +x VibeBar_0.1.20_amd64.AppImage` 后双击运行。若系统提示缺少 `libfuse.so.2`，请安装发行版提供的 FUSE 2 兼容库。
 - **更新** deb 版通过系统授权窗口安装已验签的更新。取消授权会立即停止安装。系统缺少 `pkexec` 或直接运行解包后的 `AppRun` 时，设置中仍会提示有新版本，请前往发布页手动下载。
 - **系统托盘** 在支持 StatusNotifierItem 的桌面上，点击图标可唤起主窗口，菜单可查看额度、今日 Token 和刷新操作。部分 GNOME 桌面需要启用 [AppIndicator 扩展](https://extensions.gnome.org/extension/615/appindicator-support/)。没有托盘时，关闭窗口会最小化到任务栏，再次启动也可唤起原窗口。要结束进程，请在设置中选择退出。
 - **桌面环境** 从应用菜单启动时若找不到 CLI，可在设置中指定可执行文件路径。更新代理支持桌面会话的代理环境变量及手动配置。复制分享图需要 `wl-clipboard`（Wayland）或 `xclip`（X11），也可以直接保存 PNG。年度报告视频导出取决于 WebKitGTK 和系统编码器。
@@ -285,10 +318,12 @@ cargo tauri build --target x86_64-unknown-linux-gnu --bundles deb,appimage
 | **低负载增量日志索引** | 文件级 `(mtime, size)` 增量索引 + 最多 4 线程并发 + `150s` TTL，不重复解析历史文件、空闲 0 写盘、托盘空闲检查 0ms |
 | **零凭证接触 / 零 AI 接口请求** | 绝不读取钥匙串、Secret Service、API Key 或 OAuth 文件；绝不直接请求任何 AI 厂商接口 |
 | **验签在线更新** | 可选开启，仅连接 GitHub Releases，所有更新包经内置 Ed25519 公钥严格验签，支持系统代理 / 自定义代理 / 直连 |
-| **本地配置目录** | `~/.config/vibebar/` 仅保存 `settings.json`、额度/热力图缓存与 `token-index-v1.json.zst`（不含任何凭证） |
+| **本地配置目录** | Linux 默认为 `~/.config/vibebar/`，保存 `settings.json`、额度和热力图缓存、`quota-history.sqlite` 及本地用量索引（不含凭证） |
 
 ---
 
-## 开源协议
+## 许可协议
 
-[MIT](./LICENSE)
+VibeBar 采用参考 [MIT + NO CLAUDE](https://github.com/the-shop/mitnc) 编写的[自定义源码可见许可](./LICENSE)。允许个人使用、企业内部使用、修改和保留许可声明的免费分发。Anthropic 及代表其行事的主体不获得授权。可以在本地查看 Claude Code 用量，请勿将受限代码提交给 Anthropic 的服务。
+
+出售软件、捆绑销售或向客户有偿交付定制版本，均须事先取得 [NanmiCoder](https://github.com/NanmiCoder) 的**书面授权**。提交申请本身不代表获准。此前已授予的 [MIT 许可](./LICENSE-MIT) 继续有效。

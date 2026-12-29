@@ -566,6 +566,7 @@ fn build_grok_snapshot(
             account: None,
             plan: Some("API Key".to_string()),
             fetched_at: now_utc.to_rfc3339(),
+            anonymous_since: None,
             cached: false,
             groups: Vec::new(),
         });
@@ -616,6 +617,7 @@ fn build_grok_snapshot(
             account,
             plan: Some("API Key".to_string()),
             fetched_at: now_utc.to_rfc3339(),
+            anonymous_since: None,
             cached: false,
             groups: Vec::new(),
         });
@@ -637,6 +639,7 @@ fn build_grok_snapshot(
                 account,
                 plan: Some(team_plan),
                 fetched_at: now_utc.to_rfc3339(),
+                anonymous_since: None,
                 cached: false,
                 groups: Vec::new(),
             });
@@ -681,6 +684,7 @@ fn build_grok_snapshot(
                 account,
                 plan: Some(non_period_plan),
                 fetched_at: now_utc.to_rfc3339(),
+                anonymous_since: None,
                 cached: false,
                 groups: Vec::new(),
             });
@@ -738,6 +742,10 @@ fn build_grok_snapshot(
     };
 
     let window = QuotaWindow {
+        window_role: None,
+        window_minutes: u32::try_from((end_dt - start_dt).num_minutes())
+            .ok()
+            .filter(|&m| m > 0),
         remaining_percent: (remaining_pct * 100.0).round() / 100.0,
         used_percent: (used_pct * 100.0).round() / 100.0,
         status_text,
@@ -746,6 +754,7 @@ fn build_grok_snapshot(
 
     let is_short_window = period_type.contains("HOUR") || period_type.contains("5H");
     let group = QuotaGroup {
+        pool_id: None,
         name: "GROK".to_string(),
         models: available_models,
         weekly: if is_short_window { None } else { Some(window.clone()) },
@@ -761,6 +770,7 @@ fn build_grok_snapshot(
         account,
         plan,
         fetched_at: now_utc.to_rfc3339(),
+        anonymous_since: None,
         cached: false,
         groups: vec![group],
     })

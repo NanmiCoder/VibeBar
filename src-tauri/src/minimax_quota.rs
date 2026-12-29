@@ -172,6 +172,8 @@ fn build_minimax_window(
     };
 
     Some(QuotaWindow {
+        window_role: None,
+        window_minutes: None,
         remaining_percent: rem,
         used_percent: used,
         status_text,
@@ -225,6 +227,7 @@ fn parse_quota_payload(
                 account,
                 plan: Some(plan_label),
                 fetched_at: Utc::now().to_rfc3339(),
+                anonymous_since: None,
                 cached: false,
                 groups: Vec::new(),
             });
@@ -299,6 +302,8 @@ fn parse_quota_payload(
             && (interval_total > 0 || weekly_total > 0)
         {
             weekly = Some(QuotaWindow {
+                window_role: None,
+                window_minutes: None,
                 remaining_percent: 100.0,
                 used_percent: 0.0,
                 status_text: "Unlimited".to_string(),
@@ -317,6 +322,7 @@ fn parse_quota_payload(
 
         if five_h.is_some() || weekly.is_some() {
             groups.push(QuotaGroup {
+                pool_id: None,
                 name,
                 models: vec![raw_name.to_string()],
                 weekly,
@@ -349,6 +355,7 @@ fn parse_quota_payload(
         account,
         plan,
         fetched_at: Utc::now().to_rfc3339(),
+        anonymous_since: None,
         cached: false,
         groups,
     })

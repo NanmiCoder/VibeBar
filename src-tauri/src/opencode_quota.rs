@@ -273,6 +273,8 @@ fn parse_go_meter(meter: &JsonValue, now_ms: i64) -> Result<QuotaWindow, String>
     let resets_in = format_resets_in_ms(resets_at_ms, now_ms);
     let status_text = format!("Resets in {resets_in}");
     Ok(QuotaWindow {
+        window_role: None,
+        window_minutes: None,
         remaining_percent,
         used_percent,
         status_text,
@@ -320,6 +322,7 @@ fn parse_usage_limits_outcome(raw: &str, now_ms: i64) -> Result<UsageLimitsOutco
     let five_hour = parse_go_meter(rolling, now_ms)?;
     let weekly = parse_go_meter(weekly, now_ms)?;
     Ok(UsageLimitsOutcome::Go(QuotaGroup {
+        pool_id: None,
         name: OPENCODE_GO_GROUP.to_string(),
         models: Vec::new(),
         weekly: Some(weekly),
@@ -345,6 +348,7 @@ fn build_opencode_local_snapshot(source_path: String) -> QuotaSnapshot {
         balance: None,
         plan: Some(LOCAL_TOKENS_PLAN.to_string()),
         fetched_at: Utc::now().to_rfc3339(),
+        anonymous_since: None,
         cached: false,
         groups: Vec::new(),
     }
@@ -360,6 +364,7 @@ fn build_opencode_go_snapshot(group: QuotaGroup, binary_display: String) -> Quot
         balance: None,
         plan: Some(OPENCODE_GO_GROUP.to_string()),
         fetched_at: Utc::now().to_rfc3339(),
+        anonymous_since: None,
         cached: false,
         groups: vec![group],
     }

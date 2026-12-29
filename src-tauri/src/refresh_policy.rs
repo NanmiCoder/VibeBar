@@ -272,17 +272,23 @@ mod tests {
             account: None,
             plan: None,
             fetched_at: "2026-01-01T00:00:00Z".to_string(),
+            anonymous_since: None,
             cached: false,
             groups: vec![QuotaGroup {
+                pool_id: None,
                 name: "GEMINI MODELS".to_string(),
                 models: vec![],
                 five_hour: Some(QuotaWindow {
+                    window_role: None,
+                    window_minutes: None,
                     remaining_percent: five_hour_pct,
                     used_percent: 100.0 - five_hour_pct,
                     status_text: format!("Refreshes in {resets_in}"),
                     resets_in: Some(resets_in.to_string()),
                 }),
                 weekly: Some(QuotaWindow {
+                    window_role: None,
+                    window_minutes: None,
                     remaining_percent: weekly_pct,
                     used_percent: 100.0 - weekly_pct,
                     status_text: "Refreshes in 3d".to_string(),

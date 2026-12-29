@@ -143,6 +143,7 @@ impl Roots {
             account: None,
             plan: Some("Local Tokens".into()),
             fetched_at: Utc::now().to_rfc3339(),
+            anonymous_since: None,
             cached: false,
             groups: Vec::new(),
         })

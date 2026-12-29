@@ -38,6 +38,12 @@ static CAPTURE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct QuotaWindow {
+    /// Original CLI role when duration alone cannot distinguish two limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_role: Option<String>,
+    /// Explicit CLI duration. A display slot alone does not identify a Codex window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_minutes: Option<u32>,
     pub remaining_percent: f64,
     pub used_percent: f64,
     pub status_text: String,
@@ -46,6 +52,8 @@ pub struct QuotaWindow {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct QuotaGroup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_id: Option<String>,
     pub name: String,
     pub models: Vec<String>,
     pub weekly: Option<QuotaWindow>,
@@ -80,6 +88,9 @@ pub struct QuotaSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance: Option<AccountBalance>,
     pub fetched_at: String,
+    /// Local continuity marker for consecutive unidentified Antigravity readings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anonymous_since: Option<String>,
     pub cached: bool,
     pub groups: Vec<QuotaGroup>,
 }
@@ -486,6 +497,8 @@ fn extract_bounded_window(section: &str, heading: &str, stop_heading: &str) -> O
         .map(|m| m.as_str().trim().to_string());
 
     Some(QuotaWindow {
+        window_role: None,
+        window_minutes: None,
         remaining_percent,
         used_percent,
         status_text,
@@ -581,6 +594,7 @@ pub fn parse_usage_screen(
         );
 
         groups.push(QuotaGroup {
+            pool_id: None,
             name,
             models,
             weekly,
@@ -606,6 +620,7 @@ pub fn parse_usage_screen(
         account,
         plan,
         fetched_at: Utc::now().to_rfc3339(),
+        anonymous_since: None,
         cached: false,
         groups,
     })
@@ -892,6 +907,8 @@ pub(crate) fn parse_agy_usage_json(
                     None => "Quota available".to_string(),
                 };
                 let win = QuotaWindow {
+                    window_role: None,
+                    window_minutes: None,
                     remaining_percent,
                     used_percent,
                     status_text,
@@ -933,6 +950,7 @@ pub(crate) fn parse_agy_usage_json(
 
         if weekly.is_some() || five_hour.is_some() {
             groups.push(QuotaGroup {
+                pool_id: None,
                 name,
                 models,
                 weekly,
@@ -965,6 +983,7 @@ pub(crate) fn parse_agy_usage_json(
         account,
         plan,
         fetched_at: now_utc.to_rfc3339(),
+        anonymous_since: None,
         cached: false,
         groups,
     })

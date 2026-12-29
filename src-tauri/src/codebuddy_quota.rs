@@ -484,6 +484,7 @@ pub fn fetch_codebuddy_quota(
         account: None,
         plan: Some("Local Tokens".to_string()),
         fetched_at: Utc::now().to_rfc3339(),
+        anonymous_since: None,
         cached: false,
         groups: Vec::new(),
     })

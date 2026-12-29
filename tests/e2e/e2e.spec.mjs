@@ -1069,6 +1069,7 @@ function installMockTauriInitScript(mockOptions = {}) {
   });
 
   window.__VIBEBAR_E2E_LOG__ = [];
+  window.__VIBEBAR_E2E_HISTORY__ = opts.quotaHistory || {};
   window.__VIBEBAR_E2E_SET_TRAY__ = (available) => {
     opts.trayAvailable = available;
     emit("quota-state-updated", getAppState());
@@ -1193,6 +1194,17 @@ function installMockTauriInitScript(mockOptions = {}) {
               moments: args.stories ? {night:{date:"10/18",time:"02:17",source:"codex"},longest:{source:"claude",messages:86}} : {},
             };
           }
+          case "get_quota_history": {
+            const data = window.__VIBEBAR_E2E_HISTORY__[args.provider] || [];
+            if (data === "fail") throw new Error("Quota history unavailable");
+            const rows = (data.rows || data).map(({ daysAgo = 0, ...row }) => {
+              const date = new Date(nowMs);
+              date.setDate(date.getDate() - daysAgo);
+              const day = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+              return { schema_version: 2, pool_id: row.pool.toLowerCase(), ...row, day };
+            });
+            return { rows, write_failed: !!data.write_failed };
+          }
           case "get_state":
             return getAppState();
           case "set_active_provider":
@@ -1304,7 +1316,7 @@ function installMockTauriInitScript(mockOptions = {}) {
           case "get_update_status":
             if (opts.updateStatus) return opts.updateStatus;
             return {
-              current_version: "0.1.19",
+              current_version: "0.1.20",
               status: "idle",
               latest_version: null,
               release_notes: null,
@@ -2767,6 +2779,260 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       assert.equal(lastSaved.custom_zcode_path, "/opt/bin/zcode");
 
       assert.deepEqual(errors, [], `New local-token providers E2E errors:\n${errors.join("\n")}`);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("previews local daily quota drops by pool and window, including refills and partial days", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 720, height: 440 }, {
+      activeProvider: "codex",
+      quotaHistory: { codex: [
+        { pool: "Codex", window: "weekly", samples: 12, drop_points: 12.25,
+          first_remaining: 92.25, last_remaining: 80, first_time: "00:08", last_time: "19:53" },
+        { pool: "Codex", window: "five_hour", samples: 21, drop_points: 131,
+          first_remaining: 72, last_remaining: 91, first_time: "00:08", last_time: "19:53" },
+        { pool: "Codex", window: "weekly", daysAgo: 1, samples: 2, drop_points: 0,
+          first_remaining: 93, last_remaining: 93, first_time: "00:01", last_time: "23:59" },
+        { pool: "Extra", window: "weekly", daysAgo: 2, samples: 1, drop_points: 0,
+          first_remaining: 51, last_remaining: 51, first_time: "11:20", last_time: "11:20" },
+      ] },
+    });
+    try {
+      assert.match(await page.innerText("#btn-quota-history"), /12.25 个百分点/);
+      await page.click("#btn-quota-history");
+      assert.equal(await page.locator("#quota-history tbody tr").count(), 7);
+      const today = "#quota-history tbody tr:first-child";
+      assert.match(await page.innerText(today), /00:08 – 19:53/);
+      assert.equal(await page.innerText("#quota-history tbody tr:nth-child(2) strong"), "0");
+      assert.match(await page.innerText("#quota-history tbody tr:last-child"), /暂无采样/);
+      await page.selectOption("#quota-history-pool", { label: "Extra · 每周总额度" });
+      assert.match(await page.innerText("#quota-history-data"), /仅采样 1 次/);
+      await page.keyboard.press("Escape");
+      await page.waitForSelector("#quota-history", { state: "hidden" });
+      await page.click('[data-gw="5h"]');
+      assert.match(await page.innerText("#btn-quota-history"), /131 个百分点/);
+      await page.click("#btn-quota-history");
+      assert.equal(await page.innerText(today + " strong"), "131");
+      assert.equal(await page.$eval("#quota-history", (d) => d.scrollWidth <= d.clientWidth), true);
+      await page.click("#quota-history-close");
+      await page.click("#prov-codebuddy");
+      await page.waitForSelector("#btn-quota-history", { state: "detached" });
+      const calls = await page.evaluate(() => window.__VIBEBAR_E2E_LOG__
+        .filter((e) => e.cmd === "get_quota_history").map((e) => e.args));
+      assert.deepEqual(calls, [{ provider: "codex" }]);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("keeps secondary history accessible with an empty primary and merges renamed Antigravity pools", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 720, height: 440 }, {
+      activeProvider: "antigravity",
+      staleProviders: { antigravity: { groups: [
+        { name: "GEMINI MODELS" },
+        { name: "CLAUDE AND GPT MODELS", weekly: { remaining_percent: 23 } },
+      ] } },
+      quotaHistory: { antigravity: [
+        { pool: "Claude and GPT models", pool_id: "claude and gpt models", window: "weekly",
+          samples: 2, first_time: "05:30", last_time: "06:40", first_remaining: 55, last_remaining: 23, drop_points: 32 },
+      ] },
+    });
+    try {
+      assert.equal(await page.locator("#btn-quota-history").count(), 1);
+      await page.click("#btn-quota-history");
+      assert.equal(await page.locator("#quota-history-pool option").count(), 1);
+      assert.equal(await page.innerText("#quota-history tbody tr:first-child strong"), "32");
+      await page.evaluate(async () => {
+        const { providers } = await window.__TAURI__.core.invoke("get_state");
+        const snapshot = { ...providers.antigravity.snapshot, fetched_at: new Date().toISOString(),
+          groups: [{ name: "Claude   and GPT models", weekly: { remaining_percent: 23 } }] };
+        window.__VIBEBAR_E2E_EMIT_PROVIDER_PATCH__("antigravity", { snapshot });
+      });
+      await page.waitForFunction(() => document.querySelector("#btn-quota-history strong")?.textContent === "32 个百分点");
+      assert.equal(await page.locator("#quota-history-pool option").count(), 1);
+      await page.evaluate(() => window.__VIBEBAR_E2E_EMIT_PROVIDER_PATCH__("antigravity", { last_error: "not signed in" }));
+      await page.waitForSelector("#quota-history", { state: "hidden" });
+      assert.equal(await page.locator("#btn-quota-history").count(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("tracks a Codex history window by limit ID and actual duration when its display slot changes", async () => {
+    const group = { name: "Codex Spark", pool_id: "alpha_spark",
+      weekly: { remaining_percent: 80, window_minutes: 360 }, five_hour: { remaining_percent: 90, window_minutes: 300 } };
+    const row = { pool: "Old Name", pool_id: "alpha_spark", samples: 3, first_time: "00:15", last_time: "05:55",
+      first_remaining: 88, last_remaining: 80, drop_points: 8 };
+    const { context, page, errors } = await openPage("index.html", undefined, {
+      activeProvider: "codex", language: "en", staleProviders: { codex: { groups: [group] } },
+      quotaHistory: { codex: [
+        { ...row, window: "duration_360", window_minutes: 360 },
+        { ...row, window: "five_hour", window_minutes: 300, drop_points: 2 },
+      ] },
+    });
+    try {
+      assert.match(await page.innerText("#gauge-card"), /6H/);
+      assert.match(await page.innerText("#btn-quota-history"), /8 pp/);
+      await page.click("#btn-quota-history");
+      assert.equal(await page.locator("#quota-history-pool option").count(), 2);
+      assert.match(await page.locator("#quota-history-pool option:checked").innerText(), /Codex Spark · 6/);
+      await page.evaluate(async (group) => {
+        const { providers } = await window.__TAURI__.core.invoke("get_state");
+        const snapshot = { ...providers.codex.snapshot, fetched_at: new Date().toISOString(),
+          groups: [{ ...group, name: "Codex 2", five_hour: group.weekly, weekly: null }] };
+        window.__VIBEBAR_E2E_EMIT_PROVIDER_PATCH__("codex", { snapshot });
+      }, group);
+      await page.waitForFunction(() => document.querySelector("#quota-history-pool option:checked")?.textContent.includes("Codex 2"));
+      assert.equal(await page.innerText("#quota-history tbody tr:first-child strong"), "8");
+      await page.click("#quota-history-close");
+      assert.match(await page.innerText("#gauge-card .chip-muted"), /6H/);
+      assert.match(await page.innerText("#btn-quota-history"), /8 pp/);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("separates legacy history and a Codex limit with unknown duration from a known five-hour window", async () => {
+    const row = { pool: "Codex", pool_id: "codex", samples: 2, first_time: "03:30", last_time: "04:30",
+      first_remaining: 80, last_remaining: 70, drop_points: 10 };
+    const { context, page, errors } = await openPage("index.html", undefined, {
+      activeProvider: "codex",
+      staleProviders: { codex: { groups: [
+        { name: "Codex", pool_id: "codex", five_hour: { remaining_percent: 70, window_role: "secondary" } },
+      ] } },
+      quotaHistory: { codex: [
+        { ...row, window: "secondary" },
+        { ...row, window: "five_hour", window_minutes: 300, drop_points: 3 },
+        { ...row, window: "five_hour", schema_version: 1, drop_points: 42 },
+      ] },
+    });
+    try {
+      assert.match(await page.innerText("#btn-quota-history"), /10 个百分点/);
+      await page.click("#btn-quota-history");
+      assert.equal(await page.locator("#quota-history-pool option").count(), 3);
+      assert.match(await page.locator("#quota-history-pool option:checked").innerText(), /次窗口/);
+      await page.selectOption("#quota-history-pool", { index: 2 });
+      assert.match(await page.locator("#quota-history-pool option:checked").innerText(), /旧版记录/);
+      assert.equal(await page.innerText("#quota-history tbody tr:first-child strong"), "42");
+      await page.selectOption("#quota-history-pool", { index: 1 });
+      assert.equal(await page.innerText("#quota-history tbody tr:first-child strong"), "3");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("shows saved history and a warning after a write failure, then clears it on success", async () => {
+    const { context, page, errors } = await openPage("index.html", { width: 720, height: 440 }, {
+      activeProvider: "codex", language: "en",
+      quotaHistory: { codex: { write_failed: true, rows: [
+        { pool: "Codex", window: "weekly", samples: 2, drop_points: 12,
+          first_remaining: 92, last_remaining: 80, first_time: "09:00", last_time: "10:00" },
+      ] } },
+    });
+    try {
+      assert.match(await page.innerText("#btn-quota-history"), /Not saved/);
+      await page.click("#btn-quota-history");
+      assert.match(await page.innerText("#quota-history-warning"), /last saved/i);
+      assert.equal(await page.innerText("#quota-history tbody tr:first-child strong"), "12");
+      await page.evaluate(async () => {
+        const { providers } = await window.__TAURI__.core.invoke("get_state");
+        window.__VIBEBAR_E2E_HISTORY__.codex.write_failed = false;
+        const snapshot = { ...providers.codex.snapshot, fetched_at: new Date().toISOString() };
+        window.__VIBEBAR_E2E_EMIT_PROVIDER_PATCH__("codex", { snapshot });
+      });
+      await page.waitForFunction(() => document.querySelector("#btn-quota-history strong")?.textContent === "12 pp");
+      assert.equal(await page.isVisible("#quota-history-warning"), false);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("distinguishes a missing baseline from a failed history read and recovers on a new snapshot", async () => {
+    const { context, page, errors } = await openPage("index.html", undefined, {
+      language: "en", activeProvider: "codex", quotaHistory: { codex: "fail" },
+    });
+    try {
+      assert.match(await page.innerText("#btn-quota-history"), /Unavailable/);
+      assert.match(await page.innerText("#gauge-card .gauge-num"), /80/);
+      await page.click("#btn-quota-history");
+      assert.match(await page.innerText("#quota-history-data"), /Check local storage/);
+      await page.click("#quota-history-close");
+      await page.click("#prov-claude");
+      await page.waitForFunction(() => document.querySelector("#btn-quota-history")?.innerText.includes("No readings"));
+      await page.evaluate(async () => {
+        const { providers } = await window.__TAURI__.core.invoke("get_state");
+        const snapshot = { ...providers.claude.snapshot, fetched_at: new Date().toISOString() };
+        window.__VIBEBAR_E2E_HISTORY__.claude = [{
+          pool: "Claude", window: "weekly", samples: 1, first_remaining: 64, last_remaining: 64,
+          first_time: "10:33", last_time: "10:33", drop_points: 0,
+        }];
+        window.__VIBEBAR_E2E_EMIT_PROVIDER_PATCH__("claude", { snapshot });
+      });
+      await page.waitForFunction(() => document.querySelector("#btn-quota-history")?.innerText.includes("One reading"));
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("rolls an open history preview over at local midnight without probing any CLI", async () => {
+    const { context, page, errors } = await openPage("index.html", undefined, {
+      activeProvider: "codex", language: "en",
+      quotaHistory: { codex: [
+        { pool: "Codex", window: "weekly", samples: 3, drop_points: 12,
+          first_remaining: 92, last_remaining: 80, first_time: "08:08", last_time: "23:59" },
+      ] },
+    });
+    try {
+      await page.click("#btn-quota-history");
+      assert.equal(await page.innerText("#quota-history tbody tr:first-child strong"), "12");
+      const tomorrow = await page.evaluate(() => new Date().setHours(24, 0, 0, 0));
+      await page.clock.setFixedTime(tomorrow);
+      await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+      await page.waitForFunction(() => document.querySelector("#btn-quota-history strong")?.textContent === "No readings");
+      assert.equal(await page.innerText("#quota-history tbody tr:nth-child(2) strong"), "12");
+      const probes = await page.evaluate(() => window.__VIBEBAR_E2E_LOG__
+        .filter((e) => ["refresh_quota", "refresh_all_quotas"].includes(e.cmd)));
+      assert.equal(probes.length, 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("separates Kimi monthly data and keeps a finite secondary MiniMax pool accessible", async () => {
+    const win = (remaining_percent, status_text) => ({ remaining_percent, status_text });
+    const row = { samples: 2, first_time: "00:10", last_time: "09:31", first_remaining: 89.99,
+      last_remaining: 89.98, drop_points: 89.99 - 89.98 };
+    const { context, page, errors } = await openPage("index.html", undefined, {
+      activeProvider: "kimi",
+      staleProviders: {
+        kimi: { groups: [{ name: "Kimi Code", weekly: win(89.98, "Monthly · Resets in 14d") }] },
+        minimax: { groups: [
+          { name: "MiniMax General", weekly: win(100, "Unlimited") },
+          { name: "MiniMax Video", five_hour: win(89.98, "OK") },
+        ] },
+      },
+      quotaHistory: {
+        kimi: [{ ...row, pool: "Kimi Code", window: "monthly" }],
+        minimax: [{ ...row, pool: "MiniMax Video", window: "five_hour" }],
+      },
+    });
+    try {
+      assert.match(await page.innerText("#gauge-card"), /每月总额度/);
+      assert.equal(await page.innerText("#btn-quota-history strong"), "0.01 个百分点");
+      await page.click("#prov-minimax");
+      await page.waitForFunction(() => document.querySelector("#btn-quota-history strong")?.textContent === "每日额度消耗");
+      await page.click("#btn-quota-history");
+      assert.match(await page.innerText("#quota-history-pool"), /MiniMax Video/);
+      assert.equal(await page.innerText("#quota-history tbody tr:first-child strong"), "0.01");
+      assert.deepEqual(errors, []);
     } finally {
       await context.close();
     }

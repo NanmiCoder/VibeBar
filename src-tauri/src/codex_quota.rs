@@ -1191,7 +1191,7 @@ fn parse_rate_limit_window(
     window: &Value,
     credits_note: Option<&str>,
     now_utc: DateTime<Utc>,
-) -> Option<(QuotaWindow, Option<u64>)> {
+) -> Option<QuotaWindow> {
     let used_raw = window
         .get("usedPercent")
         .or_else(|| window.get("used_percent"))
@@ -1203,7 +1203,9 @@ fn parse_rate_limit_window(
     let window_mins = window
         .get("windowDurationMins")
         .or_else(|| window.get("window_minutes"))
-        .and_then(Value::as_u64);
+        .and_then(Value::as_u64)
+        .and_then(|m| u32::try_from(m).ok())
+        .filter(|&m| m > 0);
 
     let resets_in = window
         .get("resetsAt")
@@ -1219,19 +1221,18 @@ fn parse_rate_limit_window(
         (None, None) => String::new(),
     };
 
-    Some((
-        QuotaWindow {
-            remaining_percent,
-            used_percent,
-            status_text,
-            resets_in,
-        },
-        window_mins,
-    ))
+    Some(QuotaWindow {
+        window_role: None,
+        window_minutes: window_mins,
+        remaining_percent,
+        used_percent,
+        status_text,
+        resets_in,
+    })
 }
 
-fn is_five_hour_slot(window_mins: Option<u64>) -> bool {
-    window_mins.map(|m| m <= 360).unwrap_or(true)
+fn is_five_hour_slot(window: &QuotaWindow) -> bool {
+    window.window_minutes.map(|m| m <= 360).unwrap_or(true)
 }
 
 fn format_group_name(limit_id: &str, limit_name: Option<&str>) -> String {
@@ -1249,42 +1250,44 @@ fn format_group_name(limit_id: &str, limit_name: Option<&str>) -> String {
     }
 }
 
-fn parse_limit_entry(limit_id: &str, entry: &Value, now_utc: DateTime<Utc>) -> Option<QuotaGroup> {
+pub(super) fn parse_limit_entry(
+    limit_id: &str,
+    entry: &Value,
+    now_utc: DateTime<Utc>,
+) -> Option<QuotaGroup> {
     let credits_note = format_credits_note(entry.get("credits"));
-    let primary = entry
+    let mut primary = entry
         .get("primary")
         .filter(|v| v.is_object())
         .and_then(|w| parse_rate_limit_window(w, credits_note.as_deref(), now_utc));
-    let secondary = entry
+    let mut secondary = entry
         .get("secondary")
         .filter(|v| v.is_object())
         .and_then(|w| parse_rate_limit_window(w, credits_note.as_deref(), now_utc));
 
+    // A missing duration is not evidence for a five-hour or weekly limit.
+    // Keep both roles distinct even if the server reports equal durations.
+    let same_duration = matches!((&primary, &secondary), (Some(p), Some(s))
+        if p.window_minutes == s.window_minutes);
+    for (role, window) in [("primary", &mut primary), ("secondary", &mut secondary)] {
+        if let Some(win) = window {
+            if same_duration || win.window_minutes.is_none() {
+                win.window_role = Some(role.into());
+            }
+        }
+    }
+
     let (five_hour, weekly) = match (primary, secondary) {
-        (Some((pw, pm)), Some((sw, sm))) => {
-            let p_5h = is_five_hour_slot(pm);
-            let s_5h = is_five_hour_slot(sm);
-            if p_5h && !s_5h {
-                (Some(pw), Some(sw))
-            } else if !p_5h && s_5h {
-                (Some(sw), Some(pw))
-            } else {
-                // Both windows mapped to the same slot: place primary in five_hour and secondary in weekly.
-                (Some(pw), Some(sw))
-            }
+        // Keep the existing two display slots, even when both durations are short.
+        (Some(pw), Some(sw)) if !is_five_hour_slot(&pw) && is_five_hour_slot(&sw) => {
+            (Some(sw), Some(pw))
         }
-        (Some((pw, pm)), None) => {
-            if is_five_hour_slot(pm) {
-                (Some(pw), None)
+        (Some(pw), Some(sw)) => (Some(pw), Some(sw)),
+        (Some(w), None) | (None, Some(w)) => {
+            if is_five_hour_slot(&w) {
+                (Some(w), None)
             } else {
-                (None, Some(pw))
-            }
-        }
-        (None, Some((sw, sm))) => {
-            if is_five_hour_slot(sm) {
-                (Some(sw), None)
-            } else {
-                (None, Some(sw))
+                (None, Some(w))
             }
         }
         (None, None) => return None,
@@ -1309,6 +1312,7 @@ fn parse_limit_entry(limit_id: &str, entry: &Value, now_utc: DateTime<Utc>) -> O
     }
 
     Some(QuotaGroup {
+        pool_id: Some(limit_id.trim().to_string()),
         name,
         models,
         weekly,
@@ -1398,6 +1402,7 @@ fn parse_rpc_responses(
                 account: email,
                 plan: non_quota_plan,
                 fetched_at: now_utc.to_rfc3339(),
+                anonymous_since: None,
                 cached: false,
                 groups: Vec::new(),
             });
@@ -1476,6 +1481,7 @@ fn parse_rpc_responses(
         account: email,
         plan,
         fetched_at: now_utc.to_rfc3339(),
+        anonymous_since: None,
         cached: false,
         groups,
     })

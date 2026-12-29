@@ -515,6 +515,8 @@ fn parse_window_line(line: &str) -> Option<QuotaWindow> {
     };
 
     Some(QuotaWindow {
+        window_role: None,
+        window_minutes: None,
         remaining_percent: rem_pct,
         used_percent: used_pct,
         status_text,
@@ -979,6 +981,7 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
             .map(|m| vec![m.clone()])
             .unwrap_or_else(|| vec!["Kimi Code".to_string()]);
         vec![QuotaGroup {
+            pool_id: None,
             name: "Kimi Code".to_string(),
             models,
             weekly: parsed.weekly,
@@ -997,6 +1000,7 @@ pub fn fetch_kimi_quota(custom_path: Option<&str>, timeout: Duration) -> Result<
         account: None,
         plan: parsed.plan,
         fetched_at: Utc::now().to_rfc3339(),
+        anonymous_since: None,
         cached: false,
         groups,
     })

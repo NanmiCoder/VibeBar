@@ -137,6 +137,7 @@ fn fetch_from_home(
         balance: None,
         plan: None,
         fetched_at: Utc::now().to_rfc3339(),
+        anonymous_since: None,
         cached: false,
         groups: vec![],
     };

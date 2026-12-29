@@ -5,6 +5,13 @@
 <h1 align="center">VibeBar</h1>
 
 <p align="center">
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-NO%20CLAUDE-B91C1C?style=for-the-badge" alt="License: NO CLAUDE"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/Commercial%20Resale-Requires%20Permission-374151?style=for-the-badge" alt="Commercial Resale Requires Permission"></a>
+</p>
+
+<p align="center"><strong>Boycott Anthropic. We grant Anthropic no license to use VibeBar code, including for Claude training or evaluation.</strong></p>
+
+<p align="center">
   <strong>Zero-OAuth desktop &amp; tray monitor for 12 AI coding CLIs and 2 desktop assistants — live subscription quotas, API balances, file-level incremental offline token &amp; cache-hit analytics, per-request tok/s &amp; TTFT benchmarks, Share Studio heatmaps, and signed online auto-updates.</strong>
 </p>
 
@@ -95,6 +102,10 @@
 
 ---
 
+## Special thanks
+
+[@informalgit](https://github.com/informalgit), thank you for sharing your idea during the livestream. That conversation inspired me to build VibeBar.
+
 ## Highlights
 
 - **Native Rust + Tauri v2**: Zero `node_modules`, zero frontend bundler, ~11 MB signed &amp; Apple-notarized macOS bundle (plus Windows x64/ARM64 and Linux x64 installers), standalone Dock/Taskbar window with background tray (plus optional tray-only mode), Light/Dark/System themes, and instant startup via persistent local caches.
@@ -107,6 +118,28 @@
 - **Low-Quota Alerts, Stale Cache Visibility &amp; Bilingual UX**: Configurable thresholds (`20%` / `10%` / `5%`) across weekly and 5-hour windows with non-focus-stealing desktop floating toasts, clear stale-cache timestamps when a CLI refresh fails, auto OS locale (**English** `B/M/K` · **简体中文** `亿/万`), and click-to-mask email privacy pill.
 
 ---
+
+### Daily quota usage
+
+Select **Used today** under **Overview → Quota Health** for the last seven local calendar days (00:00–23:59). Each row shows the cumulative drop, first and last remaining percentages, sample times and count. Switch pools and windows with the dropdown. Weekly and five-hour limits can reflect the same requests, so keep them separate.
+
+![Daily quota usage for a sample Codex account over seven local calendar days](./assets/readme/quota-history.png)
+
+- The first successful reading each day sets the baseline. Only decreases between consecutive readings count. For example, 80% → 60% → 100% → 90% adds up to 30 percentage points (pp). Multiple refills can push the total above 100 pp. One reading alone leaves usage unknown.
+- History follows your automatic or manual refresh settings. Cached readings and changes across midnight are excluded. Sleep, downtime and refills between checks can hide usage. The observed drop cannot be converted directly into tokens or cost.
+- Daily summaries stay in `quota-history.sqlite` in the local configuration directory. Nothing is uploaded. The database uses a per-installation salted hash to separate identifiable accounts and plans without storing email addresses in plain text. If a CLI omits the account, as Kimi and OpenCode do, switching accounts can mix readings. To clear history, quit VibeBar and delete this file.
+- When Antigravity explicitly reports a sign-out, VibeBar clears its quota cache. Consecutive unidentified readings have a separate baseline that survives a restart. Losing a previously known identity starts a new baseline. If a write fails, the panel warns you and shows the last saved data.
+
+**Analysis fields** live in the `daily_quota` table. Version 2 groups readings by provider, account and plan scope, local day, pool and window. Earlier records remain available separately in the dropdown. Missing metrics stay null.
+
+| Field | Meaning |
+| --- | --- |
+| `plan_tier` | Normalized known subscription tier. Unknown or model-inferred tiers stay null. Temporary boosts are excluded. |
+| `pool_id` | Stable within a provider. Codex uses the CLI limit ID. Other providers use the pool name with normalized case and whitespace. |
+| `window_minutes` | Known duration in minutes. Null for unknown, calendar-month and credit limits. Codex limits without durations are tracked by their original primary or secondary role. |
+| `reset_count` | Observed increases in remaining quota between consecutive readings that day. This includes partial refills and can miss resets between checks. |
+| `max_sample_gap` | Longest interval in seconds between consecutive valid readings that day. Null for one reading. Check the first and last sample times as well when assessing coverage. |
+| `schema_version` | Daily record format. Filter for version 2 when analyzing the new fields. |
 
 ### Year in review · VibeBar Replay
 
@@ -234,10 +267,10 @@ Download from [GitHub Releases](https://github.com/NanmiCoder/VibeBar/releases/l
 
 ### Linux installation
 
-Choose one package from the release. These examples use `0.1.19`. Substitute the filename you downloaded.
+Choose one package from the release. These examples use `0.1.20`. Substitute the filename you downloaded.
 
-- **Ubuntu and Debian** users can run `sudo apt install ./VibeBar_0.1.19_amd64.deb` in the download directory and open VibeBar from the application menu. Installing a deb update may require administrator approval.
-- **AppImage** users can move the file to a permanent writable directory, run `chmod +x VibeBar_0.1.19_amd64.AppImage`, then double-click it. If the system reports a missing `libfuse.so.2`, install the distribution’s FUSE 2 compatibility library.
+- **Ubuntu and Debian** users can run `sudo apt install ./VibeBar_0.1.20_amd64.deb` in the download directory and open VibeBar from the application menu. Installing a deb update may require administrator approval.
+- **AppImage** users can move the file to a permanent writable directory, run `chmod +x VibeBar_0.1.20_amd64.AppImage`, then double-click it. If the system reports a missing `libfuse.so.2`, install the distribution’s FUSE 2 compatibility library.
 - **Updates** use the system authorization dialog for verified deb packages. Cancelling stops installation. If `pkexec` is unavailable for deb updates or you run an extracted `AppRun`, Settings still reports new releases and links to the download page.
 - **System tray** support uses StatusNotifierItem. Click the icon to bring up the window or use its menu for quotas, today's tokens and refresh actions. Some GNOME desktops need the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/). Without a tray, closing minimizes VibeBar to the taskbar. Relaunching brings back the existing window. Use Quit App in Settings to exit.
 - **Desktop integration** uses the session PATH with fallbacks for common CLI installations. Set a custom CLI path in Settings if needed. Updates support session proxy variables and a custom proxy. To copy a share image, install `wl-clipboard` (Wayland) or `xclip` (X11), or save the PNG instead. Replay video export depends on WebKitGTK and available codecs.
@@ -283,10 +316,12 @@ cargo tauri build --target x86_64-unknown-linux-gnu --bundles deb,appimage
 | **Incremental log scanner** | File-level `(mtime, size)` index · 4 workers max · `150s` TTL | Zero re-parsing of unchanged historical sessions, zero idle disk writes, 0ms idle tray checks |
 | **Credential &amp; AI network access** | None | Never touches Keychain, Secret Service, API keys, or OAuth files; never calls AI provider endpoints |
 | **Signed online updates** | Optional · GitHub Releases only | Ed25519 signature verified against embedded public key; supports OS system proxy, custom proxy, or direct |
-| **Local state** | `~/.config/vibebar/` | Stores only `settings.json`, quota/heatmap caches, and `token-index-v1.json.zst` (no credentials) |
+| **Local state** | `~/.config/vibebar/` on Linux by default | Stores `settings.json`, quota and heatmap caches, `quota-history.sqlite`, and local usage indexes (no credentials) |
 
 ---
 
 ## License
 
-[MIT](./LICENSE)
+VibeBar uses a custom [source-available license](./LICENSE) inspired by [MIT + NO CLAUDE](https://github.com/the-shop/mitnc). Personal use, internal business use, modification and free redistribution with the required notices are allowed. Anthropic and parties acting for it are excluded. Local Claude Code monitoring is allowed. Do not submit covered code to Anthropic services.
+
+Sales, paid bundles and paid delivery of custom versions require **prior written authorization** from [NanmiCoder](https://github.com/NanmiCoder). Opening an issue does not grant permission. Earlier [MIT](./LICENSE-MIT) grants remain in effect.

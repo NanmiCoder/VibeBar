@@ -528,6 +528,24 @@
       gaugeWk: "Wk",
       gauge7d: "7D",
       gaugeLeft: "left",
+      historyToday: "Used today",
+      historyTitle: "Daily quota usage",
+      monthlyLabel: "Monthly Limit",
+      historyPeriod: "Last 7 days · 00:00–23:59 local time",
+      historyPoints: (n) => `${n} pp`,
+      historyColumns: ["Day", "Drop (pp)", "Remaining", "First to last", "Samples"],
+      historyNote: "Each day starts at the first reading. Drops add up in percentage points (pp), even after a refill. Gaps between checks can hide usage. Stored only on this device.",
+      historyNoSamples: "No readings",
+      historyBaseline: "One reading",
+      historyUnavailable: "Unavailable",
+      historyNotSaved: "Not saved",
+      historyWriteWarning: "The latest reading could not be saved. Showing the last saved data.",
+      historyLegacy: "Earlier records",
+      quotaPrimary: "Primary",
+      quotaSecondary: "Secondary",
+      quotaDuration: (minutes) => minutes % 60 ? `${minutes} min` : `${minutes / 60} hr`,
+      historyError: "Quota history is unavailable. Check local storage and refresh the quota.",
+      historyClose: "Close quota history",
       resetsIn: (t) => `Resets in ${t}`,
       quotaAvailable: "Quota available · healthy",
       emptyGaugeDesc: (cli) =>
@@ -1084,6 +1102,24 @@
       gaugeWk: "周",
       gauge7d: "7天",
       gaugeLeft: "剩余",
+      historyToday: "今日消耗",
+      historyTitle: "每日额度消耗",
+      monthlyLabel: "每月总额度",
+      historyPeriod: "近 7 天 · 本地时间 00:00–23:59",
+      historyPoints: (n) => `${n} 个百分点`,
+      historyColumns: ["日期", "累计下降（百分点）", "剩余额度", "首次至末次采样", "采样次数"],
+      historyNote: "从每天首次采样起累计降幅，回升不抵扣。刷新间隔内可能漏计。数据仅保存在本机。",
+      historyNoSamples: "暂无采样",
+      historyBaseline: "仅采样 1 次",
+      historyUnavailable: "暂不可用",
+      historyNotSaved: "本次未保存",
+      historyWriteWarning: "本次采样未能写入，以下仅显示上次保存的数据。",
+      historyLegacy: "旧版记录",
+      quotaPrimary: "主窗口",
+      quotaSecondary: "次窗口",
+      quotaDuration: (minutes) => minutes % 60 ? `${minutes} 分钟` : `${minutes / 60} 小时`,
+      historyError: "额度记录暂不可用，请检查本机存储后刷新额度。",
+      historyClose: "关闭额度记录",
       resetsIn: (t) => `${t} 后重置`,
       quotaAvailable: "额度充足 · 状态健康",
       emptyGaugeDesc: (cli) =>
@@ -1642,6 +1678,7 @@
     recheckNotFoundUntil: 0,
     recheckNotFoundTimer: null,
     lastCustomTrayProviders: [],
+    quotaHistory: null,
     gaugeWindow: "weekly", // "weekly" | "5h" (weekly prioritized by default)
     tokenScope: "current", // "current" | "all"
     tokenRange: "last_7d", // "today" | "last_7d" | "last_30d" | "last_180d"
@@ -2534,6 +2571,7 @@
     }
     if (providerId === "codex") {
       return (
+        snapshot.groups.find((g) => g.pool_id?.toLowerCase() === "codex") ||
         snapshot.groups.find((g) =>
           (g.name || "").toLowerCase().includes("codex")
         ) || snapshot.groups[0]
@@ -2631,7 +2669,7 @@
       pct,
       low: pct <= 35,
       isApi: false,
-      windowKind: weeklyPct != null ? "weekly" : "5h",
+      windowKind: quotaHistoryKind(pState.provider, weeklyPct != null ? "weekly" : "five_hour", win),
     };
   }
 
@@ -3229,10 +3267,9 @@
         } else if (!detected) {
           subEl.textContent = getProviderMeta(pid).desktop ? dict.cliNotDetected : dict.sidebarNotInstalledSub;
         } else if (summary) {
-          subEl.textContent =
-            summary.windowKind === "5h"
-              ? dict.sidebarFiveHourSub
-              : dict.sidebarWeeklySub;
+          subEl.textContent = summary.windowKind === "five_hour" ? dict.sidebarFiveHourSub
+            : summary.windowKind === "weekly" || !summary.windowKind ? dict.sidebarWeeklySub
+            : quotaWindowLabel(summary.windowKind);
         } else {
           subEl.textContent = dict.sidebarUncheckedSub;
         }
@@ -3565,7 +3602,8 @@
       slot1ValRowHtml = quotaLoading
         ? `<span class="skel kpi-val-skel"></span><span class="skel skel-pill kpi-badge-skel"></span>`
         : `<span class="kpi-val">${escapeHtml(wkVal)}</span>${wkBadge}`;
-      slot1Label = activePid === "qoder" ? dict.kpiPlanCredits : dict.kpiWeekly;
+      const longKind = quotaHistoryKind(activePid, "weekly", primary?.weekly);
+      slot1Label = longKind === "weekly" ? dict.kpiWeekly : quotaWindowLabel(longKind);
 
       if (activePid === "qoder" && fivePct == null) {
         const addonGroup = (effectiveSnap?.groups || []).find((g) =>
@@ -3608,9 +3646,10 @@
         slot2ValRowHtml = quotaLoading
           ? `<span class="skel kpi-val-skel"></span>`
           : `<span class="kpi-val">${escapeHtml(fiveVal)}</span>${fiveBadge}`;
+        const shortKind = quotaHistoryKind(activePid, "five_hour", primary?.five_hour);
         slot2Label = isMinimaxNo5h
           ? dict.noFiveHourLimit
-          : (dict.kpiFiveHour && dict.kpiFiveHour[activePid]) || "5-Hour";
+          : shortKind === "five_hour" ? dict.kpiFiveHour?.[activePid] || "5-Hour" : quotaWindowLabel(shortKind);
       }
     }
 
@@ -3700,7 +3739,195 @@
     `;
   }
 
+  // Mirror window_key in quota_history.rs. Slots can change when a CLI omits a window.
+  function quotaHistoryKind(provider, kind, win) {
+    if (kind === "weekly" && provider === "kimi" && win?.status_text?.startsWith("Monthly")) return "monthly";
+    if (kind === "weekly" && provider === "qoder") return "credits";
+    const minutes = win?.window_minutes;
+    if (win?.window_role) return minutes ? `${win.window_role}_${minutes}` : win.window_role;
+    if (Number.isInteger(minutes) && minutes > 0) {
+      if (minutes === 300) return "five_hour";
+      if (minutes === 10080) return "weekly";
+      return `duration_${minutes}`;
+    }
+    return kind;
+  }
+
+  function quotaWindowLabel(kind, compact = false) {
+    const dict = t();
+    if (kind === "monthly") return dict.monthlyLabel;
+    if (kind === "weekly") return compact ? dict.gaugeWk : dict.weeklyLabel;
+    if (kind === "five_hour") return compact ? dict.gauge5h : dict.fiveHourLabel;
+    if (kind === "credits") return dict.kpiPlanCredits;
+    const [role, duration] = kind.split("_");
+    const label = role === "primary" ? dict.quotaPrimary : role === "secondary" ? dict.quotaSecondary : "";
+    const minutes = Number(duration);
+    if (!minutes || (label && compact)) return label;
+    if (compact) return minutes % 60 ? `${minutes}m` : `${minutes / 60}H`;
+    return label ? `${label} · ${dict.quotaDuration(minutes)}` : dict.quotaDuration(minutes);
+  }
+
+  function quotaPoolId(group) {
+    return group.pool_id || group.name.trim().replace(/\s+/g, " ").toLowerCase();
+  }
+
+  function quotaHistoryButton(kind = "") {
+    const dict = t();
+    return `<button type="button" id="btn-quota-history" aria-haspopup="dialog" aria-controls="quota-history"
+      title="${escapeHtml(dict.historyTitle)}" data-window="${escapeHtml(kind)}">
+      ${kind ? `<span>${escapeHtml(dict.historyToday)}</span>` : ""}<strong>…</strong>
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <path d="m4.5 2.5 3.5 3.5-3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </button>`;
+  }
+
+  function quotaPoints(value) {
+    // A quota can refill multiple times per day. Never cap this value at 100.
+    const rounded = Number(value.toFixed(2));
+    return value > 0 && rounded === 0 ? "<0.01" : String(rounded);
+  }
+
+  function renderQuotaHistory() {
+    const history = state.quotaHistory;
+    const button = $("btn-quota-history");
+    if (!history || !button) return;
+    const dict = t();
+    const { rows, day, error, writeFailed, provider, primary } = history;
+    const matches = (row, key) => key && row.pool_id === key.pool_id && row.window === key.window
+      && (row.schema_version === 1) === (key.schema_version === 1);
+    const today = rows?.find((row) => row.day === day && matches(row, primary));
+    const value = error ? dict.historyUnavailable
+      : !rows ? "…"
+      : !today ? dict.historyNoSamples
+      : today.samples < 2 ? dict.historyBaseline
+      : dict.historyPoints(quotaPoints(today.drop_points));
+    button.querySelector("strong").textContent = writeFailed ? dict.historyNotSaved : primary ? value : dict.historyTitle;
+    button.classList.toggle("is-stale", !!writeFailed);
+
+    if (!$("quota-history").open) return;
+    $("quota-history-title").textContent = dict.historyTitle;
+    $("quota-history-period").textContent = getProviderMeta(provider).name + " · " + dict.historyPeriod;
+    $("quota-history-note").textContent = dict.historyNote;
+    const warning = $("quota-history-warning");
+    warning.hidden = !writeFailed;
+    warning.textContent = writeFailed ? dict.historyWriteWarning : "";
+    $("quota-history-close").setAttribute("aria-label", dict.historyClose);
+    const select = $("quota-history-pool");
+    select.setAttribute("aria-label", dict.poolsCardTitle);
+    const options = [];
+    const add = (key) => {
+      if (!options.some((item) => matches(item, key))) options.push(key);
+    };
+    for (const group of getActiveProviderState().snapshot.groups) {
+      for (const kind of ["weekly", "five_hour"]) {
+        const win = group[kind];
+        if (getWindowRemainingPct(win) == null || win.status_text === "Unlimited") continue;
+        add({ pool: group.name, pool_id: quotaPoolId(group), window: quotaHistoryKind(provider, kind, win) });
+      }
+    }
+    // Keep pools visible if a later probe temporarily omits them.
+    for (const row of rows || []) add(row);
+    const selected = history.selected || primary;
+    select.replaceChildren(...options.map(({ pool, window, schema_version }) => {
+      const label = provider === "qoder" ? pool : `${pool} · ${quotaWindowLabel(window)}`;
+      return new Option(schema_version === 1 ? `${label} · ${dict.historyLegacy}` : label);
+    }));
+    select.hidden = !options.length;
+    select.selectedIndex = Math.max(0, options.findIndex((item) => matches(item, selected)));
+    select.onchange = () => {
+      history.selected = options[select.selectedIndex];
+      renderQuotaHistory();
+    };
+    const data = $("quota-history-data");
+    if (!rows) {
+      data.textContent = error ? dict.historyError : "…";
+      return;
+    }
+    const series = rows.filter((row) => matches(row, options[select.selectedIndex]));
+    const peak = Math.max(0.01, ...series.map((row) => row.drop_points));
+    const days = Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(day + "T12:00:00");
+      date.setDate(date.getDate() - index);
+      const key = getLocalTodayYmd(date);
+      const row = series.find((item) => item.day === key);
+      const label = index ? key.slice(5).replace("-", "/") : dict.rangeToday;
+      if (!row) {
+        return `<tr class="no-samples"><th scope="row">${label}</th><td colspan="4">${dict.historyNoSamples}</td></tr>`;
+      }
+      const single = row.samples < 2;
+      const span = single ? row.first_time : `${row.first_time} – ${row.last_time}`;
+      const remaining = single ? `${quotaPoints(row.first_remaining)}%`
+        : `${quotaPoints(row.first_remaining)}% → ${quotaPoints(row.last_remaining)}%`;
+      const drop = single ? dict.historyBaseline : quotaPoints(row.drop_points);
+      return `<tr>
+        <th scope="row">${label}</th>
+        <td><div class="quota-drop">
+          ${single ? "" : `<span aria-hidden="true"><i style="width:${100 * row.drop_points / peak}%"></i></span>`}
+          <strong>${escapeHtml(drop)}</strong>
+        </div></td>
+        <td>${escapeHtml(remaining)}</td>
+        <td>${escapeHtml(span)}</td>
+        <td>${escapeHtml(row.samples)}</td>
+      </tr>`;
+    });
+    data.innerHTML = `<table>
+      <thead><tr>${dict.historyColumns.map((label) => `<th scope="col">${escapeHtml(label)}</th>`).join("")}</tr></thead>
+      <tbody>${days.join("")}</tbody>
+    </table>`;
+  }
+
+  async function syncQuotaHistory(force = false) {
+    const button = $("btn-quota-history");
+    const dialog = $("quota-history");
+    if (!button) {
+      if (dialog.open) dialog.close();
+      state.quotaHistory = null;
+      return;
+    }
+    const provider = getActiveProvider();
+    const snap = getActiveProviderState().snapshot;
+    const plan = provider === "kimi" || provider === "minimax" ? null : snap.plan;
+    const scope = JSON.stringify([provider, snap.account, plan, snap.anonymous_since]);
+    const day = getLocalTodayYmd();
+    const prev = state.quotaHistory;
+    const primary = button.dataset.window
+      ? { pool_id: quotaPoolId(getPrimaryGroup(snap)), window: button.dataset.window }
+      : null;
+    if (scope !== prev?.scope && dialog.open) dialog.close();
+    if (!force && prev?.scope === scope && prev.day === day && prev.fetchedAt === snap.fetched_at) {
+      prev.primary = primary;
+      renderQuotaHistory();
+      return;
+    }
+    const history = {
+      scope, day, provider, primary, fetchedAt: snap.fetched_at,
+      selected: dialog.open ? prev?.selected : null,
+    };
+    state.quotaHistory = history;
+    renderQuotaHistory();
+    try {
+      const result = await invoke("get_quota_history", { provider });
+      history.rows = result.rows;
+      history.writeFailed = result.write_failed;
+    } catch {
+      history.error = true;
+    }
+    if (history === state.quotaHistory) renderQuotaHistory();
+  }
+
+  function checkQuotaHistoryDay() {
+    if (state.quotaHistory && state.quotaHistory.day !== getLocalTodayYmd()) {
+      syncQuotaHistory();
+    }
+  }
+
   function renderGaugeCard(view) {
+    renderGaugeContents(view);
+    syncQuotaHistory();
+  }
+
+  function renderGaugeContents(view) {
     if (state.gaugeAnimFrame) {
       cancelAnimationFrame(state.gaugeAnimFrame);
       state.gaugeAnimFrame = null;
@@ -3983,6 +4210,7 @@
             ${escapeHtml(dict.checkQuotaBtn)}
           </button>
         </div>
+        ${quotaHistoryButton()}
       `;
       const btn = $("btn-inline-check");
       if (btn) btn.addEventListener("click", () => handleManualRefresh());
@@ -4004,24 +4232,29 @@
         : primary.five_hour || primary.weekly;
     const pct = getWindowRemainingPct(win) ?? 0;
     const resetText = formatWindowResetText(win);
-
+    const historyKind = win.status_text === "Unlimited" ? ""
+      : quotaHistoryKind(activePid, effectiveWindow === "weekly" ? "weekly" : "five_hour", win);
     const prevPct = state.lastGaugePct;
     const shouldAnimateGauge =
       prevPct != null && Math.abs(pct - prevPct) >= 0.05 && !prefersReducedMotion();
 
+    const longKind = quotaHistoryKind(activePid, "weekly", primary.weekly);
+    const shortKind = quotaHistoryKind(activePid, "five_hour", primary.five_hour);
     let windowControlHtml = "";
     if (has5h && hasWk) {
       windowControlHtml = `
         <div class="gauge-toggle" role="radiogroup">
           <span class="seg-thumb" aria-hidden="true"></span>
-          <button type="button" class="gauge-toggle-btn ${effectiveWindow === "weekly" ? "active" : ""}" data-gw="weekly">${escapeHtml(dict.gaugeWk)}</button>
-          <button type="button" class="gauge-toggle-btn ${effectiveWindow === "5h" ? "active" : ""}" data-gw="5h">${escapeHtml(dict.gauge5h)}</button>
+          <button type="button" class="gauge-toggle-btn ${effectiveWindow === "weekly" ? "active" : ""}" data-gw="weekly">${escapeHtml(quotaWindowLabel(longKind, true))}</button>
+          <button type="button" class="gauge-toggle-btn ${effectiveWindow === "5h" ? "active" : ""}" data-gw="5h">${escapeHtml(quotaWindowLabel(shortKind, true))}</button>
         </div>
       `;
     } else if (hasWk) {
-      windowControlHtml = `<span class="chip-muted">${escapeHtml(dict.gauge7d)}</span>`;
+      windowControlHtml = `<span class="chip-muted">${escapeHtml(
+        activePid === "qoder" ? primary.models?.[0] || dict.kpiPlanCredits : longKind === "weekly" ? dict.gauge7d : quotaWindowLabel(longKind, true)
+      )}</span>`;
     } else if (has5h) {
-      windowControlHtml = `<span class="chip-muted">${escapeHtml(dict.gauge5h)}</span>`;
+      windowControlHtml = `<span class="chip-muted">${escapeHtml(quotaWindowLabel(shortKind, true))}</span>`;
     }
 
     const isStaleCached = isProviderQuotaStale(pState);
@@ -4064,6 +4297,7 @@
       </div>
 
       ${footPillHtml}
+      ${quotaHistoryButton(historyKind)}
     `;
 
     // Sync spring sliding thumb on [Weekly | 5H] toggle
@@ -4155,10 +4389,13 @@
       const shortName = shortenPoolName(g.name, activePid);
       const vals = [];
       if (g.weekly && getWindowRemainingPct(g.weekly) != null) {
-        vals.push(`<span>W ${escapeHtml(formatCompactPct(g.weekly.remaining_percent))}</span>`);
+        const kind = quotaHistoryKind(activePid, "weekly", g.weekly);
+        const label = kind === "weekly" ? "W" : kind === "monthly" ? "M" : kind === "credits" ? "" : quotaWindowLabel(kind, true);
+        vals.push(`<span>${escapeHtml(label)} ${escapeHtml(formatCompactPct(g.weekly.remaining_percent))}</span>`);
       }
       if (g.five_hour && getWindowRemainingPct(g.five_hour) != null) {
-        vals.push(`<span>5H ${escapeHtml(formatCompactPct(g.five_hour.remaining_percent))}</span>`);
+        const label = quotaWindowLabel(quotaHistoryKind(activePid, "five_hour", g.five_hour), true);
+        vals.push(`<span>${escapeHtml(label)} ${escapeHtml(formatCompactPct(g.five_hour.remaining_percent))}</span>`);
       }
       const valsHtml = vals.length
         ? vals.join(`<span class="obsidian-pool-dim">·</span>`)
@@ -4282,8 +4519,7 @@
     return niceNorm * mag * 3;
   }
 
-  function getLocalTodayYmd() {
-    const now = new Date();
+  function getLocalTodayYmd(now = new Date()) {
     const y = now.getFullYear();
     const m = String(now.getMonth() + 1).padStart(2, "0");
     const d = String(now.getDate()).padStart(2, "0");
@@ -5877,14 +6113,14 @@
                       : g.name === "ORG RESOURCE PACKAGE"
                         ? g.models?.[0] || dict.kpiPlanCredits
                         : dict.kpiPlanCredits
-                    : dict.weeklyLabel,
+                    : quotaWindowLabel(quotaHistoryKind(activePid, "weekly", g.weekly)),
                   g.weekly,
                   idx === 0,
                   activePid === "qoder" && !!g.weekly?.resets_in
                     ? String(g.weekly?.status_text || "").trim()
                     : ""
                 )}
-                ${renderHatchedQuotaBar(dict.fiveHourLabel, g.five_hour, idx === 0 && !hasWk)}
+                ${renderHatchedQuotaBar(quotaWindowLabel(quotaHistoryKind(activePid, "five_hour", g.five_hour)), g.five_hour, idx === 0 && !hasWk)}
               </div>
             `;
           })
@@ -7394,6 +7630,8 @@
       pState?.detected_path || "",
       pState?.last_error || "",
       pState?.snapshot?.fetched_at || "",
+      pState?.snapshot?.account || "",
+      pState?.snapshot?.anonymous_since || "",
       pState?.snapshot?.plan || "",
       pState?.snapshot?.groups || null,
     ]);
@@ -7557,7 +7795,7 @@
     const s = view?.settings || {};
     const u = state.updateStatus;
 
-    const curVer = u?.current_version || "0.1.19";
+    const curVer = u?.current_version || "0.1.20";
     const versionBadge = $("badge-update-version");
     const hasAvailableVersion = !!u?.available_version;
     const hasUpdate =
@@ -9991,6 +10229,15 @@
   }
 
   function wireEvents() {
+    $("gauge-card").addEventListener("click", (event) => {
+      if (!event.target.closest("#btn-quota-history")) return;
+      const history = state.quotaHistory;
+      history.selected = history.primary;
+      $("quota-history").showModal();
+      syncQuotaHistory(!!history.error);
+    });
+    $("quota-history-close").addEventListener("click", () => $("quota-history").close());
+
     document.querySelectorAll("#pill-nav .nav-pill").forEach((btn) => {
       btn.addEventListener("click", () => switchView(btn.dataset.view));
     });
@@ -10747,7 +10994,7 @@
     });
 
     window.addEventListener("keydown", (e) => {
-      if ($("replay-dialog").open) return;
+      if ($("replay-dialog").open || $("quota-history").open) return;
       if (e.isComposing) return;
       if (
         state.activeView === "share" &&
@@ -10891,6 +11138,7 @@
       if (document.hidden) {
         stopShareAnimLoop();
       } else {
+        checkQuotaHistoryDay();
         if (state.view) renderStatusbar(state.view);
         if (state.activeView === "share") {
           syncShareAnimLoop();
@@ -11017,6 +11265,7 @@
       if (!document.hidden && state.view) {
         renderStatusbar(state.view);
         refreshStaleRelativeTimes(state.view);
+        checkQuotaHistoryDay();
       }
     }, 30_000);
 

@@ -579,7 +579,9 @@ fn load_cached_snapshot_from_paths(normalized: &str, paths: &[&Path]) -> Option<
         let Ok(raw) = fs::read_to_string(path) else {
             continue;
         };
-        if let Ok(mut snap) = serde_json::from_str::<QuotaSnapshot>(&raw) {
+        // An explicit JSON null marks a sign-out. Do not resurrect a legacy cache.
+        if let Ok(saved) = serde_json::from_str::<Option<QuotaSnapshot>>(&raw) {
+            let mut snap = saved?;
             snap.provider = normalized.to_string();
             snap.cached = true;
             return Some(snap);
@@ -616,6 +618,11 @@ pub fn load_cached_snapshot_for(provider: &str) -> Option<QuotaSnapshot> {
     } else {
         load_cached_snapshot_from_paths(normalized, &[&path, &fallback_agy_usage])
     }
+}
+
+pub(crate) fn clear_cached_snapshot_for(provider: &str) -> Result<(), String> {
+    let path = cache_path_for(provider).ok_or("Unknown provider")?;
+    write_atomic_json(&path, "null")
 }
 
 pub fn save_cached_snapshot_for(provider: &str, snapshot: &QuotaSnapshot) {
@@ -1044,6 +1051,12 @@ mod tests {
         .expect("must recover valid legacy snapshot");
         assert!(snap.cached);
         assert_eq!(snap.plan.as_deref(), Some("Pro"));
+
+        write_atomic_json(&primary_snap, "null").unwrap();
+        assert!(load_cached_snapshot_from_paths(
+            PROVIDER_ANTIGRAVITY,
+            &[&primary_snap, &legacy_snap],
+        ).is_none());
 
         let _ = fs::remove_dir_all(&root);
     }

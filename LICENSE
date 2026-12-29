@@ -1,16 +1,53 @@
-MIT License
+VibeBar License 1.0 (No Claude, No Unauthorized Sales)
+SPDX-License-Identifier: LicenseRef-VibeBar-1.0
 
 Copyright (c) 2026 VibeBar Contributors
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. Permission
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+Subject to the conditions below, anyone except an Excluded Party may
+use, copy, modify, merge, publish, distribute and sublicense this software
+and its documentation (the "Software") free of charge. This includes
+personal use and internal business use.
+
+2. No Claude
+
+Excluded Parties are Anthropic, PBC, its successors, entities controlling,
+controlled by or under common control with it, and anyone acting on their
+behalf in that capacity. They receive no rights under this license.
+You may not supply the Software or any substantial part of it to them or
+use it on their behalf. This includes submission to Anthropic-operated
+services such as Claude and Claude Code. All rights to text and data
+mining, scraping, model training and evaluation by or for Excluded Parties
+are expressly reserved.
+
+Monitoring your own Claude Code usage locally is permitted under these
+terms if you do not send the Software to Anthropic.
+
+3. Sales and paid delivery
+
+Unless you have prior written authorization from the VibeBar maintainer
+(NanmiCoder) acting for the relevant rights holders, you may not sell,
+license for a fee, or otherwise provide for compensation a copy of the
+Software, a substantial part of it, or a modified version of either.
+This includes paid custom development delivered to a client, rebranding
+for resale, and inclusion in a paid bundle, even if no separate price
+is charged for the Software. Charging for unrelated work performed using
+the Software internally is permitted. Authorization under this section
+does not waive Section 2.
+
+4. Redistribution and existing rights
+
+Include this entire license and all applicable copyright and license
+notices in all copies or substantial portions. Redistributions and
+sublicenses, including of modified versions, must preserve Sections 2
+and 3 for the covered material.
+
+These terms apply only to rights the licensors can grant. They do not
+change prior MIT grants or separately licensed materials. In particular,
+the original contributions by zj-linjie in commits 114e757 and cf879a6
+retain their MIT terms (see LICENSE-MIT). Those terms do not extend to
+later changes solely because they appear in the same files.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

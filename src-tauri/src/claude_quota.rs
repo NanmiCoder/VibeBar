@@ -1233,6 +1233,8 @@ fn parse_usage_text_with_now(
             None => (None, format!("{used_percent:.0}% used")),
         };
         let window = QuotaWindow {
+            window_role: None,
+            window_minutes: None,
             remaining_percent,
             used_percent,
             status_text,
@@ -1252,6 +1254,7 @@ fn parse_usage_text_with_now(
                     existing.weekly = Some(window);
                 } else {
                     extra_groups.push(QuotaGroup {
+                        pool_id: None,
                         name: group_name,
                         models,
                         weekly: Some(window),
@@ -1355,6 +1358,7 @@ fn parse_usage_text_with_now(
     let mut groups = Vec::new();
     if primary_five_hour.is_some() || primary_weekly.is_some() {
         groups.push(QuotaGroup {
+            pool_id: None,
             name: "CLAUDE MODELS".to_string(),
             models: vec!["All Models".to_string()],
             weekly: primary_weekly,
@@ -1381,6 +1385,7 @@ fn build_snapshot(
         account,
         plan,
         fetched_at: Utc::now().to_rfc3339(),
+        anonymous_since: None,
         cached: false,
         groups,
     }

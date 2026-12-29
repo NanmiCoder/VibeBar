@@ -466,17 +466,23 @@ mod tests {
             account: Some("dev@example.com".to_string()),
             plan: Some("Pro".to_string()),
             fetched_at: Utc::now().to_rfc3339(),
+            anonymous_since: None,
             cached: false,
             groups: vec![QuotaGroup {
+                pool_id: None,
                 name: group_name.to_string(),
                 models: vec![],
                 five_hour: five_h.map(|rem| QuotaWindow {
+                    window_role: None,
+                    window_minutes: None,
                     remaining_percent: rem,
                     used_percent: 100.0 - rem,
                     status_text: "Refreshes in 2h 10m".to_string(),
                     resets_in: Some("2h 10m".to_string()),
                 }),
                 weekly: weekly.map(|rem| QuotaWindow {
+                    window_role: None,
+                    window_minutes: None,
                     remaining_percent: rem,
                     used_percent: 100.0 - rem,
                     status_text: "Refreshes in 3d".to_string(),
@@ -660,10 +666,13 @@ mod tests {
         // Two groups present: Gemini at 8% (5h) and Claude/GPT at 7% (weekly).
         let mut full = make_snapshot(8.0, 90.0);
         full.groups.push(QuotaGroup {
+            pool_id: None,
             name: "CLAUDE AND GPT MODELS".to_string(),
             models: vec![],
             five_hour: None,
             weekly: Some(QuotaWindow {
+                window_role: None,
+                window_minutes: None,
                 remaining_percent: 7.0,
                 used_percent: 93.0,
                 status_text: "Refreshes in 3d".to_string(),

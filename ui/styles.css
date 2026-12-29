@@ -1723,6 +1723,197 @@ summary:focus-visible {
   font-weight: 600;
 }
 
+.gauge-card:has(#btn-quota-history) .gauge-stage {
+  min-height: 0;
+  flex: 0 1 112px;
+}
+
+.gauge-card:has(#btn-quota-history) .gauge-svg {
+  min-height: 0;
+  max-height: 100%;
+}
+
+.gauge-card:has(#btn-quota-history) .gauge-foot-pill {
+  flex-shrink: 0;
+}
+
+#btn-quota-history {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 4px 0 -4px;
+  padding: 5px 4px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+#btn-quota-history strong {
+  color: var(--ink);
+}
+
+#btn-quota-history:hover {
+  background: var(--surface-hover);
+}
+
+#btn-quota-history svg {
+  color: var(--accent);
+}
+
+#quota-history {
+  margin: auto;
+  width: min(640px, 94vw);
+  max-height: calc(100vh - 20px);
+  overflow: auto;
+  padding: 20px 22px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--popover-shadow);
+}
+
+#quota-history::backdrop {
+  background: rgba(12, 13, 16, 0.38);
+}
+
+#quota-history-title {
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+
+#quota-history p {
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+#btn-quota-history.is-stale strong,
+#quota-history #quota-history-warning {
+  color: var(--stale-ink);
+}
+
+#quota-history-warning {
+  margin-top: 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-md);
+  background: var(--stale-bg);
+}
+
+#quota-history-pool {
+  min-width: 0;
+  max-width: 45%;
+  margin-left: auto;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-soft);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+#quota-history-data {
+  margin: 16px 0 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+#quota-history table {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+  text-align: right;
+}
+
+#quota-history th,
+#quota-history td {
+  height: 35px;
+  border-bottom: 1px solid var(--border);
+}
+
+#quota-history th {
+  font-weight: 600;
+}
+
+#quota-history thead,
+#quota-history .no-samples td {
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+#quota-history th:first-child,
+#quota-history tr > :nth-child(2) {
+  text-align: left;
+}
+
+#quota-history th:nth-child(2) {
+  width: 30%;
+}
+
+.quota-drop {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding-right: 10px;
+}
+
+.quota-drop span {
+  flex: 1;
+  height: 7px;
+  background: var(--track-subtle);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+
+.quota-drop i {
+  display: block;
+  height: 100%;
+  background: var(--ink-2);
+  border-radius: inherit;
+}
+
+#quota-history tbody tr:first-child i {
+  background: var(--accent);
+}
+
+.quota-drop strong {
+  min-width: 46px;
+  text-align: right;
+  font-weight: 600;
+}
+
+@media (max-height: 510px) {
+  .gauge-card:has(#btn-quota-history) .gauge-center {
+    bottom: 1px;
+  }
+
+  .gauge-card:has(#btn-quota-history) .gauge-num {
+    font-size: 21px;
+  }
+
+  #btn-quota-history {
+    padding: 3px;
+    margin-top: 2px;
+  }
+
+  #quota-history {
+    padding: 14px 18px;
+  }
+
+  #quota-history th,
+  #quota-history td {
+    height: 30px;
+  }
+}
+
 .pools-stale-bar {
   display: flex;
   align-items: center;
