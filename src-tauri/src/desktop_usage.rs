@@ -912,6 +912,125 @@ mod tests {
     const WORK_ORIGIN: &str = "chrome_doubaowork-chat_0";
 
     #[test]
+    fn doubao_launcher_only_usage_survives_chat_mirrors_and_refreshes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let roots = ScanRoots::under_home(home);
+        let desktop = &roots.desktop;
+        let idb = desktop.doubao[0].join("Default/IndexedDB");
+        let launcher = idb.join("chrome_doubaowork-launcher_0.indexeddb.leveldb");
+        let chat = idb.join("chrome_doubaowork-chat_0.indexeddb.leveldb");
+        fs::create_dir_all(&chat).unwrap();
+        doubaowork_quota::refresh(desktop);
+        assert!(desktop.detected_path(PROVIDER_DOUBAOWORK).is_some());
+        assert!(!desktop.capture_path.exists());
+
+        let ts = Utc::now().timestamp_millis();
+        let bytes = wal(&value(ts, 75));
+        fs::create_dir_all(&launcher).unwrap();
+        fs::write(launcher.join("000001.log"), &bytes).unwrap();
+        fs::write(launcher.join("000002.log"), &bytes).unwrap();
+        let (live, incomplete) = doubaowork_quota::replay_records(desktop);
+        assert!(!incomplete);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].totals.input_tokens, 100);
+        assert!(!desktop.capture_path.exists());
+        doubaowork_quota::refresh(desktop);
+        let captured = doubaowork_quota::read_captured(&desktop.capture_path).unwrap();
+        assert_eq!(captured, live);
+
+        // Chat can later mirror the same reply, then add a different composition.
+        fs::write(chat.join("000003.ldb"), sstable(&value(ts, 75))).unwrap();
+        fs::write(chat.join("000004.log"), wal(&value(ts, 125))).unwrap();
+        doubaowork_quota::refresh(desktop);
+        let (replay, incomplete) = doubaowork_quota::replay_records(desktop);
+        assert!(!incomplete);
+        assert_eq!(replay.len(), 2);
+        let report = index(home).local_token_usage(Some("doubaowork"), true).0;
+        assert_eq!(report.doubaowork_sessions, 1);
+        assert_eq!(report.today.totals.turns, 2);
+        assert_eq!(report.today.totals.input_tokens, 250);
+        assert_eq!(report.today.totals.total_tokens, 250);
+        assert_eq!(query(home, "doubaowork").total_rows, 2);
+        assert_eq!(fs::read(launcher.join("000001.log")).unwrap(), bytes);
+    }
+
+    #[test]
+    fn doubao_links_streamed_local_ids_to_launcher_server_ids_in_either_order() {
+        let ts = Utc::now().timestamp_millis();
+        let entry = |local: Option<&str>, server: Option<&str>, count: u32| {
+            usage_wal(json!({
+                "conversation_id": "c", "create_time_ms": ts,
+                "local_message_id": local, "message_id": server,
+                "ext": {"context_window_usage": {"messages": count}}
+            }))
+        };
+        for (launcher_first, linked_count) in [(false, 100), (true, 100), (false, 110), (true, 110)]
+        {
+            let expected = if linked_count == 100 {
+                vec![100]
+            } else {
+                vec![100, 110]
+            };
+            let tmp = tempfile::tempdir().unwrap();
+            let roots = ScanRoots::under_home(tmp.path());
+            let desktop = &roots.desktop;
+            let idb = desktop.doubao[0].join("Default/IndexedDB");
+            let launcher = idb.join("chrome_doubaowork-launcher_0.indexeddb.leveldb");
+            let chat = idb.join("chrome_doubaowork-chat_0.indexeddb.leveldb");
+            fs::create_dir_all(&chat).unwrap();
+            fs::create_dir_all(&launcher).unwrap();
+            let local = chat.join("000001.log");
+            let linked = chat.join("000002.log");
+            let mirror = launcher.join("000003.log");
+            let server = entry(None, Some("server"), 100);
+            if launcher_first {
+                fs::write(&mirror, &server).unwrap();
+            } else {
+                fs::write(&local, entry(Some("local"), None, 100)).unwrap();
+            }
+            doubaowork_quota::refresh(desktop);
+            fs::write(&linked, entry(Some("local"), Some("server"), linked_count)).unwrap();
+            let before = fs::read(&desktop.capture_path).unwrap();
+            assert_eq!(
+                doubaowork_quota::replay_records(desktop).0.len(),
+                expected.len()
+            );
+            assert_eq!(fs::read(&desktop.capture_path).unwrap(), before);
+            doubaowork_quota::refresh(desktop);
+            fs::remove_file(&linked).unwrap();
+            // The only record containing both IDs is now gone.
+            if launcher_first {
+                fs::write(&local, entry(Some("local"), None, 100)).unwrap();
+            } else {
+                fs::write(&mirror, &server).unwrap();
+            }
+            let (live, incomplete) = doubaowork_quota::replay_records(desktop);
+            assert!(!incomplete);
+            let counts = |rows: Vec<Record>| {
+                let mut inputs: Vec<_> = rows.iter().map(|r| r.totals.input_tokens).collect();
+                inputs.sort_unstable();
+                inputs
+            };
+            assert_eq!(counts(live), expected);
+            doubaowork_quota::refresh(desktop);
+            let captured = doubaowork_quota::read_captured(&desktop.capture_path).unwrap();
+            assert_eq!(counts(captured), expected);
+            fs::write(launcher.join("000004.log"), entry(None, Some("other"), 100)).unwrap();
+            fs::write(
+                launcher.join("000005.log"),
+                entry(None, Some("server"), 110),
+            )
+            .unwrap();
+            let report = index(tmp.path())
+                .local_token_usage(Some("doubaowork"), true)
+                .0;
+            assert_eq!(report.today.totals.input_tokens, 310);
+            assert_eq!(query(tmp.path(), "doubaowork").total_rows, 3);
+        }
+    }
+
+    #[test]
     fn doubao_stream_uses_stable_identity_across_updates() {
         let ts = Utc::now().timestamp_millis();
         let values: Vec<_> = (0..3)
