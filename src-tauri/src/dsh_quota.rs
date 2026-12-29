@@ -709,23 +709,33 @@ pub fn try_scan_sqlite(
             return Err("Incomplete DSH session schema".to_owned());
         }
 
-        let mut segment_parents: HashMap<i64, Option<i64>> = HashMap::new();
+        let mut paths_by_head: HashMap<i64, Vec<(i64, u64)>> = HashMap::new();
         {
             let mut stmt = conn
-                .prepare("SELECT segment_id, parent_id FROM segments")
+                .prepare("SELECT segment_id, member_id, end_seq FROM segment_paths")
                 .map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map([], |row| {
-                    Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
                 })
                 .map_err(|e| e.to_string())?;
             for row in rows {
-                let (seg_id, parent_id) = row.map_err(|e| e.to_string())?;
-                segment_parents.insert(seg_id, parent_id);
+                let (head_seg, member_id, end_seq_raw) = row.map_err(|e| e.to_string())?;
+                if let Ok(end_seq) = u64::try_from(end_seq_raw) {
+                    paths_by_head
+                        .entry(head_seg)
+                        .or_default()
+                        .push((member_id, end_seq));
+                }
             }
         }
 
-        let mut segment_final_model: HashMap<i64, String> = HashMap::new();
+        // Contexts are ordered by segment sequence, not wall-clock time.
+        let mut segment_contexts: HashMap<i64, Vec<(u64, String)>> = HashMap::new();
         let mut segment_turn_dates: HashMap<i64, Vec<(u64, NaiveDate)>> = HashMap::new();
         let mut cold_keys: HashSet<(i64, u64)> = HashSet::new();
         let mut all_turns: Vec<Turn> = Vec::new();
@@ -752,12 +762,8 @@ pub fn try_scan_sqlite(
 
             let flush_segment = |seg_id: i64,
                                  fold: EventFold,
-                                 segment_final_model: &mut HashMap<i64, String>,
                                  segment_turn_dates: &mut HashMap<i64, Vec<(u64, NaiveDate)>>,
                                  all_turns: &mut Vec<Turn>| {
-                if !fold.model.is_empty() {
-                    segment_final_model.insert(seg_id, fold.model);
-                }
                 if !fold.turns.is_empty() {
                     let dates = segment_turn_dates.entry(seg_id).or_default();
                     for (seq, turn) in fold.turns {
@@ -782,16 +788,27 @@ pub fn try_scan_sqlite(
                         flush_segment(
                             prev,
                             std::mem::take(&mut fold),
-                            &mut segment_final_model,
                             &mut segment_turn_dates,
                             &mut all_turns,
                         );
                     }
-                    let inherited_model = segment_parents
+                    // DSH assigns ancestor segment IDs before their descendants.
+                    // Use the materialized path's exclusive end_seq, not the
+                    // parent's final context (which may be newer than the fork).
+                    // One binary search per visible ancestor also handles nested
+                    // and empty-prefix forks without replaying inherited events.
+                    let inherited_model = paths_by_head
                         .get(&seg_id)
-                        .and_then(|p| *p)
-                        .and_then(|p| segment_final_model.get(&p))
-                        .cloned()
+                        .into_iter()
+                        .flatten()
+                        .filter(|(member, _)| *member != seg_id)
+                        .filter_map(|(member, end_seq)| {
+                            let contexts = segment_contexts.get(member)?;
+                            let end = contexts.partition_point(|(seq, _)| seq < end_seq);
+                            end.checked_sub(1).map(|i| &contexts[i])
+                        })
+                        .max_by_key(|(seq, _)| *seq)
+                        .map(|(_, model)| model.clone())
                         .unwrap_or_default();
                     fold = EventFold::with_model(inherited_model);
                 }
@@ -800,10 +817,34 @@ pub fn try_scan_sqlite(
                     if matches!(kind.as_str(), "assistant/message" | "compaction/summary") {
                         cold_keys.insert((seg_id, seq));
                     }
+                    if kind == "request/context" {
+                        // Archived context is unavailable; do not guess across the gap.
+                        segment_contexts
+                            .entry(seg_id)
+                            .or_default()
+                            .push((seq, String::new()));
+                        fold.model.clear();
+                    }
                     continue;
                 }
                 let data_ref = row.get_ref(5).map_err(|e| e.to_string())?;
-                let Some(data) = decode_sqlite_event_data(codec, data_ref) else {
+                let data = decode_sqlite_event_data(codec, data_ref);
+                if kind == "request/context" {
+                    // An unreadable value is a known context change, not permission
+                    // to inherit a stale model from before it.
+                    let model = data
+                        .as_ref()
+                        .and_then(|d| d.model.clone())
+                        .unwrap_or_default();
+                    segment_contexts
+                        .entry(seg_id)
+                        .or_default()
+                        .push((seq, model));
+                    if data.is_none() {
+                        fold.model.clear();
+                    }
+                }
+                let Some(data) = data else {
                     continue;
                 };
                 fold.push(&kind, time, Some(seq), data, None);
@@ -812,7 +853,6 @@ pub fn try_scan_sqlite(
                 flush_segment(
                     prev,
                     fold,
-                    &mut segment_final_model,
                     &mut segment_turn_dates,
                     &mut all_turns,
                 );
@@ -911,31 +951,6 @@ pub fn try_scan_sqlite(
                         totals,
                     },
                 });
-            }
-        }
-
-        let mut paths_by_head: HashMap<i64, Vec<(i64, u64)>> = HashMap::new();
-        {
-            let mut stmt = conn
-                .prepare("SELECT segment_id, member_id, end_seq FROM segment_paths")
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, i64>(1)?,
-                        row.get::<_, i64>(2)?,
-                    ))
-                })
-                .map_err(|e| e.to_string())?;
-            for row in rows {
-                let (head_seg, member_id, end_seq_raw) = row.map_err(|e| e.to_string())?;
-                if let Ok(end_seq) = u64::try_from(end_seq_raw) {
-                    paths_by_head
-                        .entry(head_seg)
-                        .or_default()
-                        .push((member_id, end_seq));
-                }
             }
         }
 
@@ -1277,6 +1292,95 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_forks_inherit_context_only_within_their_visible_prefix() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("sessions");
+        fs::create_dir_all(root.join(".segments")).unwrap();
+        let db_path = sqlite_db_path(&root);
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE segments(segment_id INTEGER PRIMARY KEY, parent_id INTEGER, base_seq INTEGER);
+             CREATE TABLE segment_paths(segment_id INTEGER, member_id INTEGER, end_seq INTEGER);
+             CREATE TABLE sessions(session_id TEXT, head_segment_id INTEGER, inherited_count INTEGER);
+             CREATE TABLE events(segment_id INTEGER, seq INTEGER, type TEXT, time INTEGER, codec INTEGER, data ANY);
+             CREATE TABLE llm_calls(segment_id INTEGER, seq INTEGER, time INTEGER, model TEXT,
+               input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+               cache_write_tokens INTEGER, reasoning_tokens INTEGER);
+             INSERT INTO segments VALUES (1, NULL, 0), (2, 1, 2), (3, 2, 4),
+               (4, 1, 0), (5, NULL, 0), (6, 5, 2);
+             INSERT INTO segment_paths VALUES
+               (1, 1, 9007199254740991),
+               (2, 1, 2), (2, 2, 9007199254740991),
+               (3, 1, 2), (3, 2, 4), (3, 3, 9007199254740991),
+               (4, 1, 0), (4, 4, 9007199254740991),
+               (5, 5, 9007199254740991),
+               (6, 5, 2), (6, 6, 9007199254740991);
+             INSERT INTO sessions VALUES ('parent', 1, 0), ('fork', 2, 2), ('nested', 3, 4),
+               ('zero-cut', 4, 0), ('cold', 5, 0), ('cold-fork', 6, 2);",
+        )
+        .unwrap();
+        let now = Utc::now().timestamp_millis() - 5_000;
+        // The parent's model switch at the exclusive cutoff is invisible to
+        // the original and nested forks.
+        for (seg, seq, kind, payload) in [
+            (1, 0, "request/context", r#"{"model":"deepseek-flash"}"#),
+            (1, 1, "assistant/message", r#"{"message":{"id":"parent-before"},"usage":{"inputTokens":11,"outputTokens":1}}"#),
+            (1, 2, "request/context", r#"{"model":"deepseek-pro"}"#),
+            (1, 3, "assistant/message", r#"{"message":{"id":"parent-after"},"usage":{"inputTokens":22,"outputTokens":2}}"#),
+            (2, 2, "assistant/message", r#"{"message":{"id":"fork-implicit"},"usage":{"inputTokens":33,"outputTokens":3}}"#),
+            (2, 3, "assistant/message", r#"{"message":{"id":"fork-explicit","source":{"model":"explicit-model"}},"usage":{"inputTokens":44,"outputTokens":4}}"#),
+            (3, 4, "assistant/message", r#"{"message":{"id":"nested-implicit"},"usage":{"inputTokens":55,"outputTokens":5}}"#),
+            (4, 0, "assistant/message", r#"{"message":{"id":"empty-prefix"},"usage":{"inputTokens":66,"outputTokens":6}}"#),
+            (6, 2, "assistant/message", r#"{"message":{"id":"cold-prefix"},"usage":{"inputTokens":77,"outputTokens":7}}"#),
+        ] {
+            conn.execute(
+                "INSERT INTO events VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+                rusqlite::params![seg, seq, kind, now + seq, payload],
+            )
+            .unwrap();
+        }
+        // Cold context stays unknown; the explicit derived usage row is counted once.
+        conn.execute(
+            "INSERT INTO events VALUES (5, 0, 'request/context', ?1, 254, X'')",
+            [now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO events VALUES (5, 1, 'assistant/message', ?1, 254, X'')",
+            [now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO llm_calls VALUES (5, 1, ?1, 'cold-model', 88, 8, NULL, NULL, NULL)",
+            [now],
+        )
+        .unwrap();
+        drop(conn);
+        let result = try_scan_sqlite(&db_path, None).unwrap();
+        assert_eq!(result.session_dates.len(), 6);
+        assert_eq!(result.turns.len(), 8);
+        assert_eq!(
+            result.turns.iter().map(|t| t.event.totals.total_tokens).sum::<u64>(),
+            432
+        );
+        let model = |id: &str| {
+            result.turns.iter().find(|t| t.id == id).unwrap().event.model.as_str()
+        };
+        assert_eq!(model("parent-before"), "deepseek-flash");
+        assert_eq!(model("parent-after"), "deepseek-pro");
+        assert_eq!(model("fork-implicit"), "deepseek-flash");
+        assert_eq!(model("fork-explicit"), "explicit-model");
+        assert_eq!(model("nested-implicit"), "deepseek-flash");
+        assert_eq!(model("empty-prefix"), "dsh-unknown");
+        assert_eq!(model("sqlite:5:1"), "cold-model");
+        assert_eq!(model("cold-prefix"), "dsh-unknown");
+        let (sessions, events) = scan_sessions(&root, NaiveDate::MIN, SystemTime::UNIX_EPOCH);
+        assert_eq!(sessions, 6);
+        assert_eq!(events.len(), 8);
+        assert_eq!(events.iter().map(|e| e.totals.total_tokens).sum::<u64>(), 432);
+    }
+
+    #[test]
     fn sqlite_segments_forks_zstd_cold_and_jsonl_dedup() {
         use crate::request_metrics::{
             RequestMetricsManager, RequestMetricsQuery, PRECISION_ESTIMATED,
@@ -1381,6 +1485,13 @@ mod tests {
         )
         .unwrap();
 
+        // The parent changes model at the exclusive fork cutoff.
+        conn.execute(
+            "INSERT INTO events VALUES (6, 1, 3, 'request/context', ?1, 0, ?2)",
+            rusqlite::params![now - 300, r#"{"model":"post-fork-model"}"#],
+        )
+        .unwrap();
+
         // Seg 2 (fork): codec-1 Zstd-compressed assistant/message (250 tok), inherits model from seg 1
         let zstd_payload = zstd::stream::encode_all(
             r#"{"turn":2,"step":1,"message":{"id":"m-fork-1"},"usage":{"inputTokens":150,"cacheReadTokens":50,"outputTokens":50}}"#.as_bytes(),
@@ -1459,6 +1570,8 @@ mod tests {
         assert_eq!(report.dsh_sessions, 4);
         assert_eq!(report.last_7d.dsh.total_tokens, 800);
         assert_eq!(report.last_7d.dsh.turns, 4);
+        let flash = report.last_7d.models.iter().find(|m| m.model == "deepseek-flash").unwrap();
+        assert_eq!(flash.totals.total_tokens, 400); // fork (250) + legacy-only (150)
 
         let metrics = RequestMetricsManager::with_config(
             home.path().join("metrics.db"),
@@ -1473,6 +1586,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(req_report.summary.total_requests, 4);
+        assert!(req_report.rows.iter().any(|r| r.model == "deepseek-flash" && r.total_tokens == 250));
         let parent_row = req_report
             .rows
             .iter()
