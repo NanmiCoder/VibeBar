@@ -95,6 +95,7 @@ const GITHUB_REPO_URL: &str = "https://github.com/NanmiCoder/VibeBar";
 const MANUAL_DEBOUNCE_SECS: u64 = 10;
 const AUTO_COOLDOWN_SECS: u64 = 60;
 const QUERY_TIMEOUT_SECS: u64 = 22;
+const CLAUDE_QUERY_TIMEOUT_SECS: u64 = 60;
 const TRAY_TOKEN_REFRESH_SECS: u64 = 60;
 const TRAY_TOKEN_IDLE_MID_SECS: u64 = 75;
 const TRAY_TOKEN_IDLE_MAX_SECS: u64 = 90;
@@ -1256,7 +1257,33 @@ fn local_today_ymd() -> String {
         .to_string()
 }
 
+fn tray_needs_main_thread() -> bool {
+    cfg!(target_os = "macos") && !macos_window::is_main_thread()
+}
+
+// Tauri dispatches individual setters, but tray_by_id also clones an Rc-backed
+// native handle. Acquire, use and drop that handle on the same AppKit thread.
+fn run_tray_update(
+    app: &AppHandle,
+    state: &AppStateHandle,
+    update: fn(&AppHandle, &AppStateHandle),
+) {
+    if tray_needs_main_thread() {
+        let handle = app.clone();
+        let state = state.clone();
+        // Read current state when the callback runs. If the event loop has
+        // stopped, skip the update to keep native handles off the worker.
+        let _ = app.run_on_main_thread(move || update(&handle, &state));
+    } else {
+        update(app, state);
+    }
+}
+
 fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
+    run_tray_update(app, state, apply_tray_appearance);
+}
+
+fn apply_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
@@ -1759,6 +1786,11 @@ fn position_window_by_tray(
     tray_rect: Option<tauri::Rect>,
 ) {
     let rect = tray_rect.or_else(|| {
+        // A caller outside AppKit can still use the event rect or the
+        // monitor-based fallback without acquiring a native tray handle.
+        if tray_needs_main_thread() {
+            return None;
+        }
         // On macOS tray.rect() may describe the primary display even when
         // the user is on another screen. Prefer the event rect when available.
         #[cfg(target_os = "macos")]
@@ -2828,6 +2860,26 @@ impl Drop for RefreshingResetGuard {
     }
 }
 
+fn provider_query_timeout(provider: &str) -> Duration {
+    // Claude's auth check and /usage share a deadline. The official CLI can
+    // take more than 35 seconds to produce a valid /usage result.
+    Duration::from_secs(if provider == PROVIDER_CLAUDE {
+        CLAUDE_QUERY_TIMEOUT_SECS
+    } else {
+        QUERY_TIMEOUT_SECS
+    })
+}
+
+fn provider_retry_timeout(provider: &str, elapsed: Duration) -> Duration {
+    if provider == PROVIDER_CLAUDE {
+        // An early network failure can leave enough time for a slow /usage,
+        // but switching proxy routes must not start a second 60s budget.
+        provider_query_timeout(provider).saturating_sub(elapsed)
+    } else {
+        provider_query_timeout(provider).min(Duration::from_secs(18))
+    }
+}
+
 fn fetch_provider_quota_once(
     provider_id: &str,
     custom_path: Option<&str>,
@@ -3015,19 +3067,22 @@ fn trigger_refresh_provider(
     thread::spawn(move || {
         let mut reset_guard =
             RefreshingResetGuard::new(app.clone(), state.clone(), provider_id, sweep_id);
-        let timeout = Duration::from_secs(QUERY_TIMEOUT_SECS);
+        let timeout = provider_query_timeout(provider_id);
         let res = if is_networked_provider(provider_id) {
             let initial_plan = cli_proxy::resolve_cli_proxy_plan();
+            let started = Instant::now();
             let first = cli_proxy::with_proxy_plan_override(initial_plan.clone(), || {
                 fetch_provider_quota_once(provider_id, custom_path.as_deref(), timeout)
             });
             match first {
                 Ok(snap) => Ok(snap),
                 Err(first_err) if cli_proxy::looks_like_transient_network_error(&first_err) => {
-                    if let Some(fallback_plan) =
-                        cli_proxy::fallback_proxy_plan_after_error(&initial_plan)
+                    if let Some((fallback_plan, retry_timeout)) =
+                        cli_proxy::fallback_proxy_plan_after_error(&initial_plan).and_then(|plan| {
+                            let remaining = provider_retry_timeout(provider_id, started.elapsed());
+                            (!remaining.is_zero()).then_some((plan, remaining))
+                        })
                     {
-                        let retry_timeout = timeout.min(Duration::from_secs(18));
                         match cli_proxy::with_proxy_plan_override(fallback_plan, || {
                             fetch_provider_quota_once(
                                 provider_id,
@@ -4703,16 +4758,18 @@ async fn update_settings(
     }
 
     if lang_changed && !cfg!(target_os = "linux") {
-        let lang = state.effective_lang();
-        if let Some(tray) = app.tray_by_id(TRAY_ID) {
-            if let Ok(menu) = build_tray_menu(&app, lang, &[]) {
-                let _ = tray.set_menu(Some(menu));
+        run_tray_update(&app, state.inner(), |app, state| {
+            let lang = state.effective_lang();
+            if let Some(tray) = app.tray_by_id(TRAY_ID) {
+                if let Ok(menu) = build_tray_menu(app, lang, &[]) {
+                    let _ = tray.set_menu(Some(menu));
+                }
             }
-        }
-        #[cfg(target_os = "macos")]
-        if let Ok(app_menu) = build_macos_app_menu(&app, lang) {
-            let _ = app.set_menu(app_menu);
-        }
+            #[cfg(target_os = "macos")]
+            if let Ok(app_menu) = build_macos_app_menu(app, lang) {
+                let _ = app.set_menu(app_menu);
+            }
+        });
     }
 
     if hide_dock_icon_changed {
@@ -6356,6 +6413,32 @@ mod tests {
         };
         assert!(!finalize_auto_sweep(&mut offline_second, &mut idle, &mut fail));
         assert_eq!(fail, 2);
+    }
+
+    #[test]
+    fn background_tray_access_requires_dispatch_on_macos() {
+        let must_dispatch = thread::spawn(tray_needs_main_thread).join().unwrap();
+        assert_eq!(must_dispatch, cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn claude_has_time_for_slow_usage_without_extending_other_providers() {
+        for &provider in ALL_PROVIDERS {
+            if provider != PROVIDER_CLAUDE {
+                assert_eq!(provider_query_timeout(provider), Duration::from_secs(22));
+                assert_eq!(
+                    provider_retry_timeout(provider, Duration::from_secs(22)),
+                    Duration::from_secs(18)
+                );
+            }
+        }
+        let budget = provider_query_timeout(PROVIDER_CLAUDE);
+        assert_eq!(budget, Duration::from_secs(60));
+        let retry = |seconds| provider_retry_timeout(PROVIDER_CLAUDE, Duration::from_secs(seconds));
+        assert!(retry(3) >= Duration::from_secs(10 + 37));
+        assert_eq!(retry(59), Duration::from_secs(1));
+        assert_eq!(retry(60), Duration::ZERO);
+        assert_eq!(retry(61), Duration::ZERO);
     }
 
     #[test]
