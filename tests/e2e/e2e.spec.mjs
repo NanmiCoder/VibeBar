@@ -102,6 +102,17 @@ function installMockTauriInitScript(mockOptions = {}) {
   });
 
   const providers = {
+    geminiweb: {
+      provider: "geminiweb",
+      snapshot: opts.geminiSignedOut ? null : {
+        ...makeProviderSnapshot("geminiweb", "AI Ultra", 97, 45, "GEMINI APP", ["gemini.google.com"]),
+        source: "gemini_web_graphql", account: null, cli_version: null,
+        agy_binary: "https://gemini.google.com/usage",
+      },
+      refreshing: false,
+      detected_path: opts.geminiSignedOut ? null : "geminiweb-session.json",
+      last_error: null,
+    },
     antigravity: {
       provider: "antigravity",
       snapshot: makeProviderSnapshot(
@@ -2034,7 +2045,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       "index.html",
       { width: 984, height: 584 },
       {
-        hiddenProviders: ["grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh", "opencode", "zcode"],
+        hiddenProviders: ["geminiweb", "grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh", "opencode", "zcode"],
         missingProviders: ["antigravity", "grok", "kimi", "minimax", "codebuddy", "qoder", "trae", "commandcode", "workbuddy", "doubaowork", "dsh", "opencode", "zcode"],
         activeProvider: "antigravity",
         language: "zh",
@@ -2049,7 +2060,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
         (els) => els.map((el) => el.dataset.provider),
       );
       assert.deepEqual(visibleProviders, ["antigravity", "codex", "claude"]);
-      assert.equal(await page.textContent("#btn-manage-providers"), "+12 更多");
+      assert.equal(await page.textContent("#btn-manage-providers"), "+13 更多");
       await page.waitForSelector("#btn-add-more-providers:not(.hidden)");
       assert.equal(
         await page.locator("#sidebar-add-more-icons .sidebar-add-more-icon").count(),
@@ -2113,7 +2124,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       await page.waitForSelector("#settings-panel-clis:not(.hidden)");
       await page.click('#provider-vis-chips [data-vis-provider="kimi"]');
       await page.waitForSelector("#prov-kimi:not(.hidden)");
-      assert.equal(await page.textContent("#btn-manage-providers"), "+11 更多");
+      assert.equal(await page.textContent("#btn-manage-providers"), "+12 更多");
 
       // 5. Simulate installing Antigravity CLI, return to Overview, click Re-check -> live quota gauge!
       await page.click("#prov-antigravity");
@@ -2571,6 +2582,43 @@ describe("VibeBar UI Headless Chromium E2E", () => {
     }
   });
 
+  it("keeps Gemini App quota-only before and after sign-in", async () => {
+    for (const geminiSignedOut of [true, false]) {
+      const { page, context, errors } = await openPage("index.html", { width: 984, height: 584 },
+        { activeProvider: "geminiweb", language: "en", geminiSignedOut });
+      try {
+        await page.waitForSelector("#analytics-card .quota-only");
+        assert.match(await page.innerText("#analytics-card"), /Quota only/);
+        assert.doesNotMatch(await page.innerText("#inline-kpis"), /tokens/i);
+        await assertNoHorizontalOverflow(page, "Gemini App");
+        assert.equal(await page.locator('[data-req-scope="geminiweb"], [data-share-scope="geminiweb"]').count(), 0);
+        if (geminiSignedOut) {
+          assert.match(await page.innerText("#gauge-card"), /Usage limits/);
+          await page.click("#btn-inline-install");
+          assert.ok(await page.evaluate(() => window.__VIBEBAR_E2E_LOG__.some(
+            e => e.cmd === "open_provider_install_page" && e.args.provider === "geminiweb")));
+        } else {
+          const kpis = await page.innerText("#inline-kpis");
+          assert.match(kpis, /45\.0%/);
+          assert.match(kpis, /97\.0%/);
+        }
+        if (!geminiSignedOut) {
+          await page.evaluate(() => window.__VIBEBAR_E2E_EMIT_PROVIDER_PATCH__(
+            "geminiweb", { last_error: "Not signed in to Gemini Web." }));
+          await page.waitForSelector("#btn-inline-install");
+          assert.doesNotMatch(await page.innerText("#inline-kpis"), /97\.0%/);
+        }
+        await page.click('.nav-pill[data-view="models"]');
+        await page.waitForSelector("#leaderboard-card .quota-only");
+        assert.equal(await page.evaluate(() => window.__VIBEBAR_E2E_LOG__.some(
+          e => e.cmd.includes("token") && e.args?.provider === "geminiweb")), false);
+        assert.deepEqual(errors, []);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
   it("shows separate DeepSeek Harness wallets and keeps offline usage when signed out", async () => {
     for (const dshSignedOut of [false, true]) {
       const { context, page, errors } = await openPage(
@@ -2785,11 +2833,11 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       await page.waitForSelector('#req-scope-seg [data-req-scope="all"].active');
       await assertNoHorizontalOverflow(page, "requests (15 providers)");
 
-      // 5. Settings -> CLIs & Updates lists 15/15 visible providers and persists custom CLI paths
+      // 5. Settings -> CLIs & Updates lists 16/16 visible providers and persists custom CLI paths
       await page.click("#nav-settings");
       await page.click("#tab-settings-clis");
       await page.waitForSelector("#settings-panel-clis:not(.hidden)");
-      assert.equal(await page.textContent("#badge-visible-count"), "15/15");
+      assert.equal(await page.textContent("#badge-visible-count"), "16/16");
       await page.evaluate(() => {
         const d = document.getElementById("cli-paths-disclosure");
         if (d) d.open = true;
@@ -3461,7 +3509,7 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       assert.match(await page.textContent("#prov-sub-antigravity"), /· 5d$/);
       assert.doesNotMatch(await page.textContent("#prov-sub-claude"), /ResetsDec/);
       const preview = await page.textContent("#tray-preview-strip");
-      assert.match(preview, /88%5d…33%/);
+      assert.match(preview, /88%5d97%4d6h…33%/);
       assert.doesNotMatch(preview, /62%|ResetsDec/);
       await page.evaluate(() => window.__navigateFromDock("codex"));
       await page.waitForSelector("#view-overview:not(.hidden)");

@@ -4,6 +4,7 @@
 
   const ICONS = {
     antigravity: "./icons/antigravity-color.svg",
+    geminiweb: "./icons/gemini-color.svg",
     codex: "./icons/codex-color.svg",
     claude: "./icons/claude-color.svg",
     grok: "./icons/grok-color.svg",

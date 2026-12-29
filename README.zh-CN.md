@@ -158,7 +158,7 @@
 
 ## 当前各平台查询方式
 
-VibeBar **绝不向任何 AI 厂商发起 HTTP 请求**，也**不读取系统钥匙串、API Key 或 OAuth 凭证文件**。实时额度严格通过**本机原版官方 CLI**获取，Token 消耗与缓存命中率则完全通过**纯离线只读扫描本地日志**完成：
+CLI 额度通过本机官方 CLI 获取，用量分析只读本地日志。**Gemini App 是可选的网页查询功能**。在设置的可见数据源中启用后，通过弹出的 Google 窗口登录。仅查询 5 小时、每周额度和重置时间，不支持 Token 用量、请求统计或会话分析。Gemini CLI 的本地日志单独统计。
 
 | 平台 | 官方 CLI | 实时额度查询方式（零 OAuth） | 本地 Token 统计来源（纯离线只读） |
 |---|---|---|---|
@@ -235,7 +235,7 @@ Harness 的缓存明细不完整时，VibeBar 保留模型报告的 Token 总数
 
 许多第三方额度监控工具会读取系统钥匙串或本地目录中的个人 OAuth 凭证，并在代码中硬编码官方 `client_id` / `client_secret` 直接高频轮询厂商私有接口——存在极高的封号与违反服务条款风险。
 
-**VibeBar 采用完全可审计的合规方案**：打开 [`src-tauri/src/`](./src-tauri/src/) 即可核查，整个项目**没有任何系统钥匙串或 OAuth 凭证读取代码**，也**绝不向任何 AI 厂商接口发包**；唯一可选的网络模块（`updater.rs` / `tauri-plugin-updater`）仅用于检查与下载经 Ed25519 签名的 GitHub Releases 软件更新。
+[Gemini App 适配器](./src-tauri/src/geminiweb_quota.rs) 使用内嵌 Google 网页会话。浏览器在本机保存登录状态，向同源用量接口发送请求时自动携带 Cookie。VibeBar 不提取 Cookie、API Key 或 OAuth 令牌。网页查询标识变更时，应用可能从 Google 读取公开的 Gemini 页面和脚本以更新标识。该内部接口可能变动或失效。可在 Google 登录窗口中退出账号。
 
 ---
 
@@ -316,7 +316,7 @@ cargo tauri build --target x86_64-unknown-linux-gnu --bundles deb,appimage
 | **多档策略自由切换** | 支持智能刷新（`高频 2–5m` / `快速 5–10m` / `活跃 12–24m` / `均衡 20–40m` / `舒缓 40–70m`）、固定周期（`2m` / `5m` / `10m` / `15m` / `30m` / `60m`）以及纯手动（`0` 后台唤醒） |
 | **冷却防抖保护** | 手动 10s / 自动 60s 冷却窗口，防止误触连点 |
 | **低负载增量日志索引** | 文件级 `(mtime, size)` 增量索引 + 最多 4 线程并发 + `150s` TTL，不重复解析历史文件、空闲 0 写盘、托盘空闲检查 0ms |
-| **零凭证接触 / 零 AI 接口请求** | 绝不读取钥匙串、Secret Service、API Key 或 OAuth 文件；绝不直接请求任何 AI 厂商接口 |
+| **凭证与网络访问** | Gemini App 可选联网查额度，不提取钥匙串、API Key 或 OAuth 令牌 |
 | **验签在线更新** | 可选开启，仅连接 GitHub Releases，所有更新包经内置 Ed25519 公钥严格验签，支持系统代理 / 自定义代理 / 直连 |
 | **本地配置目录** | Linux 默认为 `~/.config/vibebar/`，保存 `settings.json`、额度和热力图缓存、`quota-history.sqlite` 及本地用量索引（不含凭证） |
 

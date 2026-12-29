@@ -25,11 +25,13 @@ pub const PROVIDER_TRAE: &str = "trae";
 pub const PROVIDER_COMMANDCODE: &str = "commandcode";
 pub const PROVIDER_WORKBUDDY: &str = "workbuddy";
 pub const PROVIDER_DOUBAOWORK: &str = "doubaowork";
+pub const PROVIDER_GEMINIWEB: &str = "geminiweb";
 pub const PROVIDER_DSH: &str = "dsh";
 pub const PROVIDER_OPENCODE: &str = "opencode";
 pub const PROVIDER_ZCODE: &str = "zcode";
 pub const ALL_PROVIDERS: &[&str] = &[
     PROVIDER_ANTIGRAVITY,
+    PROVIDER_GEMINIWEB,
     PROVIDER_CODEX,
     PROVIDER_CLAUDE,
     PROVIDER_GROK,
@@ -58,6 +60,7 @@ pub const DEFAULT_VISIBLE_PROVIDERS: &[&str] = &[
 /// Providers that expose percentage-based quota windows and can appear in the menu bar quota strip.
 pub const QUOTA_TRAY_PROVIDERS: &[&str] = &[
     PROVIDER_ANTIGRAVITY,
+    PROVIDER_GEMINIWEB,
     PROVIDER_CODEX,
     PROVIDER_CLAUDE,
     PROVIDER_GROK,
@@ -83,6 +86,7 @@ pub fn normalize_provider(raw: &str) -> &'static str {
         "codebuddy" | "cbc" => PROVIDER_CODEBUDDY,
         "workbuddy" => PROVIDER_WORKBUDDY,
         "doubaowork" | "doubao-work" => PROVIDER_DOUBAOWORK,
+        "geminiweb" | "gemini-web" | "gemini-app" => PROVIDER_GEMINIWEB,
         "qoder" | "qodercli" | "qodercn" | "qoderclicn" | "qoder-cn" => PROVIDER_QODER,
         "trae" | "traecli" | "trae-cli" | "traex" => PROVIDER_TRAE,
         "dsh" | "deepseek" | "deepseek-harness" => PROVIDER_DSH,
@@ -461,6 +465,7 @@ fn cache_filename_for(provider: &str) -> Option<&'static str> {
         PROVIDER_COMMANDCODE => Some("last-quota-commandcode.json"),
         PROVIDER_WORKBUDDY => Some("last-quota-workbuddy.json"),
         PROVIDER_DOUBAOWORK => Some("last-quota-doubaowork.json"),
+        PROVIDER_GEMINIWEB => Some("last-quota-geminiweb.json"),
         PROVIDER_DSH => Some("last-quota-dsh.json"),
         PROVIDER_OPENCODE => Some("last-quota-opencode.json"),
         PROVIDER_ZCODE => Some("last-quota-zcode.json"),
@@ -641,6 +646,7 @@ pub fn load_cached_snapshot_for(provider: &str) -> Option<QuotaSnapshot> {
         PROVIDER_COMMANDCODE => PROVIDER_COMMANDCODE,
         PROVIDER_WORKBUDDY => PROVIDER_WORKBUDDY,
         PROVIDER_DOUBAOWORK => PROVIDER_DOUBAOWORK,
+        PROVIDER_GEMINIWEB => PROVIDER_GEMINIWEB,
         PROVIDER_DSH => PROVIDER_DSH,
         PROVIDER_OPENCODE => PROVIDER_OPENCODE,
         PROVIDER_ZCODE => PROVIDER_ZCODE,
@@ -966,6 +972,7 @@ mod tests {
                 "commandcode".to_string(),
                 "workbuddy".to_string(),
                 "doubaowork".to_string(),
+                "geminiweb".to_string(),
                 "dsh".to_string(),
                 "opencode".to_string(),
                 "zcode".to_string(),
@@ -977,6 +984,7 @@ mod tests {
             all_hidden.hidden_providers,
             vec![
                 "antigravity",
+                "geminiweb",
                 "claude",
                 "grok",
                 "kimi",

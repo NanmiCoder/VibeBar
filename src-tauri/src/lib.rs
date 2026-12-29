@@ -8,6 +8,7 @@ mod commandcode_quota;
 mod desktop_usage;
 mod doubaowork_quota;
 mod dsh_quota;
+mod geminiweb_quota;
 mod grok_quota;
 mod hover_preview;
 mod kimi_quota;
@@ -56,8 +57,8 @@ use std::time::{Duration, Instant};
 use storage::{
     AppSettings, CachedHeatmapUsage, ALL_PROVIDERS, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE,
     PROVIDER_CODEBUDDY, PROVIDER_CODEX, PROVIDER_COMMANDCODE, PROVIDER_DOUBAOWORK, PROVIDER_DSH,
-    PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX, PROVIDER_OPENCODE, PROVIDER_QODER,
-    PROVIDER_TRAE, PROVIDER_WORKBUDDY, PROVIDER_ZCODE,
+    PROVIDER_GEMINIWEB, PROVIDER_GROK, PROVIDER_KIMI, PROVIDER_MINIMAX, PROVIDER_OPENCODE,
+    PROVIDER_QODER, PROVIDER_TRAE, PROVIDER_WORKBUDDY, PROVIDER_ZCODE,
 };
 use tauri::image::Image;
 #[cfg(target_os = "macos")]
@@ -516,6 +517,7 @@ fn detect_provider_path(
         PROVIDER_WORKBUDDY | PROVIDER_DOUBAOWORK => {
             desktop_usage::Roots::from_env().detected_path(provider)
         }
+        PROVIDER_GEMINIWEB => geminiweb_quota::detected_marker_path(),
         PROVIDER_OPENCODE => opencode_quota::detect_provider_path(settings.custom_opencode_path.as_deref()),
         PROVIDER_ZCODE => {
             zcode_quota::detect_provider_path(settings.custom_zcode_path.as_deref(), snapshot)
@@ -588,6 +590,7 @@ fn provider_display_name(provider: &str) -> &'static str {
         PROVIDER_COMMANDCODE => "Command Code",
         PROVIDER_WORKBUDDY => "WorkBuddy",
         PROVIDER_DOUBAOWORK => "Doubao Work",
+        PROVIDER_GEMINIWEB => "Gemini App",
         PROVIDER_DSH => "DeepSeek Harness",
         PROVIDER_OPENCODE => "OpenCode",
         PROVIDER_ZCODE => "ZCode",
@@ -2881,6 +2884,7 @@ fn provider_retry_timeout(provider: &str, elapsed: Duration) -> Duration {
 }
 
 fn fetch_provider_quota_once(
+    app: &AppHandle,
     provider_id: &str,
     custom_path: Option<&str>,
     timeout: Duration,
@@ -2898,6 +2902,7 @@ fn fetch_provider_quota_once(
         PROVIDER_WORKBUDDY | PROVIDER_DOUBAOWORK => {
             desktop_usage::Roots::from_env().snapshot(provider_id)
         }
+        PROVIDER_GEMINIWEB => geminiweb_quota::fetch_live_quota(app, timeout),
         PROVIDER_DSH => dsh_quota::fetch_dsh_quota(custom_path, timeout),
         PROVIDER_OPENCODE => opencode_quota::fetch_opencode_quota(custom_path, timeout),
         PROVIDER_ZCODE => zcode_quota::fetch_zcode_quota(custom_path, timeout),
@@ -2916,7 +2921,7 @@ fn provider_custom_path<'a>(settings: &'a AppSettings, provider_id: &str) -> Opt
         PROVIDER_QODER => settings.custom_qoder_path.as_deref(),
         PROVIDER_TRAE => settings.custom_trae_path.as_deref(),
         PROVIDER_COMMANDCODE => settings.custom_commandcode_path.as_deref(),
-        PROVIDER_WORKBUDDY | PROVIDER_DOUBAOWORK => None,
+        PROVIDER_WORKBUDDY | PROVIDER_DOUBAOWORK | PROVIDER_GEMINIWEB => None,
         PROVIDER_DSH => settings.custom_dsh_path.as_deref(),
         PROVIDER_OPENCODE => settings.custom_opencode_path.as_deref(),
         PROVIDER_ZCODE => settings.custom_zcode_path.as_deref(),
@@ -2966,7 +2971,7 @@ where
 }
 
 fn agy_signed_out(provider: &str, err: &str) -> bool {
-    provider == PROVIDER_ANTIGRAVITY
+    matches!(provider, PROVIDER_ANTIGRAVITY | PROVIDER_GEMINIWEB)
         && !cli_proxy::looks_like_transient_network_error(err)
         && err.to_ascii_lowercase().contains("not signed in")
 }
@@ -3068,11 +3073,11 @@ fn trigger_refresh_provider(
         let mut reset_guard =
             RefreshingResetGuard::new(app.clone(), state.clone(), provider_id, sweep_id);
         let timeout = provider_query_timeout(provider_id);
-        let res = if is_networked_provider(provider_id) {
+        let res = if provider_id != PROVIDER_GEMINIWEB && is_networked_provider(provider_id) {
             let initial_plan = cli_proxy::resolve_cli_proxy_plan();
             let started = Instant::now();
             let first = cli_proxy::with_proxy_plan_override(initial_plan.clone(), || {
-                fetch_provider_quota_once(provider_id, custom_path.as_deref(), timeout)
+                fetch_provider_quota_once(&app, provider_id, custom_path.as_deref(), timeout)
             });
             match first {
                 Ok(snap) => Ok(snap),
@@ -3085,6 +3090,7 @@ fn trigger_refresh_provider(
                     {
                         match cli_proxy::with_proxy_plan_override(fallback_plan, || {
                             fetch_provider_quota_once(
+                                &app,
                                 provider_id,
                                 custom_path.as_deref(),
                                 retry_timeout,
@@ -3100,7 +3106,7 @@ fn trigger_refresh_provider(
                 Err(err) => Err(err),
             }
         } else {
-            fetch_provider_quota_once(provider_id, custom_path.as_deref(), timeout)
+            fetch_provider_quota_once(&app, provider_id, custom_path.as_deref(), timeout)
         };
 
         // Finish recording before publishing this snapshot, even when another
@@ -4824,8 +4830,17 @@ async fn get_quota_history(
     .map_err(|e| e.to_string())?
 }
 
+// Never let an unsupported Gemini App filter fall through to all local sources.
+fn check_usage_provider(provider: Option<&str>) -> Result<(), String> {
+    if provider.map(storage::normalize_provider) == Some(PROVIDER_GEMINIWEB) {
+        return Err("Gemini App only supports quota checks.".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn get_cached_token_usage(provider: Option<String>) -> Option<LocalTokenUsageReport> {
+    check_usage_provider(provider.as_deref()).ok()?;
     storage::load_cached_token_usage_for(provider.as_deref())
 }
 
@@ -4837,6 +4852,7 @@ async fn get_local_token_usage(
     provider: Option<String>,
     force: Option<bool>,
 ) -> Result<LocalTokenUsageReport, String> {
+    check_usage_provider(provider.as_deref())?;
     let state_handle = state.inner().clone();
     let index_mgr = token_index.inner().clone();
     let force_sync = force.unwrap_or(false);
@@ -4884,6 +4900,7 @@ async fn get_token_usage_range(
     days: Option<i64>,
     force: Option<bool>,
 ) -> Result<LocalTokenRangeReport, String> {
+    check_usage_provider(provider.as_deref())?;
     let index_mgr = token_index.inner().clone();
     let force_sync = force.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
@@ -4900,6 +4917,7 @@ async fn get_cached_request_metrics(
 ) -> Result<Option<RequestMetricsReport>, String> {
     let mgr = metrics.inner().clone();
     let req = query.unwrap_or_default();
+    check_usage_provider(req.provider.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || mgr.query_cached(&req))
         .await
         .map_err(|e| format!("Cached request metrics read failed: {e}"))?
@@ -4912,6 +4930,7 @@ async fn get_request_metrics(
 ) -> Result<RequestMetricsReport, String> {
     let mgr = metrics.inner().clone();
     let req = query.unwrap_or_default();
+    check_usage_provider(req.provider.as_deref())?;
     tauri::async_runtime::spawn_blocking(move || mgr.query(&req))
         .await
         .map_err(|e| format!("Request metrics scan task failed: {e}"))?
@@ -5270,11 +5289,26 @@ fn provider_install_url(provider: &str, lang: &str) -> &'static str {
 }
 
 #[tauri::command]
-fn open_provider_install_page(
+async fn open_provider_install_page(
+    app: AppHandle,
     state: State<'_, AppStateHandle>,
     provider: String,
     lang: Option<String>,
 ) -> Result<(), String> {
+    if storage::normalize_provider(&provider) == PROVIDER_GEMINIWEB {
+        let app_cb = app.clone();
+        let state_cb = state.inner().clone();
+        emit_state(&app, &state);
+        return geminiweb_quota::open_login_window(&app, move || {
+            geminiweb_quota::mark_session_configured();
+            trigger_refresh_provider(
+                app_cb.clone(),
+                state_cb.clone(),
+                PROVIDER_GEMINIWEB,
+                RefreshOrigin::Manual,
+            );
+        });
+    }
     let effective_lang = lang
         .as_deref()
         .map(str::trim)
@@ -6454,6 +6488,16 @@ mod tests {
     }
 
     #[test]
+    fn gemini_app_rejects_usage_queries_but_preserves_gemini_cli() {
+        for alias in ["geminiweb", "gemini-app", "Gemini-Web"] {
+            assert!(check_usage_provider(Some(alias)).is_err());
+        }
+        assert!(check_usage_provider(Some("gemini")).is_ok());
+        assert!(check_usage_provider(Some("all")).is_ok());
+        assert!(agy_signed_out(PROVIDER_GEMINIWEB, "Not signed in to Gemini Web"));
+    }
+
+    #[test]
     fn sleep_wake_jump_and_networked_provider_helpers() {
         assert!(!is_networked_provider(PROVIDER_CODEBUDDY));
         assert!(is_networked_provider(PROVIDER_QODER));
@@ -7082,8 +7126,8 @@ mod tests {
             assert_eq!(window.resets_in.as_deref(), Some(expected));
         }
         let count = storage::QUOTA_TRAY_PROVIDERS.len() + 1;
-        assert_eq!(dock_widget_size_for(count, "vertical"), (48., 572.));
-        assert_eq!(dock_widget_size_for(count, "horizontal"), (752., 44.));
+        assert_eq!(dock_widget_size_for(count, "vertical"), (48., 634.));
+        assert_eq!(dock_widget_size_for(count, "horizontal"), (834., 44.));
         let (hw, hh) = dock_widget_size_for(3, "horizontal");
         let (vw, vh) = dock_widget_size_for(3, "vertical");
         assert!(hw > hh);
