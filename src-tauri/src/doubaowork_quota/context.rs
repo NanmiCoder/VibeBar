@@ -119,10 +119,11 @@ struct Context<'a> {
     message_key: Option<&'a PropertyKey>,
     session: Option<&'a Value>,
     message: Option<&'a Value>,
+    server_message: Option<&'a Value>,
     model: Option<&'a Value>,
 }
 
-pub fn decode(data: &[u8], rows: &mut HashMap<String, Record>) {
+pub(super) fn decode(data: &[u8], capture: &mut super::Capture) {
     if !data.windows(20).any(|w| w == b"context_window_usage") {
         return;
     }
@@ -174,12 +175,16 @@ pub fn decode(data: &[u8], rows: &mut HashMap<String, Record>) {
             identifier,
         )
         .or(ctx.session);
-        ctx.message = field(
-            props,
-            &["local_message_id", "message_id", "uniqueId"],
-            identifier,
-        )
-        .or(ctx.message);
+        let local = field(props, &["local_message_id"], identifier);
+        let server = field(props, &["message_id"], identifier);
+        if let Some(message) = local
+            .or(server)
+            .or_else(|| field(props, &["uniqueId"], identifier))
+        {
+            ctx.message = Some(message);
+            // Only associate IDs observed together on the same message.
+            ctx.server_message = local.and(server);
+        }
         ctx.model = field(
             props,
             &["model_id", "llm_model_type", "model_type", "model_name"],
@@ -216,9 +221,29 @@ pub fn decode(data: &[u8], rows: &mut HashMap<String, Record>) {
         if msg.is_none() && session.is_none() {
             continue;
         }
+        let has_session = session.is_some();
         let session = digest(session.as_deref().or(msg.as_deref()).unwrap());
         let msg = msg.unwrap_or_else(|| ctx.created.unwrap_or_default().to_string());
+        // Preserve the original record ID for compatibility with older captures.
         let id = digest(&format!("{session}:{msg}:{input}:{parts:?}"));
+        if has_session && ctx.message.is_some() && msg != "0" {
+            let message_key = |message: &str| digest(&format!("{session}:{message}"));
+            let key = capture
+                .keys
+                .entry(id.clone())
+                .or_insert_with(|| super::UsageKey {
+                    message: message_key(&msg),
+                    server: None,
+                    composition: digest(&format!("{input}:{parts:?}")),
+                });
+            if key.server.is_none() {
+                key.server = ctx
+                    .server_message
+                    .and_then(scalar)
+                    .filter(|s| *s != msg && s != "0")
+                    .map(|s| message_key(&s));
+            }
+        }
         let model = ctx
             .model
             .and_then(scalar)
@@ -230,7 +255,7 @@ pub fn decode(data: &[u8], rows: &mut HashMap<String, Record>) {
                 }
             })
             .unwrap_or_else(|| "doubao-unknown".into());
-        rows.entry(id.clone()).or_insert_with(|| Record {
+        capture.rows.entry(id.clone()).or_insert_with(|| Record {
             id,
             session,
             ts_ms,

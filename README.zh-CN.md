@@ -175,7 +175,7 @@ VibeBar **绝不向任何 AI 厂商发起 HTTP 请求**，也**不读取系统�
 | <img src="./ui/icons/dsh-color.svg" width="16" height="16" align="absmiddle" alt="DeepSeek Harness" /> **DeepSeek Harness** | `dsh` | 官方 CLI 在临时目录调用账户服务 `getBalance()`，按币种分开展示充值余额和赠金。CLI 对登录记录的原子替换仅作用于临时文件链接。 | `$DSH_HOME/sessions`（默认 `~/.dsh/sessions`）中每个会话最新的 JSONL 或 Zstandard 日志。分叉共享的请求只计一次，按会话自身新增用量统计会话数。计入有用量记录的重试和上下文压缩请求，耗时由日志估算。 |
 | <img src="./ui/icons/opencode-color.svg" width="16" height="16" align="absmiddle" alt="OpenCode" /> **OpenCode** | `opencode` | 调用原版 `opencode api --standalone get /api/experimental/usage/limits` 查询 OpenCode Go 5 小时滚动与每周额度（不残留后台守护进程）；未登录或未订阅时优雅回退至本地离线统计。 | 只读 CLI 与桌面端共享 SQLite（`$XDG_DATA_HOME/opencode/opencode.db` 或 `~/.local/share/opencode/opencode.db`），统计输入/输出/推理/缓存用量及请求级 TTFT 与测速 |
 | <img src="./ui/icons/workbuddy-color.png" width="16" height="16" alt="" /> **腾讯 WorkBuddy** | 桌面端 | 仅本地统计，与 CodeBuddy 分开。 | 读取 `~/.workbuddy/projects/**/*.jsonl` 的 `message.usage`，为空时回退到 `providerData.rawUsage`，从 `workbuddy.db` 的 `sessions` 表补充模型名。输入已含缓存命中，按记录 ID 去重。 |
-| <img src="./ui/icons/doubaowork-color.png" width="16" height="16" alt="" /> **豆包工作** | 桌面端 | 仅统计可捕获的输入 Token。 | 只读 DoubaoWork 各配置目录中 `chrome_doubaowork-chat_0`、`chrome_doubao-chat_0` 两种 IndexedDB 的 WAL、表文件和同名 `.blob`。同一回复的每种上下文用量组合计一次。 |
+| <img src="./ui/icons/doubaowork-color.png" width="16" height="16" alt="" /> **豆包工作** | 桌面端 | 仅统计可捕获的输入 Token。 | 只读 DoubaoWork 各配置目录中 `chrome_doubaowork-chat_0`、`chrome_doubao-chat_0` 和 `chrome_doubaowork-launcher_0` 三个 IndexedDB 库的 WAL、表文件和同名 `.blob`。跨库去重，同一回复的每种上下文用量组合只计一次。 |
 
 > **缓存命中率口径说明**：全部解析器已统一将未命中输入（含缓存写入）归一化为 `input_tokens`，将缓存读取归一化为 `cached_input_tokens`，按标准公式计算每日与分模型缓存命中率：`cached_input_tokens / (input_tokens + cached_input_tokens) × 100%`。
 

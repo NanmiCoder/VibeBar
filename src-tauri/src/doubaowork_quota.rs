@@ -8,16 +8,19 @@ mod leveldb;
 use crate::desktop_usage::{Record, Roots};
 use crate::token_usage::TokenTotals;
 use rusqlite::{params, Connection, OpenFlags};
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
-const DATABASES: [&str; 2] = [
+// Launcher can retain a reply after chat has dropped it. Feed all origins
+// through the same decoder so mirrored snapshots share a single record ID.
+const DATABASES: [&str; 3] = [
     "chrome_doubaowork-chat_0.indexeddb.leveldb",
     "chrome_doubao-chat_0.indexeddb.leveldb",
+    "chrome_doubaowork-launcher_0.indexeddb.leveldb",
 ];
 const MAX_FILE_SIZE: u64 = 64 * 1024 * 1024;
 
@@ -69,12 +72,70 @@ struct Cursor {
     first: [u8; 7],
 }
 
-fn scan(
-    path: &Path,
-    blob: bool,
-    old: Option<Cursor>,
-    rows: &mut HashMap<String, Record>,
-) -> io::Result<Cursor> {
+// Persist only digests. The message identity is scoped to a conversation
+// and is independent of how many times its context changes during streaming.
+struct UsageKey {
+    message: String,
+    server: Option<String>,
+    composition: String,
+}
+
+#[derive(Default)]
+struct Capture {
+    rows: HashMap<String, Record>,
+    keys: HashMap<String, UsageKey>,
+}
+
+impl Capture {
+    fn into_records(self) -> Vec<Record> {
+        // A single snapshot carrying both IDs can identify earlier and later
+        // compositions even after the client removes the original snapshot.
+        let mut aliases = HashMap::new();
+        for key in self.keys.values() {
+            if let Some(server) = key.server.as_deref() {
+                let local = key.message.as_str();
+                let known = aliases.entry(local).or_insert(server);
+                if *known != server {
+                    // Conflicting links are not sufficient evidence to merge.
+                    *known = local;
+                }
+            }
+        }
+        if aliases.is_empty() {
+            return self.rows.into_values().collect();
+        }
+
+        fn rank(r: &Record) -> (i64, bool, &str, &str) {
+            (r.ts_ms, r.model == "doubao-unknown", &r.model, &r.id)
+        }
+        let mut unique = HashMap::new();
+        let mut records = Vec::new();
+        for row in self.rows.into_values() {
+            let Some(key) = self.keys.get(&row.id) else {
+                // Historical entries without identity evidence remain intact.
+                records.push(row);
+                continue;
+            };
+            let message = aliases
+                .get(key.message.as_str())
+                .copied()
+                .unwrap_or(&key.message);
+            match unique.entry((message, &key.composition)) {
+                Entry::Vacant(entry) => {
+                    entry.insert(row);
+                }
+                Entry::Occupied(mut entry) if rank(&row) < rank(entry.get()) => {
+                    entry.insert(row);
+                }
+                _ => {}
+            }
+        }
+        records.extend(unique.into_values());
+        records
+    }
+}
+
+fn scan(path: &Path, blob: bool, old: Option<Cursor>, capture: &mut Capture) -> io::Result<Cursor> {
     let meta = path.symlink_metadata()?;
     let len = meta.len();
     if !meta.is_file() || len > MAX_FILE_SIZE {
@@ -93,7 +154,7 @@ fn scan(
         offset: 0,
         first: [0; 7],
     };
-    let mut emit = |v: &[u8]| context::decode(v, rows);
+    let mut emit = |v: &[u8]| context::decode(v, capture);
     if !blob && path.extension().is_some_and(|e| e == "log") {
         if len >= 7 {
             file.read_exact(&mut cursor.first)?;
@@ -114,18 +175,21 @@ fn scan(
     Ok(cursor)
 }
 
-fn save(path: &Path, rows: &HashMap<String, Record>) -> rusqlite::Result<()> {
+fn save(path: &Path, capture: &Capture) -> rusqlite::Result<()> {
     let mut conn = Connection::open(path)?;
     let tx = conn.transaction()?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS usage (
         id TEXT PRIMARY KEY, session TEXT NOT NULL, ts_ms INTEGER NOT NULL,
         model TEXT NOT NULL, input INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS usage_keys (
+        id TEXT PRIMARY KEY, message TEXT NOT NULL, server TEXT, composition TEXT NOT NULL
     ) WITHOUT ROWID",
     )?;
     {
         let mut stmt = tx.prepare("INSERT OR IGNORE INTO usage VALUES (?1,?2,?3,?4,?5)")?;
-        for row in rows.values() {
+        for row in capture.rows.values() {
             stmt.execute(params![
                 row.id,
                 row.session,
@@ -134,13 +198,48 @@ fn save(path: &Path, rows: &HashMap<String, Record>) -> rusqlite::Result<()> {
                 row.totals.input_tokens
             ])?;
         }
+        let mut link = tx.prepare(
+            "INSERT INTO usage_keys VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET server = excluded.server
+             WHERE usage_keys.server IS NULL AND excluded.server IS NOT NULL",
+        )?;
+        for (id, key) in &capture.keys {
+            link.execute(params![id, key.message, key.server, key.composition])?;
+        }
     }
     tx.commit()
 }
 
 pub fn read_captured(path: &Path) -> rusqlite::Result<Vec<Record>> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let mut stmt = conn.prepare("SELECT id,session,ts_ms,model,input FROM usage")?;
+    Ok(read_capture(path)?.into_records())
+}
+
+fn read_capture(path: &Path) -> rusqlite::Result<Capture> {
+    let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let tx = conn.transaction()?;
+    let mut capture = Capture::default();
+    // Older databases have only usage. Replay must also work before the
+    // first new capture, without creating a table or modifying the file.
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_keys')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        let mut links = tx.prepare("SELECT id,message,server,composition FROM usage_keys")?;
+        capture.keys = links
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    UsageKey {
+                        message: r.get(1)?,
+                        server: r.get(2)?,
+                        composition: r.get(3)?,
+                    },
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    let mut stmt = tx.prepare("SELECT id,session,ts_ms,model,input FROM usage")?;
     let records = stmt.query_map([], |r| {
         let input_tokens = r.get(4)?;
         Ok(Record {
@@ -156,7 +255,11 @@ pub fn read_captured(path: &Path) -> rusqlite::Result<Vec<Record>> {
             },
         })
     })?;
-    records.collect()
+    for row in records {
+        let row = row?;
+        capture.rows.insert(row.id.clone(), row);
+    }
+    Ok(capture)
 }
 
 type Cursors = HashMap<PathBuf, Cursor>;
@@ -176,17 +279,17 @@ fn source_paths(roots: &Roots) -> Vec<(PathBuf, bool)> {
 // ticks, without advancing its cursors or creating/updating the capture DB.
 pub fn replay_records(roots: &Roots) -> (Vec<Record>, bool) {
     let mut incomplete = false;
-    let mut rows = HashMap::new();
+    let mut capture = Capture::default();
     if roots.capture_path.is_file() {
-        match read_captured(&roots.capture_path) {
-            Ok(captured) => rows.extend(captured.into_iter().map(|r| (r.id.clone(), r))),
+        match read_capture(&roots.capture_path) {
+            Ok(captured) => capture = captured,
             Err(_) => incomplete = true,
         }
     }
     for (path, blob) in source_paths(roots) {
-        incomplete |= scan(&path, blob, None, &mut rows).is_err();
+        incomplete |= scan(&path, blob, None, &mut capture).is_err();
     }
-    (rows.into_values().collect(), incomplete)
+    (capture.into_records(), incomplete)
 }
 
 pub fn refresh(roots: &Roots) {
@@ -198,18 +301,18 @@ pub fn refresh(roots: &Roots) {
     }
     let previous = scans.entry(roots.capture_path.clone()).or_default();
     let mut next = Cursors::new();
-    let mut rows = HashMap::new();
+    let mut capture = Capture::default();
     for (path, blob) in paths {
-        if let Ok(cursor) = scan(&path, blob, previous.get(&path).copied(), &mut rows) {
+        if let Ok(cursor) = scan(&path, blob, previous.get(&path).copied(), &mut capture) {
             next.insert(path, cursor);
         }
     }
     // Never advance a WAL cursor past data we couldn't persist.
-    if !rows.is_empty() {
+    if !capture.rows.is_empty() {
         let Some(dir) = roots.capture_path.parent() else {
             return;
         };
-        if fs::create_dir_all(dir).is_err() || save(&roots.capture_path, &rows).is_err() {
+        if fs::create_dir_all(dir).is_err() || save(&roots.capture_path, &capture).is_err() {
             return;
         }
     }
