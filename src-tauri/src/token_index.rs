@@ -2668,6 +2668,8 @@ fn project_with_usage(
     mut on_request: impl FnMut(&mut Vec<UsageEvent>, UsageEvent, RequestDetail),
 ) -> ProjectedData {
     let cutoff_tuple = system_time_to_tuple(query_cutoff_sys);
+    // SQLite stores sessions by day. Match the upper bound used by aggregate_range.
+    let session_dates_in_range = query_cutoff_date..=Local::now().date_naive();
     let mut out = ProjectedData::default();
 
     let want_agy = filter == "all" || filter == PROVIDER_ANTIGRAVITY;
@@ -3111,7 +3113,7 @@ fn project_with_usage(
                     continue;
                 };
                 for (sess_id, dt) in session_dates {
-                    if *dt >= query_cutoff_date && !sess_id.is_empty() {
+                    if session_dates_in_range.contains(dt) && !sess_id.is_empty() {
                         seen_sessions.insert(sess_id.as_str());
                     }
                 }
@@ -3150,7 +3152,7 @@ fn project_with_usage(
                     continue;
                 };
                 for (sess_id, dt) in session_dates {
-                    if *dt >= query_cutoff_date && !sess_id.is_empty() {
+                    if session_dates_in_range.contains(dt) && !sess_id.is_empty() {
                         seen_sessions.insert(sess_id.as_str());
                     }
                 }
@@ -3189,7 +3191,7 @@ fn project_with_usage(
                     continue;
                 };
                 for (sess_id, dt) in session_dates {
-                    if *dt >= query_cutoff_date && !sess_id.is_empty() {
+                    if session_dates_in_range.contains(dt) && !sess_id.is_empty() {
                         seen_sessions.insert(sess_id.as_str());
                     }
                 }
@@ -4200,6 +4202,28 @@ impl TokenIndexManager {
             days: clamped_days as u32,
             scanned_at: Utc::now().to_rfc3339(),
             scan_duration_ms: started.elapsed().as_millis() as u64,
+            // Keep counts from this projection. The startup report only covers the last 30 days.
+            sessions_by_provider: [
+                (PROVIDER_ANTIGRAVITY, projected.antigravity_sessions),
+                ("gemini", projected.gemini_sessions),
+                (PROVIDER_CODEX, projected.codex_sessions),
+                (PROVIDER_CLAUDE, projected.claude_sessions),
+                (PROVIDER_GROK, projected.grok_sessions),
+                (PROVIDER_KIMI, projected.kimi_sessions),
+                (PROVIDER_MINIMAX, projected.minimax_sessions),
+                (PROVIDER_CODEBUDDY, projected.codebuddy_sessions),
+                (PROVIDER_QODER, projected.qoder_sessions),
+                (PROVIDER_TRAE, projected.trae_sessions),
+                (PROVIDER_COMMANDCODE, projected.commandcode_sessions),
+                (PROVIDER_WORKBUDDY, projected.workbuddy_sessions),
+                (PROVIDER_DOUBAOWORK, projected.doubaowork_sessions),
+                (PROVIDER_DSH, projected.dsh_sessions),
+                (PROVIDER_OPENCODE, projected.opencode_sessions),
+                (PROVIDER_ZCODE, projected.zcode_sessions),
+            ]
+            .into_iter()
+            .map(|(id, count)| (id.to_owned(), count))
+            .collect(),
             summary: token_usage::aggregate_range(&projected.events, today, clamped_days),
         }
     }
@@ -6255,6 +6279,40 @@ mod tests {
         assert_eq!(scan(&b), (0, 0));
         fs::remove_file(b_wal).unwrap();
         assert_eq!(scan(&b), (12345, 1));
+    }
+
+    #[test]
+    fn long_range_counts_historical_sessions_outside_the_startup_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let path = home.join(".zcode/cli/db/db.sqlite");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        {
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE model_usage(session_id TEXT, input_tokens INTEGER, started_at INTEGER)",
+            )
+            .unwrap();
+            for (session, age) in [("a", 50), ("a", 51), ("b", 125), ("old", 185), ("future", -2)] {
+                db.execute(
+                    "INSERT INTO model_usage VALUES (?1, 100, ?2)",
+                    rusqlite::params![session, (Utc::now() - Days::days(age)).timestamp_millis()],
+                )
+                .unwrap();
+            }
+        }
+        let mgr = TokenIndexManager::with_config(
+            tmp.path().join("index.zst"),
+            Some(ScanRoots::under_home(&home)),
+            Duration::from_secs(150),
+        );
+        let (startup, _) = mgr.local_token_usage(Some("zcode"), true);
+        assert_eq!(startup.zcode_sessions, 0);
+        for filter in ["zcode", "all"] {
+            let report = mgr.range_token_usage(Some(filter), Some(180), false);
+            assert_eq!(report.sessions_by_provider["zcode"], 2);
+            assert_eq!(report.summary.zcode.total_tokens, 300);
+        }
     }
 
     #[test]

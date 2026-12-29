@@ -217,8 +217,9 @@ pub fn project<'a>(
         }
     }
     let mut sessions = std::collections::HashSet::new();
+    let dates = cutoff..=Local::now().date_naive();
     for r in unique.into_values() {
-        let Some(local_date) = r.date().filter(|d| *d >= cutoff) else {
+        let Some(local_date) = r.date().filter(|d| dates.contains(d)) else {
             continue;
         };
         sessions.insert(&r.session);
@@ -653,6 +654,31 @@ mod tests {
             doubaowork_quota::read_captured(&desktop.capture_path).unwrap(),
             captured
         );
+    }
+
+    #[test]
+    fn desktop_sessions_exclude_future_activity_after_clock_changes() {
+        let today = Local::now().date_naive();
+        let rows = [-50, -1, 2].map(|days| Record {
+            id: days.to_string(),
+            session: days.to_string(),
+            ts_ms: (Utc::now() + chrono::Duration::days(days)).timestamp_millis(),
+            model: "model".into(),
+            totals: TokenTotals {
+                input_tokens: 100,
+                total_tokens: 100,
+                ..Default::default()
+            },
+        });
+        let mut events = Vec::new();
+        let count = project(
+            PROVIDER_DOUBAOWORK,
+            rows.iter(),
+            today - chrono::Duration::days(179),
+            &mut events,
+        );
+        assert_eq!(count, 2);
+        assert_eq!(events.len(), 2);
     }
 
     #[test]
