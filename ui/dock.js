@@ -57,8 +57,10 @@
     return svg;
   }
 
+  let lastPayload;
   function render(payload) {
     if (!payload || !root) return;
+    lastPayload = payload;
     locked = Boolean(payload.locked);
     const orientation = payload.orientation === "vertical" ? "vertical" : "horizontal";
     document.documentElement.dataset.theme = payload.resolved_theme === "dark" ? "dark" : "light";
@@ -78,14 +80,17 @@
       const pctNum = hasPct ? Math.max(0, Math.min(100, Math.round(item.remaining_percent))) : null;
       const pctText = item.refreshing && !hasPct ? "…" : hasPct ? `${pctNum}%` : "--";
       const metricText = item.metric_label || "Weekly";
-      const resetText = item.resets_in ? String(item.resets_in).trim() : "";
+      const stale = item.stale && hasPct;
+      const staleLabel = payload.language === "zh" ? "旧数据" : "Stale";
+      const resetText = stale ? staleLabel : window.compactQuotaReset(item, item.fetched_at);
+      btn.classList.toggle("is-stale", Boolean(stale));
       btn.title = resetText
         ? `${item.name} · ${metricText}: ${pctText} (${resetText})`
         : `${item.name} · ${metricText}: ${pctText}`;
 
       const ringWrap = document.createElement("span");
       ringWrap.className = "dock-ring-wrap";
-      ringWrap.appendChild(buildRingSvg(pctNum, hasPct));
+      ringWrap.appendChild(buildRingSvg(pctNum, hasPct && !stale));
 
       const img = document.createElement("img");
       img.className = "dock-icon";
@@ -208,5 +213,9 @@
       if (root.dataset.orientation !== expected) reconcile();
     });
   });
+  // Recompute countdowns even in manual refresh mode without calling a CLI.
+  setInterval(() => {
+    if (!document.hidden && !dragStart && lastPayload) render(lastPayload);
+  }, 30_000);
   subscribe();
 })();

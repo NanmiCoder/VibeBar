@@ -480,7 +480,7 @@ function installMockTauriInitScript(mockOptions = {}) {
     update_proxy_mode: "system",
     update_custom_proxy: null,
     skipped_update_version: null,
-    dock_widget_enabled: true,
+    dock_widget_enabled: Boolean(opts.dockEnabled),
     dock_widget_locked: false,
     dock_widget_x: null,
     dock_widget_y: null,
@@ -1045,6 +1045,11 @@ function installMockTauriInitScript(mockOptions = {}) {
     for (const fn of fns) fn({ event, payload });
   };
 
+  window.__navigateFromDock = (provider) => {
+    settings.active_provider = provider;
+    emit("quota-state-updated", getAppState());
+    emit("navigate-view", "overview");
+  };
   window.__emitDock = (payload) => {
     if (payload.orientation) settings.dock_widget_orientation = payload.orientation;
     if (payload.locked != null) settings.dock_widget_locked = payload.locked;
@@ -1424,9 +1429,9 @@ function installMockTauriInitScript(mockOptions = {}) {
           case "get_dock_widget_payload":
             return {
               items: [
-                { provider: "antigravity", name: "Antigravity", remaining_percent: 95, resets_in: "3d21h", metric_label: "Weekly", refreshing: false, stale: false },
-                { provider: "codex", name: "Codex", remaining_percent: 62, resets_in: "4d1h", metric_label: "Weekly", refreshing: false, stale: false },
-                { provider: "opencode", name: "OpenCode", remaining_percent: 41, resets_in: "1d4h", metric_label: "Weekly", refreshing: false, stale: false },
+                { provider: "antigravity", name: "Antigravity", remaining_percent: 95, resets_in: "3d21h", metric_label: "Weekly", fetched_at: nowIso, refreshing: false, stale: false },
+                { provider: "codex", name: "Codex", remaining_percent: 62, resets_in: "4d1h", metric_label: "Weekly", fetched_at: nowIso, refreshing: false, stale: false },
+                { provider: "opencode", name: "OpenCode", remaining_percent: 41, resets_in: "1d4h", metric_label: "Weekly", fetched_at: nowIso, refreshing: false, stale: false },
               ],
               today_tokens_label: settings.show_tray_tokens ? (settings.language === "en" ? "1.3M" : "130万") : null,
               locked: Boolean(settings.dock_widget_locked),
@@ -3426,6 +3431,86 @@ describe("VibeBar UI Headless Chromium E2E", () => {
       assert.deepEqual(desktopOnly.errors, [], `Qoder desktop-only E2E errors:\n${desktopOnly.errors.join("\n")}`);
     } finally {
       await desktopOnly.context.close();
+    }
+  });
+
+  it("keeps Windows strip opt-in and pairs live resets with the displayed quota", async () => {
+    const { page, context, errors } = await openPage("index.html", { width: 984, height: 640 }, { platform: "Win32" });
+    try {
+      await page.click("#nav-settings");
+      await page.click("#tab-settings-menubar");
+      assert.equal(await page.isChecked("#opt-dock-widget-enabled"), false);
+      await page.click('label[for="opt-dock-widget-enabled"]');
+      await page.waitForFunction(() => window.__VIBEBAR_E2E_LOG__.some(
+        (entry) => entry.cmd === "update_settings" && entry.args.settings.dock_widget_enabled));
+      await page.evaluate(async () => {
+        const { providers } = await window.__TAURI__.core.invoke("get_state");
+        const agy = providers.antigravity.snapshot;
+        const patch = window.__VIBEBAR_E2E_EMIT_PROVIDER_PATCH__;
+        patch("antigravity", { snapshot: { ...agy, groups: [
+          { ...agy.groups[0], name: "Claude", weekly: { remaining_percent: 19, resets_in: "2h" } },
+          { ...agy.groups[0], name: "Gemini", weekly: { remaining_percent: 88, resets_in: "5d" } },
+        ] } });
+        patch("codex", { snapshot: null, refreshing: true });
+        const claude = providers.claude.snapshot;
+        patch("claude", { snapshot: { ...claude, groups: [{
+          ...claude.groups[0], weekly: { remaining_percent: 33, status_text: "Resets Dec 4 at 12:59am" },
+        }] } });
+      });
+      await page.waitForFunction(() => document.getElementById("prov-pct-antigravity").textContent === "88%");
+      assert.match(await page.textContent("#prov-sub-antigravity"), /· 5d$/);
+      assert.doesNotMatch(await page.textContent("#prov-sub-claude"), /ResetsDec/);
+      const preview = await page.textContent("#tray-preview-strip");
+      assert.match(preview, /88%5d…33%/);
+      assert.doesNotMatch(preview, /62%|ResetsDec/);
+      await page.evaluate(() => window.__navigateFromDock("codex"));
+      await page.waitForSelector("#view-overview:not(.hidden)");
+      assert.equal(await page.getAttribute("#prov-codex", "aria-selected"), "true");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("fits eight Windows quota tiles and tokens, flags stale data and expires relative resets", async () => {
+    const { page, context, errors } = await openPage("dock.html", { width: 752, height: 44 }, { platform: "Win32" });
+    try {
+      await page.waitForSelector(".dock-tile");
+      const durations = await page.evaluate(() => {
+        const now = Date.now();
+        const fetched = new Date(now - 10 * 60_000).toISOString();
+        return ["12m", "10m", "3d 21h", "Dec 4", "75% used"].map(
+          (resets_in) => window.compactQuotaReset({ resets_in }, fetched, now));
+      });
+      assert.deepEqual(durations, ["2m", "", "3d20h", "", ""]);
+      for (const orientation of ["horizontal", "vertical"]) {
+        await page.setViewportSize(orientation === "vertical" ? { width: 48, height: 572 } : { width: 752, height: 44 });
+        await page.evaluate((orientation) => {
+          const names = ["antigravity", "codex", "claude", "grok", "kimi", "minimax", "qoder", "opencode"];
+          window.__emitDock({
+            orientation, language: "en", locked: true, today_tokens_label: "1.2M",
+            items: names.map((provider, i) => ({
+              provider, name: provider, remaining_percent: 100, stale: i === 0,
+              fetched_at: new Date().toISOString(), resets_in: "29d 23h",
+            })),
+          });
+        }, orientation);
+        assert.equal(await page.locator(".dock-tile").count(), 9);
+        assert.equal(await page.textContent(".is-stale .dock-reset"), "Stale");
+        assert.equal(await page.locator(".is-stale .dock-ring-fill").count(), 0);
+        assert.equal(await page.textContent('[data-provider="codex"] .dock-reset'), "29d23h");
+        assert.equal(await page.evaluate(() => [...document.querySelectorAll(".dock-tile, .dock-reset, .dock-pct")]
+          .every((el) => {
+            const r = el.getBoundingClientRect();
+            return r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1;
+          })), true);
+      }
+      await page.click('[data-provider="codex"]');
+      assert.equal(await page.evaluate(() => window.__VIBEBAR_E2E_LOG__.find(
+        (entry) => entry.cmd === "dock_widget_toggle_main").args.provider), "codex");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
     }
   });
 

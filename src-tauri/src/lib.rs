@@ -77,11 +77,17 @@ use updater::{UpdateManager, UpdateStatusSnapshot, GITHUB_RELEASES_LATEST_URL};
 const TRAY_ID: &str = "main-tray";
 const TOAST_WINDOW_LABEL: &str = "alert-toast";
 const HOVER_PREVIEW_WINDOW_LABEL: &str = "tray-hover-preview";
+#[cfg(windows)]
 const DOCK_WIDGET_WINDOW_LABEL: &str = "dock-widget";
+#[cfg(any(windows, test))]
 const DOCK_WIDGET_VERT_WIDTH: f64 = 48.0;
-const DOCK_WIDGET_VERT_ITEM_HEIGHT: f64 = 58.0;
+#[cfg(any(windows, test))]
+const DOCK_WIDGET_VERT_ITEM_HEIGHT: f64 = 62.0;
+#[cfg(any(windows, test))]
 const DOCK_WIDGET_HORIZ_HEIGHT: f64 = 44.0;
-const DOCK_WIDGET_HORIZ_ITEM_WIDTH: f64 = 72.0;
+#[cfg(any(windows, test))]
+const DOCK_WIDGET_HORIZ_ITEM_WIDTH: f64 = 82.0;
+#[cfg(any(windows, test))]
 const DOCK_WIDGET_PAD: f64 = 14.0;
 const TOAST_WIDTH: f64 = 368.0;
 const TOAST_HEIGHT: f64 = 96.0;
@@ -600,23 +606,33 @@ fn resolve_tray_provider(settings: &AppSettings) -> &'static str {
 struct AppStateHandle {
     inner: Arc<(Mutex<SharedState>, Condvar)>,
     detected_paths: Arc<Mutex<BTreeMap<String, Option<String>>>>,
-    dock_size: Arc<Mutex<Option<(f64, f64)>>>,
-    dock_retry: Arc<std::sync::atomic::AtomicBool>,
-    dock_anchor: Arc<Mutex<Option<(f64, f64)>>>,
+    #[cfg(windows)]
+    dock_wake: Arc<std::sync::OnceLock<std::sync::mpsc::SyncSender<()>>>,
+    #[cfg(windows)]
+    dock_dragging: Arc<std::sync::atomic::AtomicBool>,
     settings_io_lock: Arc<Mutex<()>>,
     update_check_tx: tauri::async_runtime::Sender<()>,
 }
 
 impl AppStateHandle {
+    #[cfg(windows)]
+    fn request_dock_sync(&self) {
+        // Coalesce bursts. The worker reads current state when it wakes.
+        if let Some(wake) = self.dock_wake.get() {
+            let _ = wake.try_send(());
+        }
+    }
+
     fn new(initial: SharedState) -> (Self, tauri::async_runtime::Receiver<()>) {
         let (update_check_tx, update_check_rx) = tauri::async_runtime::channel(1);
         (
             Self {
                 inner: Arc::new((Mutex::new(initial), Condvar::new())),
                 detected_paths: Default::default(),
-                dock_size: Default::default(),
-                dock_retry: Default::default(),
-                dock_anchor: Default::default(),
+                #[cfg(windows)]
+                dock_wake: Default::default(),
+                #[cfg(windows)]
+                dock_dragging: Default::default(),
                 settings_io_lock: Arc::new(Mutex::new(())),
                 update_check_tx,
             },
@@ -685,7 +701,7 @@ impl AppStateHandle {
             resolve_language(&settings.language, detect_system_language()).to_string();
         let active_provider = storage::normalize_provider(&settings.active_provider).to_string();
 
-        let paths = if reuse_paths {
+        let paths = if reuse_paths && !self.detected_paths.lock().unwrap().is_empty() {
             self.detected_paths.lock().unwrap().clone()
         } else {
             let paths: BTreeMap<_, _> = ALL_PROVIDERS
@@ -695,7 +711,11 @@ impl AppStateHandle {
                     (id.to_string(), detect_provider_path(id, &settings, snapshot))
                 })
                 .collect();
-            *self.detected_paths.lock().unwrap() = paths.clone();
+            // A slow probe must not overwrite paths collected for newer settings.
+            let guard = self.inner.0.lock().unwrap();
+            if guard.settings == settings {
+                *self.detected_paths.lock().unwrap() = paths.clone();
+            }
             paths
         };
         let mut providers = BTreeMap::new();
@@ -1291,7 +1311,7 @@ fn update_tray_appearance(app: &AppHandle, state: &AppStateHandle) {
         }
     }
     #[cfg(windows)]
-    sync_dock_widget_window(app, state);
+    state.request_dock_sync();
     #[cfg(target_os = "linux")]
     {
         let lines = linux_tray::summary(&plan, is_zh);
@@ -1781,8 +1801,9 @@ fn hide_tray_hover_preview_window(app: &AppHandle, state: &AppStateHandle) {
     });
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct DockWidgetItem {
+    pub fetched_at: Option<String>,
     pub provider: String,
     pub name: String,
     pub remaining_percent: Option<i64>,
@@ -1792,7 +1813,7 @@ pub struct DockWidgetItem {
     pub stale: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct DockWidgetPayload {
     pub items: Vec<DockWidgetItem>,
     pub today_tokens_label: Option<String>,
@@ -1802,88 +1823,34 @@ pub struct DockWidgetPayload {
     pub language: String,
 }
 
-fn compact_resets_in_for_snapshot(
-    provider: &str,
-    snapshot: &QuotaSnapshot,
-    metric: &str,
-) -> Option<String> {
-    let group = tray_render::select_primary_group(provider, &snapshot.groups)
-        .or_else(|| snapshot.groups.first())?;
-    let win = match storage::normalize_tray_quota_metric(metric) {
-        storage::TRAY_METRIC_SESSION => group.five_hour.as_ref().or(group.weekly.as_ref()),
-        storage::TRAY_METRIC_LOWEST => match (&group.five_hour, &group.weekly) {
-            (Some(s), Some(w)) => {
-                if s.remaining_percent < w.remaining_percent {
-                    Some(s)
-                } else {
-                    Some(w)
-                }
-            }
-            (Some(s), None) => Some(s),
-            (None, Some(w)) => Some(w),
-            (None, None) => None,
-        },
-        _ => group.weekly.as_ref().or(group.five_hour.as_ref()),
-    }?;
-    let raw = win
-        .resets_in
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            let st = win.status_text.trim();
-            st.strip_prefix("Refreshes in ")
-                .or_else(|| st.strip_prefix("Resets in "))
-        })?;
-    let compact: String = raw
-        .split_whitespace()
-        .take(2)
-        .collect::<Vec<_>>()
-        .join("");
-    (!compact.is_empty() && compact.len() <= 10).then_some(compact)
-}
-
+#[cfg(any(windows, test))]
 fn dock_widget_size_for(count: usize, orientation: &str) -> (f64, f64) {
     let n = count.max(1) as f64;
     if orientation == "vertical" {
-        let h = (n * DOCK_WIDGET_VERT_ITEM_HEIGHT + DOCK_WIDGET_PAD).clamp(56.0, 440.0);
-        (DOCK_WIDGET_VERT_WIDTH, h)
+        (
+            DOCK_WIDGET_VERT_WIDTH,
+            n * DOCK_WIDGET_VERT_ITEM_HEIGHT + DOCK_WIDGET_PAD,
+        )
     } else {
-        let w = (n * DOCK_WIDGET_HORIZ_ITEM_WIDTH + DOCK_WIDGET_PAD).clamp(78.0, 640.0);
-        (w, DOCK_WIDGET_HORIZ_HEIGHT)
+        (
+            n * DOCK_WIDGET_HORIZ_ITEM_WIDTH + DOCK_WIDGET_PAD,
+            DOCK_WIDGET_HORIZ_HEIGHT,
+        )
     }
-}
-
-fn default_dock_widget_logical_pos(
-    app: &AppHandle,
-    width: f64,
-    height: f64,
-    orientation: &str,
-) -> (f64, f64) {
-    if orientation == "vertical" {
-        return (0.0, 56.0);
-    }
-    if let Ok(Some(monitor)) = app.primary_monitor() {
-        let scale = monitor.scale_factor();
-        let sw = monitor.size().width as f64 / scale;
-        let sh = monitor.size().height as f64 / scale;
-        let x = (sw - width - 260.0).max(16.0);
-        let y = (sh - height - 4.0).max(0.0);
-        return (x, y);
-    }
-    (120.0, 0.0)
 }
 
 #[cfg(windows)]
 fn dock_only_change(old: &AppSettings, new: &AppSettings) -> bool {
     let mut next = old.clone();
     next.dock_widget_enabled = new.dock_widget_enabled;
-    next.dock_widget_orientation.clone_from(&new.dock_widget_orientation);
+    next.dock_widget_orientation
+        .clone_from(&new.dock_widget_orientation);
     next.dock_widget_locked = new.dock_widget_locked;
     next.show_tray_title = new.show_tray_title;
     next.show_tray_tokens = new.show_tray_tokens;
     next.tray_quota_metric.clone_from(&new.tray_quota_metric);
-    next.tray_quota_providers.clone_from(&new.tray_quota_providers);
+    next.tray_quota_providers
+        .clone_from(&new.tray_quota_providers);
     &next == new
 }
 
@@ -1891,17 +1858,21 @@ fn dock_providers(settings: &AppSettings, detected: impl Fn(&str) -> bool) -> Ve
     if !settings.dock_widget_enabled || !settings.show_tray_title {
         return Vec::new();
     }
-    storage::QUOTA_TRAY_PROVIDERS.iter().copied()
+    storage::QUOTA_TRAY_PROVIDERS
+        .iter()
+        .copied()
         .filter(|p| !is_provider_hidden(settings, p))
-        .filter(|p| if settings.tray_quota_providers.is_empty() {
-            detected(p)
-        } else {
-            settings.tray_quota_providers.iter().any(|id| id == p)
+        .filter(|p| {
+            if settings.tray_quota_providers.is_empty() {
+                detected(p)
+            } else {
+                settings.tray_quota_providers.iter().any(|id| id == p)
+            }
         })
         .collect()
 }
 
-fn build_dock_widget_payload(state: &AppStateHandle) -> (DockWidgetPayload, bool, Option<(i32, i32)>) {
+fn build_dock_widget_payload(state: &AppStateHandle) -> (DockWidgetPayload, bool) {
     let language = state.effective_lang().to_string();
     let guard = state.inner.0.lock().unwrap();
     let resolved_theme = guard.effective_theme();
@@ -1911,7 +1882,10 @@ fn build_dock_widget_payload(state: &AppStateHandle) -> (DockWidgetPayload, bool
     let target_providers = {
         let paths = state.detected_paths.lock().unwrap();
         dock_providers(settings, |p| {
-            guard.providers.get(p).is_some_and(|st| st.snapshot.is_some())
+            guard
+                .providers
+                .get(p)
+                .is_some_and(|st| st.snapshot.is_some())
                 || paths.get(p).is_some_and(Option::is_some)
         })
     };
@@ -1921,22 +1895,29 @@ fn build_dock_widget_payload(state: &AppStateHandle) -> (DockWidgetPayload, bool
         let st = guard.providers.get(pid);
         let refreshing = st.map(|p| p.refreshing).unwrap_or(false);
         let snap = st.and_then(|p| p.snapshot.as_ref());
-        let stale = snap.map(|s| s.cached).unwrap_or(false);
-        let (metric_label, remaining_percent) = match snap.and_then(|s| {
-            tray_render::select_quota_metric_for_snapshot(pid, s, metric)
-        }) {
-            Some((lbl, pct)) => (lbl.to_string(), Some(pct)),
-            None => (
-                match metric {
-                    storage::TRAY_METRIC_SESSION => "Session".to_string(),
-                    storage::TRAY_METRIC_LOWEST => "Quota".to_string(),
-                    _ => "Weekly".to_string(),
-                },
-                None,
-            ),
-        };
-        let resets_in = snap.and_then(|s| compact_resets_in_for_snapshot(pid, s, metric));
+        let stale = snap.is_some_and(|s| s.cached) || st.is_some_and(|p| p.last_error.is_some());
+        let selected =
+            snap.and_then(|s| tray_render::select_quota_window_for_snapshot(pid, s, metric));
+        let metric_label = selected
+            .map(|(label, _)| label)
+            .unwrap_or(match metric {
+                storage::TRAY_METRIC_SESSION => "Session",
+                storage::TRAY_METRIC_LOWEST => "Quota",
+                _ => "Weekly",
+            })
+            .to_string();
+        let remaining_percent =
+            selected.map(|(_, w)| w.remaining_percent.clamp(0.0, 100.0).round() as i64);
+        let resets_in = selected.filter(|_| !stale).and_then(|(_, w)| {
+            w.resets_in
+                .as_deref()
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| w.status_text.strip_prefix("Refreshes in "))
+                .or_else(|| w.status_text.strip_prefix("Resets in "))
+                .map(str::to_owned)
+        });
         items.push(DockWidgetItem {
+            fetched_at: snap.map(|s| s.fetched_at.clone()),
             provider: pid.to_string(),
             name: provider_display_name(pid).to_string(),
             remaining_percent,
@@ -1954,19 +1935,16 @@ fn build_dock_widget_payload(state: &AppStateHandle) -> (DockWidgetPayload, bool
             .today_totals
             .as_ref()
             .filter(|(d, _)| d == &today_ymd)
-            .map(|(_, t)| t.total_tokens)
-            .unwrap_or(0);
-        Some(format_compact_tokens(total, is_zh))
+            .map(|(_, t)| format_compact_tokens(t.total_tokens, is_zh));
+        Some(total.unwrap_or_else(|| "—".into()))
     } else {
         None
     };
 
-    let saved_pos = match (settings.dock_widget_x, settings.dock_widget_y) {
-        (Some(x), Some(y)) => Some((x, y)),
-        _ => None,
-    };
-    let orientation = storage::normalize_dock_widget_orientation(&settings.dock_widget_orientation).to_string();
-    let enabled = settings.dock_widget_enabled && (!items.is_empty() || today_tokens_label.is_some());
+    let orientation =
+        storage::normalize_dock_widget_orientation(&settings.dock_widget_orientation).to_string();
+    let enabled =
+        settings.dock_widget_enabled && (!items.is_empty() || today_tokens_label.is_some());
     let payload = DockWidgetPayload {
         items,
         today_tokens_label,
@@ -1975,158 +1953,191 @@ fn build_dock_widget_payload(state: &AppStateHandle) -> (DockWidgetPayload, bool
         resolved_theme,
         language,
     };
-    (payload, enabled, saved_pos)
+    (payload, enabled)
 }
 
-static DOCK_WIDGET_LAST_DRAG_MS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
-
-fn dock_now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+// Only scale monitor-local offsets. Scaling the virtual desktop origin aliases
+// the same saved coordinates on two monitors with different DPI.
+#[cfg(any(windows, test))]
+fn dock_geometry(
+    origin: (i32, i32),
+    screen: (u32, u32),
+    scale: f64,
+    size: (f64, f64),
+    offset: Option<(i32, i32)>,
+    vertical: bool,
+) -> ((i32, i32), (u32, u32)) {
+    let width = ((size.0 * scale).round() as u32).min(screen.0);
+    let height = ((size.1 * scale).round() as u32).min(screen.1);
+    let max_x = (screen.0 - width) as i32;
+    let max_y = (screen.1 - height) as i32;
+    let px = |n: i32| (n as f64 * scale).round() as i32;
+    let (x, y) = match offset {
+        Some((x, y)) => (px(x), px(y)),
+        None if vertical => (0, px(56)),
+        None => ((max_x - px(260)).max(px(16)), max_y - px(4)),
+    };
+    (
+        (origin.0 + x.clamp(0, max_x), origin.1 + y.clamp(0, max_y)),
+        (width, height),
+    )
 }
 
-fn clamp_dock_logical_pos(
+#[cfg(windows)]
+fn dock_target(
     app: &AppHandle,
-    width: f64,
-    height: f64,
-    pos: (f64, f64),
-) -> (f64, f64) {
-    let screens = app.available_monitors().unwrap_or_default().into_iter().map(|m| {
-        let scale = m.scale_factor().max(0.5);
-        (m.position().x as f64 / scale, m.position().y as f64 / scale,
-            m.size().width as f64 / scale, m.size().height as f64 / scale)
+    settings: &AppSettings,
+    size: (f64, f64),
+) -> Option<((i32, i32), (u32, u32))> {
+    let saved = settings.dock_widget_monitor.as_ref().and_then(|name| {
+        app.available_monitors()
+            .ok()?
+            .into_iter()
+            .find(|m| m.name() == Some(name))
     });
-    fit_dock_to_screen(screens, width, height, pos)
+    // Keep the saved monitor and offsets intact through temporary disconnects.
+    let offset = saved
+        .as_ref()
+        .and(settings.dock_widget_x.zip(settings.dock_widget_y));
+    let monitor = saved.or_else(|| app.primary_monitor().ok().flatten())?;
+    Some(dock_geometry(
+        (monitor.position().x, monitor.position().y),
+        (monitor.size().width, monitor.size().height),
+        monitor.scale_factor(),
+        size,
+        offset,
+        settings.dock_widget_orientation == "vertical",
+    ))
 }
 
-fn fit_dock_to_screen(
-    screens: impl Iterator<Item = (f64, f64, f64, f64)>,
-    width: f64, height: f64, pos: (f64, f64),
-) -> (f64, f64) {
-    // Choose the smallest displacement that fits the entire strip on a real monitor.
-    screens.map(|(x, y, w, h)| {
-        (pos.0.clamp(x, x + (w - width).max(0.0)),
-         pos.1.clamp(y, y + (h - height).max(0.0)))
-    }).min_by(|a, b| {
-        let distance = |p: &(f64, f64)| (p.0 - pos.0).hypot(p.1 - pos.1);
-        distance(a).total_cmp(&distance(b))
-    }).unwrap_or(pos)
+#[cfg(windows)]
+fn save_dock_position(win: &WebviewWindow, state: &AppStateHandle) {
+    let (Ok(pos), Ok(Some(monitor))) = (win.outer_position(), win.current_monitor()) else {
+        return;
+    };
+    if (pos.x, pos.y) == (-32000, -32000) || win.is_minimized().unwrap_or(true) {
+        return;
+    }
+    let scale = monitor.scale_factor();
+    let x = ((pos.x - monitor.position().x) as f64 / scale).round() as i32;
+    let y = ((pos.y - monitor.position().y) as f64 / scale).round() as i32;
+    let _io = state.settings_io_lock.lock().unwrap();
+    let mut next = state.inner.0.lock().unwrap().settings.clone();
+    if next.dock_widget_locked || !next.dock_widget_enabled {
+        return;
+    }
+    next.dock_widget_monitor = monitor.name().cloned();
+    next.dock_widget_x = Some(x);
+    next.dock_widget_y = Some(y);
+    if storage::save_settings(&next).is_ok() {
+        state.inner.0.lock().unwrap().settings = next;
+    }
 }
 
-fn sync_dock_widget_window(app: &AppHandle, state: &AppStateHandle) {
-    let app_clone = app.clone();
-    let state_clone = state.clone();
-    run_toast_op_on_main_thread(app, move || {
-        // Resolve the latest state at execution time, including queued refreshes.
-        let (payload, enabled, saved_pos) = build_dock_widget_payload(&state_clone);
-        if !enabled {
-            *state_clone.dock_size.lock().unwrap() = None;
-            if let Some(existing) = app_clone.get_webview_window(DOCK_WIDGET_WINDOW_LABEL) {
-                let _ = existing.hide();
+#[cfg(windows)]
+fn dock_drag_button_down() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+    const SM_SWAPBUTTON: i32 = 23;
+    // Tao posts WM_NCLBUTTONDOWN asynchronously. Only check the primary
+    // mouse button during an explicit drag, never on passive window moves.
+    unsafe {
+        let primary = if GetSystemMetrics(SM_SWAPBUTTON) == 0 {
+            1
+        } else {
+            2
+        };
+        GetAsyncKeyState(primary) < 0
+    }
+}
+
+#[cfg(windows)]
+fn sync_dock_widget_window(
+    app: &AppHandle,
+    state: &AppStateHandle,
+    previous: &mut Option<DockWidgetPayload>,
+) -> bool {
+    use std::sync::atomic::Ordering;
+    let existing = app.get_webview_window(DOCK_WIDGET_WINDOW_LABEL);
+    if state.dock_dragging.load(Ordering::Acquire) {
+        if dock_drag_button_down() {
+            return true;
+        }
+        if state.dock_dragging.swap(false, Ordering::AcqRel) {
+            if let Some(win) = &existing {
+                save_dock_position(win, state);
             }
-            return;
         }
-
-        let tile_count = payload.items.len() + usize::from(payload.today_tokens_label.is_some());
-        let (width, height) = dock_widget_size_for(tile_count, &payload.orientation);
-        *state_clone.dock_size.lock().unwrap() = Some((width, height));
-        let raw_target = saved_pos.map(|(x,y)| (x as f64, y as f64))
-            .or_else(|| *state_clone.dock_anchor.lock().unwrap())
-            .unwrap_or_else(|| default_dock_widget_logical_pos(&app_clone, width, height, &payload.orientation));
-        *state_clone.dock_anchor.lock().unwrap() = Some(raw_target);
-        let target_pos = clamp_dock_logical_pos(&app_clone, width, height, raw_target);
-        if let Some(existing) = app_clone.get_webview_window(DOCK_WIDGET_WINDOW_LABEL) {
-            let _ = existing.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
-                width,
-                height,
-            )));
-            let _ = existing.set_position(tauri::Position::Logical(
-                tauri::LogicalPosition::new(target_pos.0, target_pos.1),
-            ));
-            let _ = existing.set_always_on_top(true);
-            let _ = existing.show();
-            #[cfg(windows)]
-            force_raise_topmost(&existing);
-            let failed = app_clone.emit_to(DOCK_WIDGET_WINDOW_LABEL, "dock-widget-update", &payload).is_err();
-            state_clone.dock_retry.store(failed, std::sync::atomic::Ordering::Relaxed);
-            return;
+    }
+    let (payload, enabled) = build_dock_widget_payload(state);
+    if !enabled {
+        if let Some(win) = existing {
+            let _ = win.hide();
         }
-
-        let builder = WebviewWindowBuilder::new(
-            &app_clone,
-            DOCK_WIDGET_WINDOW_LABEL,
-            WebviewUrl::App("dock.html".into()),
-        )
-        .title("VibeBar Dock")
-        .inner_size(width, height)
-        .position(target_pos.0, target_pos.1)
-        .resizable(false)
-        .decorations(false)
-        .transparent(true)
-        .shadow(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .focused(false)
-        .visible(true);
-
-        if let Ok(win) = builder.build() {
-            let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(
-                target_pos.0,
-                target_pos.1,
-            )));
-            let _ = win.set_always_on_top(true);
-            #[cfg(windows)]
-            force_raise_topmost(&win);
-            let state_for_events = state_clone.clone();
-            let app_for_events = app_clone.clone();
-            let win_for_events = win.clone();
-            win.on_window_event(move |event| match event {
-                WindowEvent::Moved(pos) => {
-                    if pos.x <= -10000 || pos.y <= -10000 {
-                        return;
-                    }
-                    let last_drag = DOCK_WIDGET_LAST_DRAG_MS
-                        .load(std::sync::atomic::Ordering::Relaxed);
-                    if dock_now_ms().saturating_sub(last_drag) > 6_000 {
-                        return;
-                    }
-                    let scale = win_for_events.scale_factor().unwrap_or(1.0).max(0.5);
-                    let lx = (pos.x as f64 / scale).round() as i32;
-                    let ly = (pos.y as f64 / scale).round() as i32;
-                    let _io_guard = state_for_events.settings_io_lock.lock().unwrap();
-                    let updated = {
-                        let mut guard = state_for_events.inner.0.lock().unwrap();
-                        if guard.settings.dock_widget_locked
-                            || (guard.settings.dock_widget_x == Some(lx)
-                                && guard.settings.dock_widget_y == Some(ly))
-                        {
-                            None
-                        } else {
-                            guard.settings.dock_widget_x = Some(lx);
-                            guard.settings.dock_widget_y = Some(ly);
-                            Some(guard.settings.clone())
-                        }
-                    };
-                    if let Some(clean) = updated {
-                        let _ = storage::save_settings(&clean);
-                    }
-                }
-                WindowEvent::ScaleFactorChanged { .. } => {
-                    sync_dock_widget_window(&app_for_events, &state_for_events);
-                }
-                WindowEvent::CloseRequested { api, .. } => {
-                    api.prevent_close();
-                    let _ = win_for_events.hide();
-                }
-                _ => {}
-            });
-            let failed = app_clone.emit_to(DOCK_WIDGET_WINDOW_LABEL, "dock-widget-update", &payload).is_err();
-            state_clone.dock_retry.store(failed, std::sync::atomic::Ordering::Relaxed);
+        *previous = None;
+        return false;
+    }
+    let count = payload.items.len() + usize::from(payload.today_tokens_label.is_some());
+    let size = dock_widget_size_for(count, &payload.orientation);
+    let settings = state.inner.0.lock().unwrap().settings.clone();
+    let Some(((x, y), (width, height))) = dock_target(app, &settings, size) else {
+        return true;
+    };
+    let win = match existing {
+        Some(win) => win,
+        None => {
+            *previous = None;
+            let Ok(win) = WebviewWindowBuilder::new(
+                app,
+                DOCK_WIDGET_WINDOW_LABEL,
+                WebviewUrl::App("dock.html".into()),
+            )
+            .title("VibeBar Dock")
+            .inner_size(size.0, size.1)
+            .resizable(false)
+            .minimizable(false)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .focused(false)
+            .visible(false)
+            .build() else {
+                return true;
+            };
+            win
         }
-    });
+    };
+    if state.dock_dragging.load(Ordering::Acquire) {
+        return true;
+    }
+    if win.is_minimized().unwrap_or(false) {
+        let _ = win.unminimize();
+    }
+    let target = PhysicalPosition::new(x, y);
+    let dimensions = tauri::PhysicalSize::new(width, height);
+    if win.outer_position().ok() != Some(target) {
+        let _ = win.set_position(target);
+    }
+    if win.inner_size().ok() != Some(dimensions) {
+        let _ = win.set_size(dimensions);
+    }
+    if !win.is_visible().unwrap_or(false) {
+        let _ = win.show();
+    }
+    force_raise_topmost(&win);
+    if previous.as_ref() != Some(&payload)
+        && app
+            .emit_to(DOCK_WIDGET_WINDOW_LABEL, "dock-widget-update", &payload)
+            .is_ok()
+    {
+        *previous = Some(payload);
+    }
+    true
 }
 
 #[cfg(windows)]
@@ -2147,7 +2158,6 @@ fn force_raise_topmost(win: &tauri::WebviewWindow) {
     const SWP_NOSIZE: u32 = 0x0001;
     const SWP_NOMOVE: u32 = 0x0002;
     const SWP_NOACTIVATE: u32 = 0x0010;
-    const SWP_SHOWWINDOW: u32 = 0x0040;
     if let Ok(hwnd) = win.hwnd() {
         unsafe {
             SetWindowPos(
@@ -2157,62 +2167,31 @@ fn force_raise_topmost(win: &tauri::WebviewWindow) {
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
         }
     }
 }
 
 #[cfg(windows)]
-fn start_dock_widget_topmost_keeper(app: AppHandle, state: AppStateHandle) {
-    thread::spawn(move || loop {
-        thread::sleep(Duration::from_millis(1200));
-        {
-            let guard = state.inner.0.lock().unwrap();
-            if !guard.settings.dock_widget_enabled {
-                continue;
+fn start_dock_widget_worker(app: AppHandle, state: AppStateHandle) {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let _ = state.dock_wake.set(tx);
+    // WebView2 window creation must not run in a synchronous IPC or event
+    // callback. Serialize creation, drag completion and topmost checks here.
+    thread::spawn(move || {
+        let mut previous = None;
+        loop {
+            let active = sync_dock_widget_window(&app, &state, &mut previous);
+            if active {
+                let dragging = state
+                    .dock_dragging
+                    .load(std::sync::atomic::Ordering::Acquire);
+                let _ = rx.recv_timeout(Duration::from_millis(if dragging { 50 } else { 1200 }));
+            } else if rx.recv().is_err() {
+                break;
             }
         }
-        let app_for_main = app.clone();
-        let current = state.clone();
-        run_toast_op_on_main_thread(&app, move || {
-            let Some((w, h)) = *current.dock_size.lock().unwrap() else {
-                return;
-            };
-            let Some(win) = app_for_main.get_webview_window(DOCK_WIDGET_WINDOW_LABEL) else {
-                sync_dock_widget_window(&app_for_main, &current);
-                return;
-            };
-            let last_drag = DOCK_WIDGET_LAST_DRAG_MS.load(std::sync::atomic::Ordering::Relaxed);
-            if dock_now_ms().saturating_sub(last_drag) < 2_000 {
-                return;
-            }
-            let saved = {
-                let guard = current.inner.0.lock().unwrap();
-                let settings = &guard.settings;
-                if !settings.dock_widget_enabled || (!settings.show_tray_title && !settings.show_tray_tokens) {
-                    return;
-                }
-                settings.dock_widget_x.zip(settings.dock_widget_y)
-            };
-            let anchor = saved.map(|(x,y)| (x as f64,y as f64))
-                .or_else(|| *current.dock_anchor.lock().unwrap()).unwrap_or_default();
-            let target = clamp_dock_logical_pos(&app_for_main, w, h, anchor);
-            let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
-            let aligned = win.outer_position().is_ok_and(|p| {
-                (p.x as f64 / scale - target.0).abs() <= 3.0 &&
-                (p.y as f64 / scale - target.1).abs() <= 3.0
-            });
-            let sized = win.inner_size().is_ok_and(|s| {
-                (s.width as f64 / scale - w).abs() <= 1.0 &&
-                (s.height as f64 / scale - h).abs() <= 1.0
-            });
-            if !aligned || !sized || !win.is_visible().unwrap_or(false) || current.dock_retry.load(std::sync::atomic::Ordering::Relaxed) {
-                sync_dock_widget_window(&app_for_main, &current);
-            } else {
-                force_raise_topmost(&win);
-            }
-        });
     });
 }
 
@@ -2223,13 +2202,24 @@ fn get_dock_widget_payload(state: State<'_, AppStateHandle>) -> DockWidgetPayloa
 
 #[tauri::command]
 fn dock_widget_start_drag(app: AppHandle, state: State<'_, AppStateHandle>) -> Result<(), String> {
-    if state.inner.0.lock().unwrap().settings.dock_widget_locked {
-        return Ok(());
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::Ordering;
+        let settings = state.inner.0.lock().unwrap().settings.clone();
+        if settings.dock_widget_enabled && !settings.dock_widget_locked {
+            if let Some(win) = app.get_webview_window(DOCK_WIDGET_WINDOW_LABEL) {
+                if !state.dock_dragging.swap(true, Ordering::AcqRel) {
+                    if let Err(err) = win.start_dragging() {
+                        state.dock_dragging.store(false, Ordering::Release);
+                        return Err(err.to_string());
+                    }
+                    state.request_dock_sync();
+                }
+            }
+        }
     }
-    DOCK_WIDGET_LAST_DRAG_MS.store(dock_now_ms(), std::sync::atomic::Ordering::Relaxed);
-    if let Some(win) = app.get_webview_window(DOCK_WIDGET_WINDOW_LABEL) {
-        win.start_dragging().map_err(|e| e.to_string())?;
-    }
+    #[cfg(not(windows))]
+    let _ = (app, state);
     Ok(())
 }
 
@@ -2240,21 +2230,9 @@ fn dock_widget_toggle_main(
     provider: Option<String>,
 ) -> Result<(), String> {
     if let Some(raw) = provider {
-        let normalized = storage::normalize_provider(&raw);
-        let _io_guard = state.settings_io_lock.lock().unwrap();
-        let updated = {
-            let mut guard = state.inner.0.lock().unwrap();
-            if guard.settings.active_provider != normalized {
-                guard.settings.active_provider = normalized.to_string();
-                Some(guard.settings.clone())
-            } else {
-                None
-            }
-        };
-        if let Some(clean) = updated {
-            let _ = storage::save_settings(&clean);
-        }
-        emit_state(&app, &state);
+        set_active_provider(app.clone(), state.clone(), raw)?;
+        app.emit_to("main", "navigate-view", "overview")
+            .map_err(|e| e.to_string())?;
     }
     reveal_main_window(&app, &state, true, None);
     Ok(())
@@ -2262,22 +2240,24 @@ fn dock_widget_toggle_main(
 
 #[tauri::command]
 fn reset_dock_widget_position(
-    app: AppHandle,
     state: State<'_, AppStateHandle>,
 ) -> Result<AppStateSnapshot, String> {
     {
         let _io_guard = state.settings_io_lock.lock().unwrap();
-        let clean = {
-            let mut guard = state.inner.0.lock().unwrap();
-            guard.settings.dock_widget_x = None;
-            guard.settings.dock_widget_y = None;
-            guard.settings.clone()
-        };
+        let mut clean = state.inner.0.lock().unwrap().settings.clone();
+        clean.dock_widget_monitor = None;
+        clean.dock_widget_x = None;
+        clean.dock_widget_y = None;
         storage::save_settings(&clean)?;
+        state.inner.0.lock().unwrap().settings = clean;
     }
-    *state.dock_anchor.lock().unwrap() = None;
-    DOCK_WIDGET_LAST_DRAG_MS.store(0, std::sync::atomic::Ordering::Relaxed);
-    sync_dock_widget_window(&app, &state);
+    #[cfg(windows)]
+    {
+        state
+            .dock_dragging
+            .store(false, std::sync::atomic::Ordering::Release);
+        state.request_dock_sync();
+    }
     Ok(state.snapshot(true))
 }
 
@@ -4290,14 +4270,13 @@ fn start_low_freq_scheduler(app: AppHandle, state: AppStateHandle) {
 }
 
 #[tauri::command]
-fn get_state(app: AppHandle, state: State<'_, AppStateHandle>) -> AppStateSnapshot {
+fn get_state(state: State<'_, AppStateHandle>) -> AppStateSnapshot {
     if let Ok(actual) = autostart::is_enabled() {
         state.inner.0.lock().unwrap().launch_at_login = actual;
     }
     let view = state.view();
-    if cfg!(windows) {
-        sync_dock_widget_window(&app, state.inner());
-    }
+    #[cfg(windows)]
+    state.request_dock_sync();
     view
 }
 
@@ -4458,6 +4437,7 @@ async fn update_settings(
         let previous = state.inner.0.lock().unwrap().settings.clone();
         let clean = if let Some(mut full) = settings {
             // Only native dragging and the explicit reset command own coordinates.
+            full.dock_widget_monitor = previous.dock_widget_monitor.clone();
             full.dock_widget_x = previous.dock_widget_x;
             full.dock_widget_y = previous.dock_widget_y;
             full.sanitize()
@@ -4568,6 +4548,7 @@ async fn update_settings(
                 },
                 dock_widget_enabled: dock_widget_enabled.unwrap_or(current.dock_widget_enabled),
                 dock_widget_locked: dock_widget_locked.unwrap_or(current.dock_widget_locked),
+                dock_widget_monitor: current.dock_widget_monitor,
                 dock_widget_x: current.dock_widget_x,
                 dock_widget_y: current.dock_widget_y,
                 dock_widget_orientation: dock_widget_orientation
@@ -4589,7 +4570,7 @@ async fn update_settings(
                 }
             }
             drop(_io_guard);
-            sync_dock_widget_window(&app, state.inner());
+            state.request_dock_sync();
             if wake {
                 state.inner.1.notify_all();
             }
@@ -5962,7 +5943,7 @@ pub fn run() {
             doubaowork_quota::start_watcher();
             start_tray_token_watcher(app.handle().clone(), shared.clone(), token_index_setup.clone());
             #[cfg(windows)]
-            start_dock_widget_topmost_keeper(app.handle().clone(), shared.clone());
+            start_dock_widget_worker(app.handle().clone(), shared.clone());
 
             // Gentle background warmup for request-metrics SQLite index after initial launch settles
             // so opening the Requests tab for the first time responds immediately from warm cache.
@@ -6962,10 +6943,35 @@ mod tests {
     }
 
     #[test]
-    fn dock_keeps_entire_strip_on_nearest_screen() {
-        let screens = [(-1920., 0., 1920., 1080.), (0., 0., 1280., 720.)];
-        assert_eq!(fit_dock_to_screen(screens.into_iter(), 230., 44., (800., 930.)), (800., 676.));
-        assert_eq!(fit_dock_to_screen(screens.into_iter(), 48., 188., (-1500., 50.)), (-1500., 50.));
+    fn dock_scales_offsets_relative_to_monitor_and_clamps_edges() {
+        let size = (230., 44.);
+        assert_eq!(
+            dock_geometry((0, 0), (1280, 720), 1., size, Some((800, 930)), false),
+            ((800, 676), (230, 44))
+        );
+        assert_eq!(
+            dock_geometry((1920, 0), (3840, 2160), 2., size, Some((140, 30)), false),
+            ((2200, 60), (460, 88))
+        );
+        assert_eq!(
+            dock_geometry((-1920, 0), (1920, 1080), 1.5, size, Some((140, 30)), false),
+            ((-1710, 45), (345, 66))
+        );
+        assert_eq!(
+            dock_geometry((0, 0), (100, 32), 2., size, None, true),
+            ((0, 0), (100, 32))
+        );
+    }
+
+    #[test]
+    fn dock_requires_opt_in_after_upgrade() {
+        let mut old = serde_json::to_value(AppSettings::default()).unwrap();
+        old.as_object_mut()
+            .unwrap()
+            .retain(|key, _| !key.starts_with("dock_widget_"));
+        let migrated: AppSettings = serde_json::from_value(old).unwrap();
+        assert!(!migrated.dock_widget_enabled);
+        assert!(!AppSettings::default().dock_widget_enabled);
     }
 
     #[cfg(windows)]
@@ -6982,22 +6988,31 @@ mod tests {
     }
 
     #[test]
-    fn dock_widget_helpers_format_compact_reset_and_sizes() {
-        let snap = make_snap(PROVIDER_ANTIGRAVITY, "GEMINI MODELS", Some(80.0), Some(95.0));
-        assert_eq!(
-            compact_resets_in_for_snapshot(PROVIDER_ANTIGRAVITY, &snap, "weekly").as_deref(),
-            Some("2d")
-        );
-        assert_eq!(
-            compact_resets_in_for_snapshot(PROVIDER_ANTIGRAVITY, &snap, "session").as_deref(),
-            Some("2h")
-        );
+    fn dock_uses_same_quota_and_reset_window_even_with_empty_primary_group() {
+        let mut snap = make_snap(PROVIDER_ANTIGRAVITY, "GEMINI MODELS", None, None);
+        snap.groups
+            .extend(make_snap(PROVIDER_ANTIGRAVITY, "Other", Some(80.0), Some(95.0)).groups);
+        for (metric, expected) in [("session", "2h"), ("lowest", "2h"), ("weekly", "2d")] {
+            let (_, window) =
+                tray_render::select_quota_window_for_snapshot(PROVIDER_ANTIGRAVITY, &snap, metric)
+                    .unwrap();
+            assert_eq!(window.resets_in.as_deref(), Some(expected));
+        }
+        let count = storage::QUOTA_TRAY_PROVIDERS.len() + 1;
+        assert_eq!(dock_widget_size_for(count, "vertical"), (48., 572.));
+        assert_eq!(dock_widget_size_for(count, "horizontal"), (752., 44.));
         let (hw, hh) = dock_widget_size_for(3, "horizontal");
         let (vw, vh) = dock_widget_size_for(3, "vertical");
         assert!(hw > hh);
         assert_eq!(vw, 48.0);
         assert!(vh > vw);
-        assert_eq!(storage::normalize_dock_widget_orientation("VERTICAL"), "vertical");
-        assert_eq!(storage::normalize_dock_widget_orientation("bogus"), "horizontal");
+        assert_eq!(
+            storage::normalize_dock_widget_orientation("VERTICAL"),
+            "vertical"
+        );
+        assert_eq!(
+            storage::normalize_dock_widget_orientation("bogus"),
+            "horizontal"
+        );
     }
 }

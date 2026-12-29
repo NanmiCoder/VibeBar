@@ -46,6 +46,8 @@ body {
   align-items: center;
   justify-content: flex-start;
   cursor: grab;
+  overflow: auto;
+  scrollbar-width: none;
 }
 
 .dock-root[data-orientation="vertical"] {
@@ -73,6 +75,7 @@ body {
   align-items: center;
   justify-content: center;
   cursor: inherit;
+  flex-shrink: 0;
   transition: background-color 120ms ease;
 }
 
@@ -86,7 +89,7 @@ body {
 .dock-root[data-orientation="horizontal"] .dock-tile {
   height: 36px;
   flex-direction: row;
-  padding: 2px 5px;
+  padding: 2px 3px;
   gap: 5px;
 }
 
@@ -187,6 +190,7 @@ body {
   font-size: 11px;
 }
 
+.dock-tile.is-stale .dock-pct,
 .dock-pct.is-muted {
   color: var(--dock-muted);
 }

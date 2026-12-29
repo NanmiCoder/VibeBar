@@ -1290,7 +1290,7 @@
       settingsGroupTrayQuota: "额度显示",
       settingsGroupTrayTokens: "今日 Token",
       settingsGroupDockWidget: "任务栏悬浮条",
-      settingsDockWidgetEnabled: "显示悬浮周额度条",
+      settingsDockWidgetEnabled: "显示额度悬浮条",
       settingsDockWidgetEnabledSub: "透明置顶圆环表盘小条，实时显示所选渠道的剩余额度与重置倒计时，可直接拖入任务栏空白区。",
       settingsDockWidgetOrientation: "排列方向",
       settingsDockWidgetOrientationSub: "默认横排适配底部任务栏，竖排适配左侧/右侧任务栏。",
@@ -2701,6 +2701,7 @@
       pct,
       low: pct <= 35,
       isApi: false,
+      window: win,
       windowKind: quotaHistoryKind(pState.provider, weeklyPct != null ? "weekly" : "five_hour", win),
     };
   }
@@ -3334,16 +3335,9 @@
           subEl.textContent = dict.sidebarUncheckedSub;
         }
 
-        if (!staleQuota && !refreshing && pState?.snapshot?.groups?.length) {
-          const primaryGroup =
-            pState.snapshot.groups.find((g) => g.weekly || g.five_hour) || pState.snapshot.groups[0];
-          const win = primaryGroup?.weekly || primaryGroup?.five_hour;
-          const rawReset = String(win?.resets_in || "").trim()
-            || String(win?.status_text || "").trim().replace(/^(?:Refreshes|Resets)\s+in\s+/i, "");
-          const compactReset = rawReset.split(/\s+/).slice(0, 2).join("");
-          if (compactReset && compactReset.length <= 10 && !subEl.textContent.includes(compactReset)) {
-            subEl.textContent = `${subEl.textContent} · ${compactReset}`;
-          }
+        if (summary?.window && !staleQuota && !refreshing && !pState.snapshot.cached) {
+          const reset = window.compactQuotaReset(summary.window, pState.snapshot.fetched_at);
+          if (reset) subEl.textContent += " · " + reset;
         }
       }
 
@@ -6576,9 +6570,7 @@
     const hasLiveTokens = typeof rawTodayTokens === "number";
     const tokenText = hasLiveTokens
       ? formatTokens(rawTodayTokens)
-      : state.lang === "zh"
-        ? "120万"
-        : "1.2M";
+      : IS_WINDOWS ? "—" : state.lang === "zh" ? "120万" : "1.2M";
 
     const parts = [];
     if (IS_WINDOWS) {
@@ -6594,23 +6586,15 @@
           });
         }
       }
-      const sampleFallback = {
-        antigravity: { pct: 95, reset: "3d21h" },
-        codex: { pct: 62, reset: "4d1h" },
-        claude: { pct: 78, reset: "1d12h" },
-        opencode: { pct: 41, reset: "1d4h" },
-      };
       const extraWinCount = Math.max(0, winProvs.length - 4);
       winProvs.slice(0, 4).forEach((pid) => {
         const meta = getProviderMeta(pid);
         const q = selectTrayPreviewQuota(pid, view, trayMetric);
-        const parsedPct = parseInt(String(q.value || ""), 10);
-        const hasReal = !q.placeholder && !Number.isNaN(parsedPct);
-        const pctNum = hasReal ? parsedPct : (sampleFallback[pid]?.pct ?? 75);
-        const win = q.window;
-        const rawReset = String(win?.resets_in || "").trim()
-          || String(win?.status_text || "").trim().replace(/^(?:Refreshes|Resets)\s+in\s+/i, "");
-        const resetTxt = (rawReset.split(/\s+/).slice(0, 2).join("")) || (hasReal ? "" : (sampleFallback[pid]?.reset || ""));
+        const provider = getProviderState(view, pid);
+        const stale = provider?.snapshot?.cached || provider?.last_error || isProviderQuotaStale(provider);
+        const pctNum = q.placeholder || stale ? 0 : parseInt(q.value, 10);
+        const resetTxt = stale ? "" : window.compactQuotaReset(q.window, provider?.snapshot?.fetched_at);
+        const pctText = stale && !q.placeholder ? q.value + " · " + t().kpiStale : q.value;
         const barColor = pctNum >= 50 ? "#16a34a" : pctNum >= 20 ? "#d97706" : "#dc2626";
         const c = 2 * Math.PI * 11;
         const arc = c * 0.78;
@@ -6625,7 +6609,7 @@
               `<img src="${escapeHtml(meta.iconSrc)}" width="12" height="12" alt="" style="position:absolute;" />` +
             `</span>` +
             `<span style="display:inline-flex;flex-direction:column;align-items:flex-start;line-height:1;">` +
-              `<span style="font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;">${pctNum}%</span>` +
+              `<span style="font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;">${escapeHtml(pctText)}</span>` +
               (resetTxt ? `<span style="font-size:8.5px;font-weight:600;color:var(--ink-3);margin-top:2px;">${escapeHtml(resetTxt)}</span>` : "") +
             `</span>` +
           `</span>`
@@ -6821,7 +6805,7 @@
     const dockSectionEl = $("dock-widget-settings-section");
     if (dockSectionEl) dockSectionEl.classList.toggle("hidden", !IS_WINDOWS);
     const dockEnabledSwitch = $("opt-dock-widget-enabled");
-    if (dockEnabledSwitch) dockEnabledSwitch.checked = s.dock_widget_enabled !== false;
+    if (dockEnabledSwitch) dockEnabledSwitch.checked = Boolean(s.dock_widget_enabled);
     const dockLockedSwitch = $("opt-dock-widget-locked");
     if (dockLockedSwitch) dockLockedSwitch.checked = Boolean(s.dock_widget_locked);
     const dockOrientation = s.dock_widget_orientation === "vertical" ? "vertical" : "horizontal";
@@ -11456,6 +11440,10 @@
       if (!document.hidden && state.view) {
         renderStatusbar(state.view);
         refreshStaleRelativeTimes(state.view);
+        renderProviderRibbon(state.view);
+        if (IS_WINDOWS && state.activeView === "settings" && state.settingsTab === "menubar") {
+          renderTrayPreview(state.view);
+        }
         checkQuotaHistoryDay();
       }
     }, 30_000);
