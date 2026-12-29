@@ -267,10 +267,10 @@ Download from [GitHub Releases](https://github.com/NanmiCoder/VibeBar/releases/l
 
 ### Linux installation
 
-Choose one package from the release. These examples use `0.1.20`. Substitute the filename you downloaded.
+Choose one package from the release. These examples use `0.1.21`. Substitute the filename you downloaded.
 
-- **Ubuntu and Debian** users can run `sudo apt install ./VibeBar_0.1.20_amd64.deb` in the download directory and open VibeBar from the application menu. Installing a deb update may require administrator approval.
-- **AppImage** users can move the file to a permanent writable directory, run `chmod +x VibeBar_0.1.20_amd64.AppImage`, then double-click it. If the system reports a missing `libfuse.so.2`, install the distribution’s FUSE 2 compatibility library.
+- **Ubuntu and Debian** users can run `sudo apt install ./VibeBar_0.1.21_amd64.deb` in the download directory and open VibeBar from the application menu. Installing a deb update may require administrator approval.
+- **AppImage** users can move the file to a permanent writable directory, run `chmod +x VibeBar_0.1.21_amd64.AppImage`, then double-click it. If the system reports a missing `libfuse.so.2`, install the distribution’s FUSE 2 compatibility library.
 - **Updates** use the system authorization dialog for verified deb packages. Cancelling stops installation. If `pkexec` is unavailable for deb updates or you run an extracted `AppRun`, Settings still reports new releases and links to the download page.
 - **System tray** support uses StatusNotifierItem. Click the icon to bring up the window or use its menu for quotas, today's tokens and refresh actions. Some GNOME desktops need the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/). Without a tray, closing minimizes VibeBar to the taskbar. Relaunching brings back the existing window. Use Quit App in Settings to exit.
 - **Desktop integration** uses the session PATH with fallbacks for common CLI installations. Set a custom CLI path in Settings if needed. Updates support session proxy variables and a custom proxy. To copy a share image, install `wl-clipboard` (Wayland) or `xclip` (X11), or save the PNG instead. Replay video export depends on WebKitGTK and available codecs.

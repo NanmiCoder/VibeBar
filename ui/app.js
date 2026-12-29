@@ -7938,7 +7938,7 @@
     const s = view?.settings || {};
     const u = state.updateStatus;
 
-    const curVer = u?.current_version || "0.1.20";
+    const curVer = u?.current_version || "0.1.21";
     const versionBadge = $("badge-update-version");
     const hasAvailableVersion = !!u?.available_version;
     const hasUpdate =
