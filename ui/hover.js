@@ -43,6 +43,7 @@
 
   const PROVIDER_ICONS = {
     antigravity: "./icons/antigravity-color.svg",
+    geminiweb: "./icons/gemini-color.svg",
     codex: "./icons/codex-color.svg",
     claude: "./icons/claude-color.svg",
     grok: "./icons/grok-color.svg",
@@ -61,6 +62,7 @@
 
   const SHORT_NAMES = {
     antigravity: "Agy",
+    geminiweb: "Gemini",
     codex: "Codex",
     claude: "Claude",
     grok: "Grok",

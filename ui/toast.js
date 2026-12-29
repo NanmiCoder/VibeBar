@@ -65,6 +65,7 @@
 
   const PROVIDER_NAMES = {
     antigravity: "Antigravity",
+    geminiweb: "Gemini App",
     codex: "Codex",
     claude: "Claude Code",
     grok: "Grok",

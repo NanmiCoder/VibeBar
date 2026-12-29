@@ -7139,3 +7139,17 @@ html[data-theme="dark"] .req-model-select {
     white-space: normal;
   }
 }
+
+.quota-only {
+  margin: auto;
+  max-width: 330px;
+  padding: 22px;
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.quota-only strong { font-size: 18px; }
+.quota-only span { opacity: 0.78; }

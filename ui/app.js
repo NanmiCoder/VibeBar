@@ -4,6 +4,7 @@
 
   const PROVIDERS = [
     "antigravity",
+    "geminiweb",
     "codex",
     "claude",
     "grok",
@@ -19,6 +20,7 @@
     "opencode",
     "zcode",
   ];
+  const USAGE_PROVIDERS = PROVIDERS.filter((pid) => pid !== "geminiweb");
   const LOCAL_TOKEN_PROVIDERS = new Set([
     "codebuddy",
     "trae",
@@ -29,6 +31,7 @@
   ]);
   const QUOTA_TRAY_PROVIDERS = [
     "antigravity",
+    "geminiweb",
     "codex",
     "claude",
     "grok",
@@ -42,6 +45,7 @@
   // Monochrome template icons matching macOS native menu bar (`tray_render.rs`)
   const TRAY_PREVIEW_ICONS = {
     vibebar: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" aria-hidden="true"><path d="M5.6 17.8a8.5 8.5 0 1 1 12.8 0" stroke="currentColor" stroke-width="3.2" stroke-linecap="butt"/><circle cx="12" cy="12" r="2.7" fill="currentColor"/></svg>`,
+    geminiweb: `<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 2C12 7.5 16.5 12 22 12C16.5 12 12 16.5 12 22C12 16.5 7.5 12 2 12C7.5 12 12 7.5 12 2Z" fill="currentColor"/></svg>`,
     antigravity: `<svg viewBox="-1 -1 26 26" width="15" height="15" aria-hidden="true"><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="currentColor"/></svg>`,
     codex: `<svg viewBox="1.6 1.6 20.8 20.8" width="15" height="15" aria-hidden="true"><path d="M9.064 3.344a4.578 4.578 0 012.285-.312c1 .115 1.891.54 2.673 1.275.01.01.024.017.037.021a.09.09 0 00.043 0 4.55 4.55 0 013.046.275l.047.022.116.057a4.581 4.581 0 012.188 2.399c.209.51.313 1.041.315 1.595a4.24 4.24 0 01-.134 1.223.123.123 0 00.03.115c.594.607.988 1.33 1.183 2.17.289 1.425-.007 2.71-.887 3.854l-.136.166a4.548 4.548 0 01-2.201 1.388.123.123 0 00-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838-1.187-.006-2.239-.44-3.157-1.302a.107.107 0 00-.105-.024c-.388.125-.78.143-1.204.138a4.441 4.441 0 01-1.945-.466 4.544 4.544 0 01-1.61-1.335c-.152-.202-.303-.392-.414-.617a5.81 5.81 0 01-.37-.961 4.582 4.582 0 01-.014-2.298.124.124 0 00.006-.056.085.085 0 00-.027-.048 4.467 4.467 0 01-1.034-1.651 3.896 3.896 0 01-.251-1.192 5.189 5.189 0 01.141-1.6c.337-1.112.982-1.985 1.933-2.618.212-.141.413-.251.601-.33.215-.089.43-.164.646-.227a.098.098 0 00.065-.066 4.51 4.51 0 01.829-1.615 4.535 4.535 0 011.837-1.388zm3.482 10.565a.637.637 0 000 1.272h3.636a.637.637 0 100-1.272h-3.636zM8.462 9.23a.637.637 0 00-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 101.095.649l1.454-2.455a.636.636 0 00.005-.64L8.462 9.23z" fill="currentColor" fill-rule="evenodd"/></svg>`,
     claude: `<svg viewBox="-0.8 -0.8 25.6 25.6" width="15" height="15" aria-hidden="true"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z" fill="currentColor" fill-rule="nonzero"/></svg>`,
@@ -190,6 +194,22 @@
       dotId: "cli-dot-minimax",
       statusId: "cli-status-minimax",
       installBtnId: "cli-install-minimax",
+    },
+    geminiweb: {
+      id: "geminiweb",
+      name: "Gemini App",
+      shortName: "Gemini",
+      cliName: "Gemini Web",
+      desktop: true,
+      iconSrc: "./icons/gemini-color.svg",
+      engineBadge: "Gemini Web",
+      engineBadgeZh: "Gemini 网页",
+      poolsBadge: "GraphQL",
+      poolsBadgeZh: "网页额度查询",
+      logHint: "gemini.google.com/usage",
+      dotId: "cli-dot-geminiweb",
+      statusId: "cli-status-geminiweb",
+      installBtnId: "cli-install-geminiweb",
     },
     codebuddy: {
       id: "codebuddy",
@@ -474,6 +494,7 @@
       planTooltip: (cli, raw) => `Subscription tier (${cli}): ${raw}`,
       kpiFiveHour: {
         antigravity: "5-Hour Window",
+        geminiweb: "5-Hour Window",
         codex: "5-Hour Limit",
         claude: "Session (5H)",
         grok: "Session",
@@ -584,6 +605,12 @@
       cliNotFoundInstall: (name, loginCmd) =>
         `Zero-OAuth: install the official ${name} CLI and run \`${loginCmd}\` to sign in.`,
       installGuideBtn: "Install Guide",
+      geminiQuotaOnly: "Quota only",
+      geminiScope: "Gemini App reports 5-hour and weekly limits and reset times. Token usage, request metrics and local session analytics are unavailable.",
+      geminiWebSignInTitle: "Sign in to Google Gemini",
+      geminiWebSignInDesc:
+        "Sign in with Google in the VibeBar window, then close it when Usage limits appear. VibeBar checks your quotas using this web session.",
+      geminiWebSignInBtn: "Sign in with Google",
       installGuideTitle: (name) => `Open the official ${name} installation page`,
       installShortBtn: "Install",
       recheckCliBtn: "Re-check",
@@ -1064,6 +1091,7 @@
       planTooltip: (cli, raw) => `当前订阅套餐（${cli}）：${raw}`,
       kpiFiveHour: {
         antigravity: "5小时额度",
+        geminiweb: "5小时额度",
         codex: "5小时限额",
         claude: "当前会话",
         grok: "当前会话",
@@ -1174,6 +1202,12 @@
       cliNotFoundInstall: (name, loginCmd) =>
         `零 OAuth 架构：需先安装官方 ${name} CLI 并运行 \`${loginCmd}\` 登录后即可查询额度。`,
       installGuideBtn: "前往官网安装",
+      geminiQuotaOnly: "仅查询额度",
+      geminiScope: "Gemini App 仅显示 5 小时和每周额度及重置时间。不支持 Token 用量、请求统计和本地会话分析。",
+      geminiWebSignInTitle: "登录 Google Gemini",
+      geminiWebSignInDesc:
+        "在独立窗口登录 Google，看到额度页面后关闭窗口。VibeBar 将通过该网页会话查询额度。",
+      geminiWebSignInBtn: "登录 Google 账号",
       installGuideTitle: (name) => `打开 ${name} 官方安装页面`,
       installShortBtn: "安装",
       recheckCliBtn: "重新检测",
@@ -2231,6 +2265,7 @@
   }
 
   function getCliNotFoundGuidance(activePid, meta, dict) {
+    if (activePid === "geminiweb") return dict.geminiWebSignInDesc;
     if (meta.desktop) return dict.desktopGuide(meta.name);
     if (activePid === "antigravity") return dict.cliNotFoundAgy;
     if (activePid === "grok") return dict.cliNotFoundGrok;
@@ -2383,6 +2418,9 @@
   function getProviderState(view, providerId) {
     const pid = PROVIDERS.includes(providerId) ? providerId : "antigravity";
     const mapped = view?.providers?.[pid];
+    if (pid === "geminiweb" && mapped && !mapped.refreshing && isAuthRequiredError(mapped.last_error)) {
+      return { ...mapped, detected_path: null, snapshot: null, last_error: null };
+    }
     if (mapped) {
       return mapped;
     }
@@ -2715,7 +2753,7 @@
 
   function getEffectiveTokenSource() {
     if (state.tokenScope === "all") {
-      if (["all", "gemini", ...PROVIDERS].includes(state.tokenSource)) {
+      if (["all", "gemini", ...USAGE_PROVIDERS].includes(state.tokenSource)) {
         return state.tokenSource;
       }
       return "all";
@@ -3326,7 +3364,7 @@
         } else if (planInfo) {
           subEl.textContent = planInfo.label;
         } else if (!detected) {
-          subEl.textContent = getProviderMeta(pid).desktop ? dict.cliNotDetected : dict.sidebarNotInstalledSub;
+          subEl.textContent = pid === "geminiweb" ? dict.geminiWebSignInBtn : getProviderMeta(pid).desktop ? dict.cliNotDetected : dict.sidebarNotInstalledSub;
         } else if (summary) {
           subEl.textContent = summary.windowKind === "five_hour" ? dict.sidebarFiveHourSub
             : summary.windowKind === "weekly" || !summary.windowKind ? dict.sidebarWeeklySub
@@ -3768,6 +3806,7 @@
         </div>
       </div>
     `;
+    if (activePid === "geminiweb") $("inline-kpis").lastElementChild.remove();
   }
 
   function buildSegmentedGaugeSvg(pct, options = {}) {
@@ -4171,12 +4210,12 @@
               <path d="M5.6 7.5l2 1.8-2 1.8M9.5 11.1h2.8" stroke="#FF4522" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </span>
-          <span class="gauge-state-title">${escapeHtml(meta.desktop ? dict.desktopMissing(meta.name) : dict.cliNotFoundTitle(meta.name))}</span>
+          <span class="gauge-state-title">${escapeHtml(activePid === "geminiweb" ? dict.geminiWebSignInTitle : meta.desktop ? dict.desktopMissing(meta.name) : dict.cliNotFoundTitle(meta.name))}</span>
           <p class="gauge-empty-sub">${escapeHtml(guidance)}</p>
           ${buildCopyCmdButtonHtml(installCmd, dict)}
           <div class="gauge-state-actions">
-            <button type="button" class="pill-btn-dark pill-btn-sm pill-btn-icon" id="btn-inline-install" title="${escapeHtml(dict.installGuideTitle(meta.name))}">
-              <span>${escapeHtml(dict.installGuideBtn)}</span>
+            <button type="button" class="pill-btn-dark pill-btn-sm pill-btn-icon" id="btn-inline-install" title="${escapeHtml(activePid === "geminiweb" ? dict.geminiWebSignInBtn : dict.installGuideTitle(meta.name))}">
+              <span>${escapeHtml(activePid === "geminiweb" ? dict.geminiWebSignInBtn : dict.installGuideBtn)}</span>
               ${buildExternalArrowSvg(11)}
             </button>
             <button type="button" class="pill-btn-light pill-btn-sm ${showNotFoundFeedback ? "is-muted-feedback" : ""}" id="btn-inline-recheck" ${pState?.refreshing ? "disabled" : ""}>
@@ -4448,7 +4487,7 @@
     } else if (isLocalTokenOnlyMode(snap)) {
       badgeText = dict.obsidianLocalOnly;
     } else if (!pState?.detected_path) {
-      badgeText = dict.obsidianNotInstalled;
+      badgeText = activePid === "geminiweb" ? dict.geminiQuotaOnly : dict.obsidianNotInstalled;
     }
 
     const poolRows = groups.slice(0, 2).map((g) => {
@@ -4749,7 +4788,7 @@
 
     const collectBreakdown = (slice) => {
       if (src !== "all") return [];
-      const sums = [...PROVIDERS, "gemini"].map((id) => ({
+      const sums = [...USAGE_PROVIDERS, "gemini"].map((id) => ({
         label: formatSourceShortTag(id),
         value: slice.reduce((sum, d) => sum + (d[`${id}_tokens`] || 0), 0),
       })).filter((x) => x.value > 0);
@@ -5234,7 +5273,16 @@
     `;
   }
 
+  function renderQuotaOnly(card) {
+    card.innerHTML = `<div class="quota-only">
+      <img src="./icons/gemini-color.svg" width="34" height="34" alt="">
+      <strong>${escapeHtml(t().geminiQuotaOnly)}</strong>
+      <span>${escapeHtml(t().geminiScope)}</span>
+    </div>`;
+  }
+
   function renderAnalyticsCard() {
+    if (getActiveProvider() === "geminiweb") return renderQuotaOnly($("analytics-card"));
     const dict = t();
     const card = $("analytics-card");
     const rangeData = getActiveRangeData();
@@ -6095,12 +6143,12 @@
             <span class="chip-muted">${escapeHtml(meta.cliName)}</span>
           </div>
           <div class="inline-state-box">
-            <span class="gauge-state-title">${escapeHtml(meta.desktop ? dict.desktopMissing(meta.name) : dict.cliNotFoundTitle(meta.name))}</span>
+            <span class="gauge-state-title">${escapeHtml(activePid === "geminiweb" ? dict.geminiWebSignInTitle : meta.desktop ? dict.desktopMissing(meta.name) : dict.cliNotFoundTitle(meta.name))}</span>
             <span>${escapeHtml(guidance)}</span>
             ${buildCopyCmdButtonHtml(installCmd, dict)}
             <div class="gauge-state-actions">
-              <button type="button" class="pill-btn-dark pill-btn-sm pill-btn-icon" id="btn-models-install" title="${escapeHtml(dict.installGuideTitle(meta.name))}">
-                <span>${escapeHtml(dict.installGuideBtn)}</span>
+              <button type="button" class="pill-btn-dark pill-btn-sm pill-btn-icon" id="btn-models-install" title="${escapeHtml(activePid === "geminiweb" ? dict.geminiWebSignInBtn : dict.installGuideTitle(meta.name))}">
+                <span>${escapeHtml(activePid === "geminiweb" ? dict.geminiWebSignInBtn : dict.installGuideBtn)}</span>
                 ${buildExternalArrowSvg(11)}
               </button>
               <button type="button" class="pill-btn-light pill-btn-sm ${showNotFoundFeedback ? "is-muted-feedback" : ""}" id="btn-models-recheck" ${pState?.refreshing ? "disabled" : ""}>
@@ -6230,6 +6278,10 @@
       }
     }
 
+    if (activePid === "geminiweb") {
+      state.lastLeaderRenderKey = "";
+      return renderQuotaOnly(leaderCard);
+    }
     // Right card: Top Models Leaderboard
     const rangeData = getActiveRangeData();
     const effectiveSrc = getEffectiveTokenSource();
@@ -6919,7 +6971,10 @@
         }
       }
       if (installBtn) {
-        if (pState?.detected_path) {
+        if (pid === "geminiweb") {
+          installBtn.textContent = dict.geminiWebSignInBtn;
+          installBtn.classList.remove("hidden");
+        } else if (pState?.detected_path) {
           installBtn.classList.add("hidden");
         } else {
           installBtn.innerHTML = `<span>${escapeHtml(dict.installShortBtn)}</span>${buildExternalArrowSvg(10)}`;
@@ -8389,10 +8444,10 @@
     state.heatmapScanProgress = {
       scan_id: 0,
       completed: 0,
-      total: PROVIDERS.length,
+      total: USAGE_PROVIDERS.length,
       provider: "",
       completed_providers: [],
-      active_providers: [...PROVIDERS],
+      active_providers: [...USAGE_PROVIDERS],
     };
     if (startedWithoutReport) {
       state.shareAnimStartMs = performance.now();
@@ -10032,6 +10087,7 @@
 
   function loadTokenRange180d(explicitProvider, options = {}) {
     const providerArg = explicitProvider || getActiveTokenProviderArg();
+    if (providerArg === "geminiweb") return Promise.resolve(null);
     const cached = state.token180dCache.get(providerArg);
     const isFresh = cached && Date.now() - cached.loadedAt < TOKEN_180D_TTL_MS;
     if (!options.force && isFresh) {
@@ -10109,6 +10165,7 @@
     const providerArg =
       explicitProvider ||
       (state.tokenScope === "all" ? "all" : getActiveProvider());
+    if (providerArg === "geminiweb") return Promise.resolve(null);
     if (state.tokenRange === "last_180d") {
       loadTokenRange180d(providerArg, {
         force: !!options.force,
@@ -10539,8 +10596,8 @@
         invoke,
         zh: state.lang === "zh",
         platform: IS_MAC ? "mac" : IS_WINDOWS ? "windows" : "other",
-        providers: PROVIDERS.map(getProviderMeta),
-        visible: getVisibleProviders(),
+        providers: USAGE_PROVIDERS.map(getProviderMeta),
+        visible: getVisibleProviders().filter((pid) => USAGE_PROVIDERS.includes(pid)),
       });
     });
 
@@ -11345,7 +11402,7 @@
 
     // Instant disk-cache hydration (~1ms) so cold restarts open straight into real charts
     try {
-      const cachedTokens = await invoke("get_cached_token_usage", {
+      const cachedTokens = initialProvider !== "geminiweb" && await invoke("get_cached_token_usage", {
         provider: initialProvider,
       });
       if (cachedTokens) {
@@ -11400,7 +11457,7 @@
 
     // Pre-warm other providers' cached token JSON from disk in the background so tab switches are instant
     for (const pid of [...PROVIDERS, "all"]) {
-      if (pid === initialProvider || state.tokenCache.has(pid)) continue;
+      if (pid === "geminiweb" || pid === initialProvider || state.tokenCache.has(pid)) continue;
       invoke("get_cached_token_usage", { provider: pid })
         .then((cached) => {
           if (cached && !state.tokenCache.has(pid)) {

@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use crate::pty_quota::{QuotaSnapshot, QuotaWindow};
 use crate::storage::{
     normalize_provider, normalize_theme, PROVIDER_ANTIGRAVITY, PROVIDER_CLAUDE, PROVIDER_CODEBUDDY,
-    PROVIDER_CODEX, PROVIDER_COMMANDCODE, PROVIDER_DOUBAOWORK, PROVIDER_GROK, PROVIDER_KIMI,
+    PROVIDER_CODEX, PROVIDER_COMMANDCODE, PROVIDER_DOUBAOWORK, PROVIDER_GEMINIWEB, PROVIDER_GROK,
+    PROVIDER_KIMI,
     PROVIDER_MINIMAX, PROVIDER_OPENCODE, PROVIDER_QODER, PROVIDER_TRAE, PROVIDER_WORKBUDDY,
     PROVIDER_ZCODE,
 };
@@ -404,6 +405,7 @@ impl AlertTracker {
             PROVIDER_COMMANDCODE => ("COMMAND CODE", "Command Code", QuotaWindowKind::Weekly),
             PROVIDER_WORKBUDDY => ("WORKBUDDY", "WorkBuddy", QuotaWindowKind::Weekly),
             PROVIDER_DOUBAOWORK => ("DOUBAO WORK", "Doubao Work", QuotaWindowKind::Weekly),
+            PROVIDER_GEMINIWEB => ("GEMINI APP", "Gemini App", QuotaWindowKind::Weekly),
             PROVIDER_OPENCODE => ("OPENCODE GO", "OpenCode Go", QuotaWindowKind::Weekly),
             PROVIDER_ZCODE => ("ZCODE", "ZCode", QuotaWindowKind::Weekly),
             _ => ("GEMINI MODELS", "Gemini", QuotaWindowKind::FiveHour),

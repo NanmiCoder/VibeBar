@@ -158,7 +158,7 @@ Choose **Year in review** in the sidebar, pick a year and sources, then select *
 
 ## How VibeBar Queries Each Provider
 
-VibeBar **never** sends HTTP requests to any AI provider and **never** reads your OS Keychain, API keys, or OAuth tokens. Live quota is queried strictly through each **unmodified official local CLI**, paired with **pure offline local log scanning** for token and cache-hit analytics:
+VibeBar uses the official local CLIs for CLI quotas and reads local logs for offline analytics. **Gemini App is an optional web exception.** Enable it under Settings → Visible Sources and sign in through the Google window. It shows 5-hour and weekly quota and reset times only. Token counts, request metrics and session analysis are unavailable. Gemini CLI logs remain separate.
 
 | Provider | Official CLI | Live Quota Query Method (Zero-OAuth) | Offline Local Token Log Source (Read-Only) |
 |---|---|---|---|
@@ -233,7 +233,7 @@ When Harness omits cache details, VibeBar keeps the model’s reported token tot
   <img src="./assets/readme/comparison.svg" width="100%" alt="Comparison between risky direct OAuth quota trackers and VibeBar running unmodified official CLIs locally">
 </p>
 
-Third-party quota tools that extract personal OAuth tokens from your OS Keychain and embed official client secrets to poll private AI endpoints directly risk violating provider Terms of Service. **VibeBar is auditable by inspection:** open [`src-tauri/src/`](./src-tauri/src/) — there is **zero Keychain/credential reading** and **zero HTTP requests to any AI vendor**. The only optional network module (`updater.rs` + `tauri-plugin-updater`) exclusively checks and downloads Ed25519-signed VibeBar binaries from GitHub Releases.
+The [Gemini App adapter](./src-tauri/src/geminiweb_quota.rs) uses an embedded Google session. The browser stores sign-in state locally and sends cookies with the same-origin usage request. VibeBar does not extract cookies, API keys or OAuth tokens. When the web query changes, VibeBar may fetch public Gemini HTML and JavaScript from Google to find its new identifier. This undocumented interface can change or stop working. Sign out in the Google window to end the session.
 
 ---
 
@@ -314,7 +314,7 @@ cargo tauri build --target x86_64-unknown-linux-gnu --bundles deb,appimage
 | **Alternative modes** | Random (`Rapid 2–5m` / `Quick 5–10m` / `Active 12–24m` / `Relaxed 40–70m`), Fixed (`2m` / `5m` / `10m` / `15m` / `30m` / `60m`), or Manual (`0` wakeups) | A wall-clock `Condvar` scheduler respects each provider’s cooldown |
 | **Cooldown debounce** | `10s` manual / `60s` auto | Prevents accidental double-click storms |
 | **Incremental log scanner** | File-level `(mtime, size)` index · 4 workers max · `150s` TTL | Zero re-parsing of unchanged historical sessions, zero idle disk writes, 0ms idle tray checks |
-| **Credential &amp; AI network access** | None | Never touches Keychain, Secret Service, API keys, or OAuth files; never calls AI provider endpoints |
+| **Credential &amp; AI network access** | Optional Google web session | Gemini App contacts Google for quota. No Keychain, API key or OAuth token extraction. |
 | **Signed online updates** | Optional · GitHub Releases only | Ed25519 signature verified against embedded public key; supports OS system proxy, custom proxy, or direct |
 | **Local state** | `~/.config/vibebar/` on Linux by default | Stores `settings.json`, quota and heatmap caches, `quota-history.sqlite`, and local usage indexes (no credentials) |
 
