@@ -1,12 +1,15 @@
 //! DeepSeek Harness. Only the unmodified official CLI queries the account.
-//! Session analytics are independent of login and use the default JSONL store.
+//! Session analytics are independent of login and read legacy JSONL and segmented SQLite stores.
 use crate::node_cli;
 use crate::pty_quota::{AccountBalance, QuotaSnapshot};
 use crate::storage::PROVIDER_DSH;
 use crate::token_usage::{pretty_model_name, TokenTotals, UsageEvent};
 use chrono::{DateTime, Local, NaiveDate, Utc};
+use rusqlite::types::ValueRef;
+use rusqlite::Connection;
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -14,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 pub const LOCAL_SOURCE: &str = "official_dsh_cli_local";
 const ACCOUNT_FILE: &str = ".credentials.yaml";
+const MAX_DECODED_EVENT_BYTES: u64 = 16 * 1024 * 1024;
 
 fn home() -> Option<PathBuf> {
     std::env::var("DSH_HOME")
@@ -25,6 +29,42 @@ fn home() -> Option<PathBuf> {
 
 pub fn sessions_dir() -> Option<PathBuf> {
     home().map(|p| p.join("sessions"))
+}
+
+pub fn sqlite_db_path(root: &Path) -> PathBuf {
+    root.join(".segments").join("sessions.sqlite")
+}
+
+/// Mirror `@deepseek-ai/dsh-session-persistence-sqlite`'s `encodeSegment` so
+/// SQLite `session_id` values map to the exact same key as JSONL session directories.
+pub fn encode_segment(raw: &str) -> String {
+    if raw == "." {
+        return "~002E".to_string();
+    }
+    if raw == ".." {
+        return "~002E~002E".to_string();
+    }
+    let mut out = String::with_capacity(raw.len());
+    for unit in raw.encode_utf16() {
+        if let Some(ch) = char::from_u32(unit as u32) {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                out.push(ch);
+                continue;
+            }
+        }
+        let _ = write!(out, "~{unit:04X}");
+    }
+    out
+}
+
+/// Canonical session key for a JSONL file `<root>/<project>/<encoded_session_id>/session...`.
+pub fn jsonl_session_key(path: &Path) -> String {
+    path.parent()
+        .and_then(|dir| dir.file_name())
+        .and_then(|name| name.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
 pub fn find_dsh_binary(custom: Option<&str>) -> Result<PathBuf, String> {
@@ -389,21 +429,178 @@ fn parse(reader: impl BufRead) -> ParsedSession {
     parse_session(reader).unwrap()
 }
 
+#[derive(Default)]
+struct EventFold {
+    turns: Vec<(u64, Turn)>,
+    model: String,
+    last: Option<((u64, u64), usize)>,
+    step_start: Option<((u64, u64), i64)>,
+    inherited_count: usize,
+}
+
+impl EventFold {
+    fn with_model(model: String) -> Self {
+        Self {
+            model,
+            ..Self::default()
+        }
+    }
+
+    fn push(
+        &mut self,
+        kind: &str,
+        time: i64,
+        seq: Option<u64>,
+        data: Data,
+        legacy_cut: Option<u64>,
+    ) {
+        let slot = data.turn.zip(data.step);
+        match kind {
+            "request/context" => {
+                self.model = data.model.unwrap_or_default();
+                return;
+            }
+            "step/start" => {
+                self.step_start = slot.map(|key| (key, time));
+                return;
+            }
+            "llm/retry-started" => {
+                // A step may span several attempts and retry delays. Never
+                // present that whole interval as the final request latency.
+                self.step_start = None;
+                if self.last.map(|(key, _)| key) == slot {
+                    self.last = None;
+                }
+                return;
+            }
+            "session/end-seed" => {
+                if data.inherited {
+                    self.inherited_count = self.turns.len();
+                }
+                self.last = None;
+                self.step_start = None;
+                return;
+            }
+            // Older logs can omit both llmStreamCall and compactionId. Only
+            // actual usage qualifies, never shadowedTokenCount or text length.
+            "compaction/summary" if data.llm_stream_call != Some(false) && data.usage.is_some() => {
+            }
+            "assistant/message" | "assistant/attempt" => {}
+            _ => return,
+        }
+        let summary = kind == "compaction/summary";
+        // Match DSH token-meter's usage-projection: an `assistant/attempt` whose
+        // stream reached a `finish` chunk closes the replacement slot so a later
+        // attempt/message in the same (turn, step) adds rather than overwrites.
+        let finished_attempt = kind == "assistant/attempt"
+            && data
+                .stream
+                .iter()
+                .filter_map(|r| r.chunk.as_ref())
+                .any(|c| c.kind == "finish");
+        let sample = data.usage.or_else(|| {
+            data.stream
+                .into_iter()
+                .rev()
+                .filter_map(|r| r.chunk)
+                .find(|c| c.kind == "usage")?
+                .usage
+        });
+        let Some(sample) = sample else {
+            return;
+        };
+        let Some(totals) = sample.totals() else {
+            return;
+        };
+        let Some(date) = DateTime::from_timestamp_millis(time) else {
+            return;
+        };
+        let route = data
+            .message
+            .as_ref()
+            .and_then(|m| m.source.as_ref())
+            .and_then(|s| s.model.as_deref())
+            .or(data.model.as_deref())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.model);
+        let route = pretty_model_name(if route.is_empty() {
+            "dsh-unknown"
+        } else {
+            route
+        });
+        let id = if summary {
+            data.compaction_id
+                .filter(|id| !id.is_empty())
+                .map(|id| format!("summary:{id}"))
+                .unwrap_or_else(|| format!("summary:{time}:{route}:{}", totals.total_tokens))
+        } else {
+            data.message
+                .and_then(|m| m.id)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    format!("attempt:{time}:{slot:?}:{route}:{}", totals.total_tokens)
+                })
+        };
+        let turn = Turn {
+            id,
+            // A reported total is checked against the buckets again before pricing.
+            // Otherwise keep the write count only if the read split is also known.
+            cache_writes: (sample.total_tokens.is_some()
+                || (sample.cache_read_tokens.is_some() && sample.cache_write_tokens.is_some()))
+            .then_some(sample.cache_write_tokens.unwrap_or(0)),
+            has_cache_read: sample.cache_read_tokens.is_some(),
+            ts_ms: time,
+            start_ms: self
+                .step_start
+                .filter(|(key, _)| !summary && Some(*key) == slot)
+                .map(|(_, start)| start),
+            event: UsageEvent {
+                local_date: date.with_timezone(&Local).date_naive(),
+                source: PROVIDER_DSH,
+                model: route,
+                totals,
+            },
+        };
+        let seq_val = seq.unwrap_or(0);
+        // A summary is a separate model call. It cannot close or replace
+        // the assistant's pending attempt, even in the middle of a retry.
+        if !summary {
+            if let Some((key, i)) = self.last {
+                if Some(key) == slot {
+                    self.turns[i] = (seq_val, turn);
+                    if finished_attempt {
+                        self.last = None;
+                    }
+                    return;
+                }
+            }
+            self.last = if finished_attempt {
+                None
+            } else {
+                slot.map(|key| (key, self.turns.len()))
+            };
+        }
+        self.turns.push((seq_val, turn));
+        if seq.zip(legacy_cut).is_some_and(|(n, cut)| n < cut) {
+            self.inherited_count = self.turns.len();
+        }
+    }
+}
+
 fn parse_session(mut reader: impl BufRead) -> io::Result<ParsedSession> {
-    const LIMIT: u64 = 16 * 1024 * 1024;
     let mut line = Vec::new();
-    let mut turns = Vec::new();
-    let mut model = String::new();
-    let mut last: Option<((u64, u64), usize)> = None;
-    let mut step_start = None;
-    let mut inherited_count = 0;
+    let mut fold = EventFold::default();
     let mut legacy_cut = None;
     let mut first_line = true;
     loop {
         line.clear();
-        match reader.by_ref().take(LIMIT).read_until(b'\n', &mut line)? {
+        match reader
+            .by_ref()
+            .take(MAX_DECODED_EVENT_BYTES)
+            .read_until(b'\n', &mut line)?
+        {
             0 => break,
-            n if n as u64 == LIMIT && !line.ends_with(b"\n") => {
+            n if n as u64 == MAX_DECODED_EVENT_BYTES && !line.ends_with(b"\n") => {
                 reader.skip_until(b'\n')?;
                 continue;
             }
@@ -442,122 +639,354 @@ fn parse_session(mut reader: impl BufRead) -> io::Result<ParsedSession> {
         else {
             continue;
         };
-        let slot = data.turn.zip(data.step);
-        match kind.as_str() {
-            "request/context" => {
-                model = data.model.unwrap_or_default();
-                continue;
-            }
-            "step/start" => {
-                step_start = slot.map(|key| (key, time));
-                continue;
-            }
-            "llm/retry-started" => {
-                // A step may span several attempts and retry delays. Never
-                // present that whole interval as the final request latency.
-                step_start = None;
-                if last.map(|(key, _)| key) == slot {
-                    last = None;
-                }
-                continue;
-            }
-            "session/end-seed" => {
-                if data.inherited {
-                    inherited_count = turns.len();
-                }
-                last = None;
-                step_start = None;
-                continue;
-            }
-            // Older logs can omit both llmStreamCall and compactionId. Only
-            // actual usage qualifies, never shadowedTokenCount or text length.
-            "compaction/summary" if data.llm_stream_call != Some(false) && data.usage.is_some() => {
-            }
-            "assistant/message" | "assistant/attempt" => {}
-            _ => continue,
-        }
-        let summary = kind == "compaction/summary";
-        let sample = data.usage.or_else(|| {
-            data.stream
-                .into_iter()
-                .rev()
-                .filter_map(|r| r.chunk)
-                .find(|c| c.kind == "usage")?
-                .usage
-        });
-        let Some(sample) = sample else {
-            continue;
-        };
-        let Some(totals) = sample.totals() else {
-            continue;
-        };
-        let Some(date) = DateTime::from_timestamp_millis(time) else {
-            continue;
-        };
-        let route = data
-            .message
-            .as_ref()
-            .and_then(|m| m.source.as_ref())
-            .and_then(|s| s.model.as_deref())
-            .or(data.model.as_deref())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&model);
-        let route = pretty_model_name(if route.is_empty() {
-            "dsh-unknown"
-        } else {
-            route
-        });
-        let id = if summary {
-            data.compaction_id
-                .filter(|id| !id.is_empty())
-                .map(|id| format!("summary:{id}"))
-                .unwrap_or_else(|| format!("summary:{time}:{route}:{}", totals.total_tokens))
-        } else {
-            data.message
-                .and_then(|m| m.id)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| {
-                    format!("attempt:{time}:{slot:?}:{route}:{}", totals.total_tokens)
-                })
-        };
-        let turn = Turn {
-            id,
-            // A reported total is checked against the buckets again before pricing.
-            // Otherwise keep the write count only if the read split is also known.
-            cache_writes: (sample.total_tokens.is_some()
-                || (sample.cache_read_tokens.is_some() && sample.cache_write_tokens.is_some()))
-            .then_some(sample.cache_write_tokens.unwrap_or(0)),
-            has_cache_read: sample.cache_read_tokens.is_some(),
-            ts_ms: time,
-            start_ms: step_start
-                .filter(|(key, _)| !summary && Some(*key) == slot)
-                .map(|(_, start)| start),
-            event: UsageEvent {
-                local_date: date.with_timezone(&Local).date_naive(),
-                source: PROVIDER_DSH,
-                model: route,
-                totals,
-            },
-        };
-        // A summary is a separate model call. It cannot close or replace
-        // the assistant's pending attempt, even in the middle of a retry.
-        if !summary {
-            if let Some((key, i)) = last {
-                if Some(key) == slot {
-                    turns[i] = turn;
-                    continue;
-                }
-            }
-            last = slot.map(|key| (key, turns.len()));
-        }
-        turns.push(turn);
-        if seq.zip(legacy_cut).is_some_and(|(n, cut)| n < cut) {
-            inherited_count = turns.len();
-        }
+        fold.push(&kind, time, seq, data, legacy_cut);
     }
     Ok(ParsedSession {
-        turns,
-        inherited_count,
+        turns: fold.turns.into_iter().map(|(_, t)| t).collect(),
+        inherited_count: fold.inherited_count,
+    })
+}
+
+#[derive(Default)]
+pub struct SqliteScanResult {
+    /// Active sessions in SQLite with their latest own (non-inherited) usage date.
+    pub session_dates: Vec<(String, NaiveDate)>,
+    /// Deduplicated turns across all stored segments (shared fork prefixes stored once).
+    pub turns: Vec<Turn>,
+}
+
+fn sqlite_table_exists(conn: &Connection, name: &str) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",
+        [name],
+        |_| Ok(()),
+    )
+    .is_ok()
+}
+
+fn decode_sqlite_event_data(codec: i64, value: ValueRef<'_>) -> Option<Data> {
+    match (codec, value) {
+        (0, ValueRef::Text(bytes)) if bytes.len() as u64 <= MAX_DECODED_EVENT_BYTES => {
+            serde_json::from_slice::<Data>(bytes).ok()
+        }
+        (1, ValueRef::Blob(bytes)) => {
+            let decoder = zstd::stream::read::Decoder::new(bytes).ok()?;
+            let mut decoded = Vec::new();
+            decoder
+                .take(MAX_DECODED_EVENT_BYTES + 1)
+                .read_to_end(&mut decoded)
+                .ok()?;
+            if decoded.len() as u64 > MAX_DECODED_EVENT_BYTES {
+                return None;
+            }
+            serde_json::from_slice::<Data>(&decoded).ok()
+        }
+        _ => None,
+    }
+}
+
+/// Read DSH 0.4+ SQLite session persistence (`<sessions_dir>/.segments/sessions.sqlite`)
+/// strictly read-only. Counts each stored segment event once (forked sessions share parent
+/// segments via `segment_paths`), falls back to the `llm_calls` derived table for
+/// cold-archived segments (`codec = 254`), and computes per-session own-activity dates
+/// excluding inherited fork prefixes.
+pub fn try_scan_sqlite(
+    db_path: &Path,
+    min_local_date: Option<NaiveDate>,
+) -> Result<SqliteScanResult, String> {
+    if !db_path.is_file() {
+        return Ok(SqliteScanResult::default());
+    }
+    crate::opencode_quota::with_opencode_readonly_retry(db_path, |conn| {
+        // Keep the session paths and events on the same snapshot during live writes.
+        let snapshot = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let conn = &snapshot;
+        if !sqlite_table_exists(conn, "sessions")
+            || !sqlite_table_exists(conn, "segments")
+            || !sqlite_table_exists(conn, "segment_paths")
+            || !sqlite_table_exists(conn, "events")
+        {
+            return Err("Incomplete DSH session schema".to_owned());
+        }
+
+        let mut segment_parents: HashMap<i64, Option<i64>> = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT segment_id, parent_id FROM segments")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (seg_id, parent_id) = row.map_err(|e| e.to_string())?;
+                segment_parents.insert(seg_id, parent_id);
+            }
+        }
+
+        let mut segment_final_model: HashMap<i64, String> = HashMap::new();
+        let mut segment_turn_dates: HashMap<i64, Vec<(u64, NaiveDate)>> = HashMap::new();
+        let mut cold_keys: HashSet<(i64, u64)> = HashSet::new();
+        let mut all_turns: Vec<Turn> = Vec::new();
+
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT segment_id, seq, type, time, codec, data \
+                     FROM events \
+                     WHERE type IN ( \
+                       'request/context', \
+                       'step/start', \
+                       'llm/retry-started', \
+                       'assistant/attempt', \
+                       'assistant/message', \
+                       'compaction/summary' \
+                     ) \
+                     ORDER BY segment_id ASC, seq ASC",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+            let mut current_seg: Option<i64> = None;
+            let mut fold = EventFold::default();
+
+            let flush_segment = |seg_id: i64,
+                                 fold: EventFold,
+                                 segment_final_model: &mut HashMap<i64, String>,
+                                 segment_turn_dates: &mut HashMap<i64, Vec<(u64, NaiveDate)>>,
+                                 all_turns: &mut Vec<Turn>| {
+                if !fold.model.is_empty() {
+                    segment_final_model.insert(seg_id, fold.model);
+                }
+                if !fold.turns.is_empty() {
+                    let dates = segment_turn_dates.entry(seg_id).or_default();
+                    for (seq, turn) in fold.turns {
+                        dates.push((seq, turn.event.local_date));
+                        all_turns.push(turn);
+                    }
+                }
+            };
+
+            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                let seg_id: i64 = row.get(0).map_err(|e| e.to_string())?;
+                let seq_raw: i64 = row.get(1).map_err(|e| e.to_string())?;
+                let Ok(seq) = u64::try_from(seq_raw) else {
+                    continue;
+                };
+                let kind: String = row.get(2).map_err(|e| e.to_string())?;
+                let time: i64 = row.get(3).map_err(|e| e.to_string())?;
+                let codec: i64 = row.get(4).map_err(|e| e.to_string())?;
+
+                if current_seg != Some(seg_id) {
+                    if let Some(prev) = current_seg.replace(seg_id) {
+                        flush_segment(
+                            prev,
+                            std::mem::take(&mut fold),
+                            &mut segment_final_model,
+                            &mut segment_turn_dates,
+                            &mut all_turns,
+                        );
+                    }
+                    let inherited_model = segment_parents
+                        .get(&seg_id)
+                        .and_then(|p| *p)
+                        .and_then(|p| segment_final_model.get(&p))
+                        .cloned()
+                        .unwrap_or_default();
+                    fold = EventFold::with_model(inherited_model);
+                }
+
+                if codec == 254 {
+                    if matches!(kind.as_str(), "assistant/message" | "compaction/summary") {
+                        cold_keys.insert((seg_id, seq));
+                    }
+                    continue;
+                }
+                let data_ref = row.get_ref(5).map_err(|e| e.to_string())?;
+                let Some(data) = decode_sqlite_event_data(codec, data_ref) else {
+                    continue;
+                };
+                fold.push(&kind, time, Some(seq), data, None);
+            }
+            if let Some(prev) = current_seg {
+                flush_segment(
+                    prev,
+                    fold,
+                    &mut segment_final_model,
+                    &mut segment_turn_dates,
+                    &mut all_turns,
+                );
+            }
+        }
+
+        // Cold-archived segments (idle > 30 days) clear inline `events.data` (codec = 254)
+        // while keeping their derived `llm_calls` rows in SQLite.
+        if !cold_keys.is_empty() && sqlite_table_exists(conn, "llm_calls") {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT segment_id, seq, time, model, \
+                            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens \
+                     FROM llm_calls",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, Option<i64>>(6)?,
+                        row.get::<_, Option<i64>>(7)?,
+                        row.get::<_, Option<i64>>(8)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (
+                    seg_id,
+                    seq_raw,
+                    time,
+                    model,
+                    input_raw,
+                    output_raw,
+                    cache_read_raw,
+                    cache_write_raw,
+                    reasoning_raw,
+                ) = row.map_err(|e| e.to_string())?;
+                let Ok(seq) = u64::try_from(seq_raw) else {
+                    continue;
+                };
+                if !cold_keys.contains(&(seg_id, seq)) {
+                    continue;
+                }
+                let (Ok(input_tokens), Ok(output_tokens)) =
+                    (u64::try_from(input_raw), u64::try_from(output_raw))
+                else {
+                    continue;
+                };
+                let cache_read_tokens = cache_read_raw.and_then(|v| u64::try_from(v).ok());
+                let cache_write_tokens = cache_write_raw.and_then(|v| u64::try_from(v).ok());
+                let reasoning_tokens = reasoning_raw
+                    .and_then(|v| u64::try_from(v).ok())
+                    .unwrap_or(0);
+                let sample = Sample {
+                    input_tokens,
+                    output_tokens,
+                    total_tokens: None,
+                    cache_read_tokens,
+                    cache_write_tokens,
+                    reasoning_tokens,
+                };
+                let Some(totals) = sample.totals() else {
+                    continue;
+                };
+                let Some(date) = DateTime::from_timestamp_millis(time) else {
+                    continue;
+                };
+                let local_date = date.with_timezone(&Local).date_naive();
+                let route = pretty_model_name(if model.is_empty() {
+                    "dsh-unknown"
+                } else {
+                    &model
+                });
+                segment_turn_dates
+                    .entry(seg_id)
+                    .or_default()
+                    .push((seq, local_date));
+                all_turns.push(Turn {
+                    id: format!("sqlite:{seg_id}:{seq}"),
+                    cache_writes: (sample.cache_read_tokens.is_some()
+                        && sample.cache_write_tokens.is_some())
+                    .then_some(sample.cache_write_tokens.unwrap_or(0)),
+                    has_cache_read: sample.cache_read_tokens.is_some(),
+                    ts_ms: time,
+                    start_ms: None,
+                    event: UsageEvent {
+                        local_date,
+                        source: PROVIDER_DSH,
+                        model: route,
+                        totals,
+                    },
+                });
+            }
+        }
+
+        let mut paths_by_head: HashMap<i64, Vec<(i64, u64)>> = HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT segment_id, member_id, end_seq FROM segment_paths")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (head_seg, member_id, end_seq_raw) = row.map_err(|e| e.to_string())?;
+                if let Ok(end_seq) = u64::try_from(end_seq_raw) {
+                    paths_by_head
+                        .entry(head_seg)
+                        .or_default()
+                        .push((member_id, end_seq));
+                }
+            }
+        }
+
+        let mut session_dates = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT session_id, head_segment_id, inherited_count FROM sessions")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let (session_id, head_seg, inherited_raw) = row.map_err(|e| e.to_string())?;
+                let Ok(inherited_count) = u64::try_from(inherited_raw) else {
+                    continue;
+                };
+                let mut latest_own: Option<NaiveDate> = None;
+                if let Some(members) = paths_by_head.get(&head_seg) {
+                    for &(member_id, end_seq) in members {
+                        if let Some(dates) = segment_turn_dates.get(&member_id) {
+                            for &(seq, local_date) in dates {
+                                if seq >= inherited_count && seq < end_seq {
+                                    latest_own =
+                                        Some(latest_own.map_or(local_date, |d| d.max(local_date)));
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(d) = latest_own {
+                    if min_local_date.is_none_or(|cutoff| d >= cutoff) {
+                        session_dates.push((session_id, d));
+                    }
+                }
+            }
+        }
+
+        if let Some(cutoff) = min_local_date {
+            all_turns.retain(|t| t.event.local_date >= cutoff);
+        }
+
+        Ok(SqliteScanResult {
+            session_dates,
+            turns: all_turns,
+        })
     })
 }
 
@@ -573,19 +1002,36 @@ fn scan_sessions(
     cutoff_date: NaiveDate,
     cutoff: SystemTime,
 ) -> (u64, Vec<UsageEvent>) {
-    let mut seen = HashSet::new();
+    let mut seen_turns = HashSet::new();
+    let mut seen_sessions = HashSet::new();
     let mut events = Vec::new();
-    let mut sessions = 0;
-    for path in candidates(root, cutoff) {
-        let session = parse_file(&path);
-        sessions += u64::from(session.latest_own_date().is_some_and(|d| d >= cutoff_date));
-        for turn in session.turns {
-            if turn.event.local_date >= cutoff_date && seen.insert(turn.id) {
+
+    let db_path = sqlite_db_path(root);
+    if let Ok(sqlite) = try_scan_sqlite(&db_path, Some(cutoff_date)) {
+        for (session_id, d) in sqlite.session_dates {
+            if d >= cutoff_date {
+                seen_sessions.insert(encode_segment(&session_id));
+            }
+        }
+        for turn in sqlite.turns {
+            if turn.event.local_date >= cutoff_date && seen_turns.insert(turn.id) {
                 events.push(turn.event);
             }
         }
     }
-    (sessions, events)
+
+    for path in candidates(root, cutoff) {
+        let session = parse_file(&path);
+        if session.latest_own_date().is_some_and(|d| d >= cutoff_date) {
+            seen_sessions.insert(jsonl_session_key(&path));
+        }
+        for turn in session.turns {
+            if turn.event.local_date >= cutoff_date && seen_turns.insert(turn.id) {
+                events.push(turn.event);
+            }
+        }
+    }
+    (seen_sessions.len() as u64, events)
 }
 
 #[cfg(test)]
@@ -789,6 +1235,281 @@ mod tests {
                 turns: 1,
             }
         );
+    }
+
+    #[test]
+    fn finished_attempt_closes_replacement_slot() {
+        let events = concat!(
+            r#"{"type":"request/context","time":1000,"data":{"model":"deepseek-pro"}}"#,
+            "\n",
+            r#"{"type":"assistant/attempt","time":1100,"data":{"turn":1,"step":1,"stream":[{"type":"chunk","chunk":{"type":"usage","usage":{"inputTokens":60,"outputTokens":10}}},{"type":"chunk","chunk":{"type":"finish"}}]}}"#,
+            "\n",
+            r#"{"type":"assistant/message","time":1200,"data":{"turn":1,"step":1,"message":{"id":"m-after-finish","source":{"model":"deepseek-pro"}},"usage":{"inputTokens":40,"outputTokens":20}}}"#,
+            "\n",
+        );
+        let turns = parse(events.as_bytes()).turns;
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].event.totals.total_tokens, 70);
+        assert_eq!(turns[1].event.totals.total_tokens, 60);
+    }
+
+    #[test]
+    fn sqlite_rejects_missing_schema_and_incomplete_wal_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("sessions.sqlite");
+        assert!(try_scan_sqlite(&db, None).unwrap().turns.is_empty());
+        assert!(!db.exists());
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch("CREATE TABLE unrelated(id INTEGER)")
+            .unwrap();
+        let before = fs::read(&db).unwrap();
+        assert!(try_scan_sqlite(&db, None).is_err());
+        let wal = dir.path().join("sessions.sqlite-wal");
+        fs::write(&wal, [1u8; 128]).unwrap();
+        assert!(try_scan_sqlite(&db, None).is_err());
+        assert!(!dir.path().join("sessions.sqlite-shm").exists());
+        assert_eq!(fs::read(&db).unwrap(), before);
+        assert_eq!(fs::read(wal).unwrap(), [1u8; 128]);
+        assert!(decode_sqlite_event_data(1, ValueRef::Blob(b"invalid")).is_none());
+        assert_eq!(encode_segment("a/b"), "a~002Fb");
+        assert_eq!(encode_segment(".."), "~002E~002E");
+    }
+
+    #[test]
+    fn sqlite_segments_forks_zstd_cold_and_jsonl_dedup() {
+        use crate::request_metrics::{
+            RequestMetricsManager, RequestMetricsQuery, PRECISION_ESTIMATED,
+        };
+        use crate::token_index::{ScanRoots, TokenIndexManager};
+
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".dsh/sessions");
+        let segments_dir = root.join(".segments");
+        fs::create_dir_all(&segments_dir).unwrap();
+        let db_path = segments_dir.join("sessions.sqlite");
+
+        let now = Utc::now().timestamp_millis() - 5_000;
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE segments (
+               segment_id INTEGER PRIMARY KEY,
+               segment_uuid TEXT NOT NULL UNIQUE,
+               parent_id INTEGER REFERENCES segments(segment_id),
+               base_seq INTEGER NOT NULL
+             ) STRICT;
+             CREATE TABLE segment_paths (
+               segment_id INTEGER NOT NULL,
+               member_id INTEGER NOT NULL,
+               end_seq INTEGER NOT NULL,
+               PRIMARY KEY(segment_id, member_id)
+             ) STRICT, WITHOUT ROWID;
+             CREATE TABLE sessions (
+               session_key INTEGER PRIMARY KEY,
+               session_id TEXT NOT NULL UNIQUE,
+               header TEXT NOT NULL,
+               head_segment_id INTEGER NOT NULL UNIQUE,
+               inherited_count INTEGER NOT NULL
+             ) STRICT;
+             CREATE TABLE events (
+               event_no INTEGER PRIMARY KEY,
+               segment_id INTEGER NOT NULL,
+               seq INTEGER NOT NULL,
+               type TEXT NOT NULL,
+               time INTEGER NOT NULL,
+               codec INTEGER NOT NULL,
+               data ANY NOT NULL,
+               UNIQUE(segment_id, seq)
+             ) STRICT;
+             CREATE TABLE llm_calls (
+               segment_id INTEGER NOT NULL,
+               seq INTEGER NOT NULL,
+               time INTEGER NOT NULL,
+               provider TEXT NOT NULL,
+               model TEXT NOT NULL,
+               turn INTEGER,
+               step INTEGER,
+               input_tokens INTEGER NOT NULL,
+               output_tokens INTEGER NOT NULL,
+               cache_read_tokens INTEGER,
+               cache_write_tokens INTEGER,
+               reasoning_tokens INTEGER,
+               PRIMARY KEY(segment_id, seq)
+             ) STRICT, WITHOUT ROWID;",
+        )
+        .unwrap();
+
+        // Segment 1: parent session ("sess-parent"), seq 0..3
+        // Segment 2: active fork ("sess-fork") inheriting seg 1 up to seq 3, own turn at seq 3
+        // Segment 3: seed-only fork ("sess-seed-only") inheriting seg 1 up to seq 3, no own turns
+        // Segment 4: cold-archived session ("sess-cold") with codec=254 + llm_calls row
+        conn.execute_batch(
+            "INSERT INTO segments VALUES (1, 'seg-1', NULL, 0);
+             INSERT INTO segments VALUES (2, 'seg-2', 1, 3);
+             INSERT INTO segments VALUES (3, 'seg-3', 1, 3);
+             INSERT INTO segments VALUES (4, 'seg-4', NULL, 0);
+             INSERT INTO segment_paths VALUES (1, 1, 9007199254740991);
+             INSERT INTO segment_paths VALUES (2, 2, 9007199254740991);
+             INSERT INTO segment_paths VALUES (2, 1, 3);
+             INSERT INTO segment_paths VALUES (3, 3, 9007199254740991);
+             INSERT INTO segment_paths VALUES (3, 1, 3);
+             INSERT INTO segment_paths VALUES (4, 4, 9007199254740991);
+             INSERT INTO sessions VALUES (1, 'sess-parent', '{}', 1, 0);
+             INSERT INTO sessions VALUES (2, 'sess-fork', '{}', 2, 3);
+             INSERT INTO sessions VALUES (3, 'sess-seed-only', '{}', 3, 3);
+             INSERT INTO sessions VALUES (4, 'sess-cold', '{}', 4, 0);",
+        )
+        .unwrap();
+
+        // Seg 1: request/context + step/start + codec-0 assistant/message (100 tok, 400ms)
+        conn.execute(
+            "INSERT INTO events VALUES (1, 1, 0, 'request/context', ?1, 0, ?2)",
+            rusqlite::params![now - 1000, r#"{"model":"deepseek-flash"}"#],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO events VALUES (2, 1, 1, 'step/start', ?1, 0, ?2)",
+            rusqlite::params![now - 800, r#"{"turn":1,"step":1}"#],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO events VALUES (3, 1, 2, 'assistant/message', ?1, 0, ?2)",
+            rusqlite::params![
+                now - 400,
+                r#"{"turn":1,"step":1,"message":{"id":"m-parent-1","source":{"model":"deepseek-pro"}},"usage":{"inputTokens":60,"cacheReadTokens":20,"outputTokens":20}}"#
+            ],
+        )
+        .unwrap();
+
+        // Seg 2 (fork): codec-1 Zstd-compressed assistant/message (250 tok), inherits model from seg 1
+        let zstd_payload = zstd::stream::encode_all(
+            r#"{"turn":2,"step":1,"message":{"id":"m-fork-1"},"usage":{"inputTokens":150,"cacheReadTokens":50,"outputTokens":50}}"#.as_bytes(),
+            3,
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO events VALUES (4, 2, 3, 'assistant/message', ?1, 1, ?2)",
+            rusqlite::params![now - 200, zstd_payload],
+        )
+        .unwrap();
+
+        // Seg 4 (cold-archived): codec=254 empty blob in events + derived row in llm_calls (300 tok)
+        conn.execute(
+            "INSERT INTO events VALUES (5, 4, 0, 'assistant/message', ?1, 254, X'')",
+            rusqlite::params![now - 100],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO llm_calls VALUES (4, 0, ?1, 'deepseek', 'deepseek-chat', 1, 1, 120, 80, 100, 0, 10)",
+            rusqlite::params![now - 100],
+        )
+        .unwrap();
+        drop(conn);
+
+        // Retained JSONL copy of already-migrated `sess-parent` (must NOT double-count session or tokens)
+        let migrated_dir = root.join("--proj--").join("sess-parent");
+        fs::create_dir_all(&migrated_dir).unwrap();
+        let migrated_line = serde_json::json!({
+            "type": "assistant/message",
+            "time": now - 400,
+            "data": {
+                "turn": 1, "step": 1,
+                "message": {"id": "m-parent-1", "source": {"model": "deepseek-pro"}},
+                "usage": {"inputTokens": 60, "cacheReadTokens": 20, "outputTokens": 20}
+            }
+        });
+        fs::write(
+            migrated_dir.join("session.v4.jsonl"),
+            format!("{migrated_line}\n"),
+        )
+        .unwrap();
+
+        // Unmigrated JSONL-only session `sess-legacy-only` (150 tok)
+        let legacy_dir = root.join("--proj--").join("sess-legacy-only");
+        fs::create_dir_all(&legacy_dir).unwrap();
+        let legacy_line = serde_json::json!({
+            "type": "assistant/message",
+            "time": now - 50,
+            "data": {
+                "turn": 1, "step": 1,
+                "message": {"id": "m-legacy-1", "source": {"model": "deepseek-flash"}},
+                "usage": {"inputTokens": 100, "outputTokens": 50}
+            }
+        });
+        fs::write(
+            legacy_dir.join("session.v4.jsonl"),
+            format!("{legacy_line}\n"),
+        )
+        .unwrap();
+
+        // Expected: 4 active sessions (sess-parent deduped, sess-fork, sess-cold, sess-legacy-only;
+        // sess-seed-only excluded) and 100 + 250 + 300 + 150 = 800 total tokens.
+        let (direct_sessions, direct_events) =
+            scan_sessions(&root, NaiveDate::MIN, SystemTime::UNIX_EPOCH);
+        assert_eq!(direct_sessions, 4);
+        let direct_total: u64 = direct_events.iter().map(|e| e.totals.total_tokens).sum();
+        assert_eq!(direct_total, 800);
+
+        let index = TokenIndexManager::with_config(
+            home.path().join("index.zst"),
+            Some(ScanRoots::under_home(home.path())),
+            Duration::ZERO,
+        );
+        let (report, _) = index.local_token_usage(Some("dsh"), true);
+        assert_eq!(report.dsh_sessions, 4);
+        assert_eq!(report.last_7d.dsh.total_tokens, 800);
+        assert_eq!(report.last_7d.dsh.turns, 4);
+
+        let metrics = RequestMetricsManager::with_config(
+            home.path().join("metrics.db"),
+            ScanRoots::under_home(home.path()),
+        );
+        let req_report = metrics
+            .query(&RequestMetricsQuery {
+                provider: Some("dsh".into()),
+                range: Some("7d".into()),
+                force: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(req_report.summary.total_requests, 4);
+        let parent_row = req_report
+            .rows
+            .iter()
+            .find(|r| r.model == "deepseek-pro")
+            .unwrap();
+        assert_eq!(parent_row.total_tokens, 100);
+        assert_eq!(parent_row.latency_ms, Some(400));
+        assert_eq!(parent_row.timing_precision, PRECISION_ESTIMATED);
+
+        // An uncommitted append is invisible. After commit, only the WAL changes.
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; BEGIN IMMEDIATE;",
+        )
+        .unwrap();
+        let original = fs::read(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO events VALUES (20, 1, 4, 'assistant/message', ?1, 0, ?2)",
+            rusqlite::params![now, r#"{"turn":3,"step":1,"message":{"id":"new"},"usage":{"inputTokens":20,"outputTokens":5}}"#],
+        ).unwrap();
+        assert_eq!(try_scan_sqlite(&db_path, None).unwrap().turns.len(), 3);
+        conn.execute_batch("COMMIT").unwrap();
+        assert_eq!(try_scan_sqlite(&db_path, None).unwrap().turns.len(), 4);
+        assert_eq!(fs::read(&db_path).unwrap(), original);
+        let (updated, _) = index.local_token_usage(Some("dsh"), true);
+        assert_eq!(updated.last_7d.dsh.total_tokens, 825);
+        assert_eq!(updated.dsh_sessions, 4);
+        metrics.mark_stale();
+        let updated_requests = metrics
+            .query(&RequestMetricsQuery {
+                provider: Some("dsh".into()),
+                range: Some("7d".into()),
+                force: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(updated_requests.summary.total_requests, 5);
     }
 
     #[test]
