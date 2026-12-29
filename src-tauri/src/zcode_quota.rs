@@ -15,7 +15,7 @@
 //! - The database is opened strictly read-only (with `PRAGMA query_only = ON` and SQLite magic
 //!   header validation before open): when no non-empty `-wal` exists it uses `?mode=ro&immutable=1`
 //!   so SQLite never creates `-wal`/`-shm` sidecars; when an active non-empty `-wal` exists without
-//!   `-shm`, the read is safely skipped; when both `-wal` and `-shm` exist it joins the live WAL
+//!   a complete `-shm` on the same resolved path, the read is skipped. Otherwise it joins the live WAL
 //!   read-only matching `opencode_quota.rs` and `workbuddy_quota.rs`.
 //! - Token normalization mirrors ZCode's `inputSideTokensFromStoredUsage` and VibeBar's 4-part
 //!   disjoint sum invariant (`input_tokens + cached_input_tokens + output_tokens +
@@ -40,7 +40,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::cli_proxy::{CliProxyAction, CliProxyPlan};
 use crate::codebuddy_quota::{
-    candidate_install_dirs, expand_tilde, find_in_path, is_executable_file, parse_codebuddy_version,
+    candidate_install_dirs, expand_tilde, is_executable_file, parse_codebuddy_version,
 };
 use crate::node_cli;
 use crate::pty_quota::QuotaSnapshot;
@@ -106,15 +106,52 @@ pub fn default_db_path() -> Option<PathBuf> {
     resolve_db_path_from(env_path.as_deref(), env_alias.as_deref(), home.as_deref())
 }
 
-/// Resolve the real WAL sidecar path for `db_path`, following symlinks via `canonicalize` so
-/// incremental cache stamps track the actual `-wal` alongside symlinked databases.
-pub(crate) fn effective_wal_path(db_path: &Path) -> PathBuf {
-    let target = fs::canonicalize(db_path).unwrap_or_else(|_| db_path.to_path_buf());
-    sibling_path(&target, "-wal")
+/// Keep the database identity, WAL stamp and SQLite open on the same target.
+/// Check both names so an alias cannot hide a forbidden credential path.
+fn db_target(path: &Path) -> Option<PathBuf> {
+    if is_forbidden_credential_path(path) {
+        return None;
+    }
+    let target = fs::canonicalize(path).ok()?;
+    (target.is_file() && !is_forbidden_credential_path(&target)).then_some(target)
+}
+
+pub(crate) struct DbFiles {
+    pub key: String,
+    pub db: PathBuf,
+    pub wal: PathBuf,
+}
+
+pub(crate) fn db_files(path: &Path) -> Option<DbFiles> {
+    let db = db_target(path)?;
+    Some(DbFiles {
+        key: format!("zcode:{}", db.to_str()?),
+        wal: sibling_path(&db, "-wal"),
+        db,
+    })
+}
+
+// An initialized but empty usage table is valid before the first session.
+fn has_usage_schema(path: &Path) -> bool {
+    with_zcode_readonly_retry(path, |conn| {
+        let columns = table_columns(conn, "model_usage")?;
+        let has = |name: &str| columns.iter().any(|col| col == name);
+        Ok((has("started_at") || has("completed_at"))
+            && [
+                "input_tokens",
+                "output_tokens",
+                "reasoning_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+            ]
+            .iter()
+            .any(|name| has(name)))
+    })
+    .unwrap_or(false)
 }
 
 pub fn has_local_zcode_db() -> bool {
-    default_db_path().is_some_and(|p| p.is_file())
+    default_db_path().is_some_and(|path| has_usage_schema(&path))
 }
 
 fn is_js_entrypoint(path: &Path) -> bool {
@@ -140,27 +177,26 @@ fn push_unique_candidate(out: &mut Vec<PathBuf>, candidate: PathBuf) {
     }
 }
 
-fn candidate_zcode_binaries() -> Vec<PathBuf> {
+fn candidates_in_dirs(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    const PRIMARY_NAMES: &[&str] = &["zcode", "zcode-cli"];
-
-    for name in PRIMARY_NAMES {
-        if let Some(found) = find_in_path(name) {
-            push_unique_candidate(&mut out, found);
+    for dir in dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
         }
-    }
-
-    for dir in candidate_install_dirs() {
-        for name in PRIMARY_NAMES {
+        for name in ["zcode", "zcode-cli"] {
             #[cfg(windows)]
-            {
-                for ext in ["cmd", "exe", "bat"] {
-                    push_unique_candidate(&mut out, dir.join(format!("{name}.{ext}")));
-                }
+            for ext in ["cmd", "exe", "bat", "com"] {
+                push_unique_candidate(&mut out, dir.join(format!("{name}.{ext}")));
             }
             push_unique_candidate(&mut out, dir.join(name));
         }
     }
+    out
+}
+
+fn candidate_zcode_binaries() -> Vec<PathBuf> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let mut out = candidates_in_dirs(env::split_paths(&path).chain(candidate_install_dirs()));
 
     // Official ZCode Desktop bundled CLI entrypoint (`resources/glm/zcode.cjs`).
     #[cfg(target_os = "macos")]
@@ -211,7 +247,10 @@ fn candidate_zcode_binaries() -> Vec<PathBuf> {
 
     #[cfg(target_os = "linux")]
     {
-        push_unique_candidate(&mut out, PathBuf::from("/opt/ZCode/resources/glm/zcode.cjs"));
+        push_unique_candidate(
+            &mut out,
+            PathBuf::from("/opt/ZCode/resources/glm/zcode.cjs"),
+        );
         push_unique_candidate(
             &mut out,
             PathBuf::from("/usr/lib/zcode/resources/glm/zcode.cjs"),
@@ -248,14 +287,23 @@ fn resolve_zcode_candidates(custom_path: Option<&str>) -> Result<Vec<PathBuf>, S
     Ok(candidates)
 }
 
-/// Locate the unmodified official ZCode CLI binary or bundled Desktop `zcode.cjs`.
-/// Explicit `custom_path` overrides auto-detection with no fallback.
-pub fn find_zcode_binary(custom_path: Option<&str>) -> Result<PathBuf, String> {
-    resolve_zcode_candidates(custom_path).map(|mut list| list.remove(0))
+/// Prefer the candidate that actually passed --version if it is still available.
+/// A newly configured override always takes precedence over the previous snapshot.
+pub fn detect_provider_path(
+    custom_path: Option<&str>,
+    snapshot: Option<&QuotaSnapshot>,
+) -> Option<PathBuf> {
+    let candidates = resolve_zcode_candidates(custom_path).ok()?;
+    detected_candidate(&candidates, snapshot)
 }
 
-pub fn detect_provider_path(custom_path: Option<&str>) -> Option<PathBuf> {
-    find_zcode_binary(custom_path).ok()
+fn detected_candidate(candidates: &[PathBuf], snapshot: Option<&QuotaSnapshot>) -> Option<PathBuf> {
+    let verified = snapshot.map(|snap| Path::new(&snap.agy_binary));
+    candidates
+        .iter()
+        .find(|path| Some(path.as_path()) == verified)
+        .or_else(|| candidates.first())
+        .cloned()
 }
 
 fn probe_zcode_version(binary: &Path, timeout: Duration) -> Option<String> {
@@ -329,54 +377,46 @@ fn probe_zcode_version(binary: &Path, timeout: Duration) -> Option<String> {
     parse_codebuddy_version(&combined)
 }
 
-/// Probe the official ZCode CLI locally (zero network, zero OAuth) and return a Local Token Mode
-/// snapshot. Tries all auto-detected candidates before degrading cleanly to DB-only local mode
-/// when no custom path is set and local SQLite usage exists.
+fn local_snapshot(agy_binary: String, cli_version: Option<String>) -> QuotaSnapshot {
+    QuotaSnapshot {
+        provider: "zcode".to_string(),
+        source: ZCODE_LOCAL_SOURCE.to_string(),
+        agy_binary,
+        balance: None,
+        cli_version,
+        account: None,
+        plan: Some(LOCAL_TOKENS_PLAN.to_string()),
+        fetched_at: Utc::now().to_rfc3339(),
+        anonymous_since: None,
+        cached: false,
+        groups: Vec::new(),
+    }
+}
+
+/// Probe each candidate in order. An explicit override never falls back to local logs.
 fn fetch_zcode_quota_from_candidates(
     candidates: &[PathBuf],
     has_custom: bool,
     has_local_db: bool,
     timeout: Duration,
 ) -> Result<QuotaSnapshot, String> {
-    let mut last_display = String::new();
     for binary in candidates {
-        let binary_display = binary.to_string_lossy().into_owned();
-        if let Some(cli_version) = probe_zcode_version(binary, timeout) {
-            return Ok(QuotaSnapshot {
-                provider: "zcode".to_string(),
-                source: ZCODE_LOCAL_SOURCE.to_string(),
-                agy_binary: binary_display,
-                balance: None,
-                cli_version: Some(cli_version),
-                account: None,
-                plan: Some(LOCAL_TOKENS_PLAN.to_string()),
-                fetched_at: Utc::now().to_rfc3339(),
-                anonymous_since: None,
-                cached: false,
-                groups: Vec::new(),
-            });
+        if let Some(version) = probe_zcode_version(binary, timeout) {
+            return Ok(local_snapshot(
+                binary.to_string_lossy().into_owned(),
+                Some(version),
+            ));
         }
-        last_display = binary_display;
     }
-
     if !has_custom && has_local_db {
-        return Ok(QuotaSnapshot {
-            provider: "zcode".to_string(),
-            source: ZCODE_LOCAL_SOURCE.to_string(),
-            agy_binary: String::new(),
-            balance: None,
-            cli_version: None,
-            account: None,
-            plan: Some(LOCAL_TOKENS_PLAN.to_string()),
-            fetched_at: Utc::now().to_rfc3339(),
-            anonymous_since: None,
-            cached: false,
-            groups: Vec::new(),
-        });
+        return Ok(local_snapshot(String::new(), None));
     }
-
+    let Some(last) = candidates.last() else {
+        return Err(CLI_NOT_FOUND_ERR.to_string());
+    };
     Err(format!(
-        "ZCode CLI failed to execute (`{last_display} --version`). Verify the installed ZCode CLI / Desktop binary or custom path in Settings."
+        "ZCode CLI failed to execute (`{} --version`). Verify the installed ZCode CLI / Desktop binary or custom path in Settings.",
+        last.display()
     ))
 }
 
@@ -384,33 +424,19 @@ pub fn fetch_zcode_quota(
     custom_path: Option<&str>,
     timeout: Duration,
 ) -> Result<QuotaSnapshot, String> {
-    let has_custom = custom_path.map(str::trim).is_some_and(|s| !s.is_empty());
-    match resolve_zcode_candidates(custom_path) {
-        Ok(candidates) => fetch_zcode_quota_from_candidates(
-            &candidates,
-            has_custom,
-            has_local_zcode_db(),
-            timeout,
-        ),
-        Err(err) => {
-            if !has_custom && has_local_zcode_db() {
-                return Ok(QuotaSnapshot {
-                    provider: "zcode".to_string(),
-                    source: ZCODE_LOCAL_SOURCE.to_string(),
-                    agy_binary: String::new(),
-                    balance: None,
-                    cli_version: None,
-                    account: None,
-                    plan: Some(LOCAL_TOKENS_PLAN.to_string()),
-                    fetched_at: Utc::now().to_rfc3339(),
-                    anonymous_since: None,
-                    cached: false,
-                    groups: Vec::new(),
-                });
-            }
-            Err(err)
-        }
+    let has_custom = custom_path.is_some_and(|s| !s.trim().is_empty());
+    let candidates = match resolve_zcode_candidates(custom_path) {
+        Ok(candidates) => candidates,
+        Err(err) if has_custom => return Err(err),
+        Err(_) => Vec::new(),
+    };
+    let db = default_db_path().filter(|path| !has_custom && path.is_file());
+    let has_local_db = db.as_deref().is_some_and(has_usage_schema);
+    let result = fetch_zcode_quota_from_candidates(&candidates, has_custom, has_local_db, timeout);
+    if result.is_err() && db.is_some() && !has_local_db {
+        return Err("ZCode usage database is unreadable or lacks a compatible model_usage table. Check the session database path and try again.".to_string());
     }
+    result
 }
 
 fn sibling_path(path: &Path, suffix: &str) -> PathBuf {
@@ -429,7 +455,10 @@ fn encode_sqlite_immutable_ro_uri_str(raw: &str, is_windows: bool) -> String {
         } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
             (
                 "file:///",
-                stripped.replace('\\', "/").trim_start_matches('/').to_string(),
+                stripped
+                    .replace('\\', "/")
+                    .trim_start_matches('/')
+                    .to_string(),
             )
         } else if let Some(unc) = raw.strip_prefix(r"\\") {
             (
@@ -450,15 +479,9 @@ fn encode_sqlite_immutable_ro_uri_str(raw: &str, is_windows: bool) -> String {
     uri.push_str(prefix);
     for byte in normalized.as_bytes() {
         match byte {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'/'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'~'
-            | b':' => uri.push(*byte as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => {
+                uri.push(*byte as char)
+            }
             _ => uri.push_str(&format!("%{byte:02X}")),
         }
     }
@@ -498,14 +521,19 @@ fn sqlite_is_readable(conn: &Connection) -> bool {
     conn.prepare("SELECT 1 FROM sqlite_master LIMIT 1").is_ok()
 }
 
-fn sidecar_state(db_path: &Path) -> (bool, bool) {
-    let wal_path = sibling_path(db_path, "-wal");
-    let shm_path = sibling_path(db_path, "-shm");
-    let wal_nonempty = fs::metadata(&wal_path)
-        .map(|m| m.is_file() && m.len() > 0)
-        .unwrap_or(false);
-    let shm_exists = shm_path.is_file();
-    (wal_nonempty, shm_exists)
+// SQLite allocates the WAL index in 32 KiB regions. Even a read-only
+// connection can create a missing index or extend a truncated one.
+const WAL_INDEX_REGION_BYTES: u64 = 32 * 1024;
+
+fn sidecar_len(db: &Path, suffix: &str) -> Result<u64, String> {
+    match fs::symlink_metadata(sibling_path(db, suffix)) {
+        Ok(meta) if meta.is_file() => Ok(meta.len()),
+        Ok(_) => Err(format!(
+            "Refusing non-regular ZCode SQLite {suffix} sidecar"
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(format!("Cannot inspect ZCode SQLite {suffix} sidecar: {e}")),
+    }
 }
 
 fn is_sqlite_retryable_err(msg: &str) -> bool {
@@ -525,49 +553,34 @@ fn is_sqlite_retryable_err(msg: &str) -> bool {
 
 /// Open ZCode's SQLite DB strictly read-only without modifying source files or creating sidecars.
 pub(crate) fn open_zcode_readonly(db_path: &Path) -> Result<(Connection, bool), String> {
-    if !db_path.is_file() {
-        return Err(format!(
-            "ZCode SQLite database not found: {}",
+    let target = db_target(db_path).ok_or_else(|| {
+        format!(
+            "Missing or forbidden ZCode SQLite database: {}",
             db_path.display()
-        ));
-    }
-    if is_forbidden_credential_path(db_path) {
-        return Err(format!(
-            "Refusing to open non-SQLite or credential path as ZCode DB: {}",
-            db_path.display()
-        ));
-    }
-    let canonical = fs::canonicalize(db_path).ok().filter(|p| p != db_path);
-    let target_path = canonical.as_deref().unwrap_or(db_path);
-    if is_forbidden_credential_path(target_path) || !has_sqlite3_magic_header(target_path) {
+        )
+    })?;
+    let target_path = target.as_path();
+    if !has_sqlite3_magic_header(target_path) {
         return Err(format!(
             "Target path is not a valid ZCode SQLite database: {}",
             db_path.display()
         ));
     }
-    let (wal_a, shm_a) = sidecar_state(db_path);
-    let (wal_b, shm_b) = canonical
-        .as_deref()
-        .map(sidecar_state)
-        .unwrap_or((false, false));
-    let wal_nonempty = wal_a || wal_b;
-    let shm_exists = shm_a || shm_b;
+    let wal_nonempty = sidecar_len(target_path, "-wal")? > 0;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
 
     if !wal_nonempty {
-        let abs = std::path::absolute(target_path).unwrap_or_else(|_| target_path.to_path_buf());
-        let uri = encode_sqlite_immutable_ro_uri(&abs).ok_or_else(|| {
+        let uri = encode_sqlite_immutable_ro_uri(target_path).ok_or_else(|| {
             format!(
                 "ZCode SQLite path is not valid UTF-8: {}",
                 db_path.display()
             )
         })?;
-        let conn =
-            Connection::open_with_flags(&uri, flags | OpenFlags::SQLITE_OPEN_URI).map_err(|e| {
-                format!("Failed to open ZCode SQLite DB {}: {e}", db_path.display())
-            })?;
+        let conn = Connection::open_with_flags(&uri, flags | OpenFlags::SQLITE_OPEN_URI)
+            .map_err(|e| format!("Failed to open ZCode SQLite DB {}: {e}", db_path.display()))?;
         let _ = conn.busy_timeout(Duration::ZERO);
-        let _ = conn.execute_batch("PRAGMA query_only = ON;");
+        conn.execute_batch("PRAGMA query_only = ON;")
+            .map_err(|e| format!("Cannot enable SQLite query_only: {e}"))?;
         if !sqlite_is_readable(&conn) {
             return Err(format!(
                 "ZCode SQLite DB is not readable: {}",
@@ -577,9 +590,10 @@ pub(crate) fn open_zcode_readonly(db_path: &Path) -> Result<(Connection, bool), 
         return Ok((conn, true));
     }
 
-    if !shm_exists {
+    let shm_len = sidecar_len(target_path, "-shm")?;
+    if shm_len < WAL_INDEX_REGION_BYTES || shm_len % WAL_INDEX_REGION_BYTES != 0 {
         return Err(format!(
-            "ZCode SQLite WAL found without -shm sidecar ({}); skipping read to avoid modifying source",
+            "ZCode SQLite WAL found without a complete -shm sidecar ({}); skipping read to avoid modifying source",
             db_path.display()
         ));
     }
@@ -591,7 +605,8 @@ pub(crate) fn open_zcode_readonly(db_path: &Path) -> Result<(Connection, bool), 
         )
     })?;
     let _ = conn.busy_timeout(BUSY_TIMEOUT);
-    let _ = conn.execute_batch("PRAGMA query_only = ON;");
+    conn.execute_batch("PRAGMA query_only = ON;")
+        .map_err(|e| format!("Cannot enable SQLite query_only: {e}"))?;
     if !sqlite_is_readable(&conn) {
         return Err(format!(
             "ZCode live-WAL SQLite DB is not readable: {}",
@@ -707,7 +722,9 @@ pub(crate) fn normalize_model(raw: Option<&str>) -> String {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return DEFAULT_MODEL_NAME.to_string();
     };
-    if s.eq_ignore_ascii_case("unknown") || s.len() > MAX_MODEL_LEN || s.chars().any(char::is_control)
+    if s.eq_ignore_ascii_case("unknown")
+        || s.len() > MAX_MODEL_LEN
+        || s.chars().any(char::is_control)
     {
         return DEFAULT_MODEL_NAME.to_string();
     }
@@ -720,7 +737,16 @@ fn prefers_disjoint_input(provider_id: Option<&str>, model_id: Option<&str>) -> 
     // Anthropic / Claude APIs emit uncached `input_tokens` disjoint from `cache_read` /
     // `cache_creation`, with `output_tokens` inclusive of thinking tokens.
     // Exclude Z.AI / BigModel / GLM coding-plan endpoints even when routed via Anthropic compat.
-    if prov.contains("bigmodel") || prov.contains("z.ai") || prov.contains("zai") || model.starts_with("glm") {
+    // Replay accepts these namespaces too. A prefix must not change bucket semantics.
+    let model = match model.split_once('/') {
+        Some(("z-ai" | "zhipu" | "bigmodel", id)) => id,
+        _ => model.as_str(),
+    };
+    if prov.contains("bigmodel")
+        || prov.contains("z.ai")
+        || prov.contains("zai")
+        || model.starts_with("glm")
+    {
         return false;
     }
     prov.contains("anthropic")
@@ -854,8 +880,8 @@ pub fn parse_usage_rows(
     db_path: &Path,
     cutoff_date: NaiveDate,
 ) -> Result<Vec<ZCodeUsageRecord>, String> {
-    let query_cutoff_ms = local_midnight_ms(cutoff_date)
-        .map(|ms| ms.saturating_sub(24 * 60 * 60 * 1000));
+    let query_cutoff_ms =
+        local_midnight_ms(cutoff_date).map(|ms| ms.saturating_sub(24 * 60 * 60 * 1000));
 
     with_zcode_readonly_retry(db_path, |conn| {
         let cols = table_columns(conn, "model_usage")?;
@@ -926,8 +952,8 @@ pub fn parse_usage_rows(
             .next()
             .map_err(|e| format!("Failed to iterate ZCode model_usage: {e}"))?
         {
-            let session_id = sql_value_text(row.get(0).unwrap_or(SqlValue::Null))
-                .unwrap_or_default();
+            let session_id =
+                sql_value_text(row.get(0).unwrap_or(SqlValue::Null)).unwrap_or_default();
             let provider_raw = sql_value_text(row.get(1).unwrap_or(SqlValue::Null));
             let model_raw = sql_value_text(row.get(2).unwrap_or(SqlValue::Null));
             let completed_ms = parse_sqlite_timestamp(row.get(3).unwrap_or(SqlValue::Null));
@@ -1174,22 +1200,29 @@ mod tests {
     fn multi_candidate_probe_falls_back_past_broken_first_binary() {
         use std::os::unix::fs::PermissionsExt;
         let dir = temp_test_dir("multi-cand");
-        let broken = dir.join("broken-zcode");
-        let working = dir.join("working-zcode");
+        let first = dir.join("first");
+        let second = dir.join("second");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        let broken = first.join("zcode");
+        let working = second.join("zcode");
         fs::write(&broken, "#!/bin/sh\nexit 1\n").unwrap();
         fs::write(&working, "#!/bin/sh\necho '0.18.4'\n").unwrap();
         fs::set_permissions(&broken, fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(&working, fs::Permissions::from_mode(0o755)).unwrap();
 
-        let snap = fetch_zcode_quota_from_candidates(
-            &[broken, working.clone()],
-            false,
-            false,
-            Duration::from_secs(5),
-        )
-        .unwrap();
+        let candidates = candidates_in_dirs([first.clone(), first, second]);
+        assert_eq!(candidates, [broken.clone(), working.clone()]);
+        let snap =
+            fetch_zcode_quota_from_candidates(&candidates, false, false, Duration::from_secs(5))
+                .unwrap();
         assert_eq!(snap.cli_version.as_deref(), Some("0.18.4"));
         assert_eq!(snap.agy_binary, working.to_string_lossy());
+        assert_eq!(detected_candidate(&candidates, Some(&snap)), Some(working));
+        assert_eq!(
+            detect_provider_path(broken.to_str(), Some(&snap)),
+            Some(broken)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1280,8 +1313,110 @@ mod tests {
     }
 
     #[test]
+    fn db_only_mode_requires_a_readable_usage_schema() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("test.sqlite");
+        fs::write(&db, b"not SQLite").unwrap();
+        assert!(!has_usage_schema(&db));
+        fs::remove_file(&db).unwrap();
+        {
+            let c = Connection::open(&db).unwrap();
+            c.execute_batch("CREATE TABLE other (started_at INTEGER)")
+                .unwrap();
+            assert!(!has_usage_schema(&db));
+            c.execute_batch("CREATE TABLE model_usage (started_at INTEGER)")
+                .unwrap();
+            assert!(!has_usage_schema(&db));
+            c.execute_batch("ALTER TABLE model_usage ADD COLUMN input_tokens INTEGER")
+                .unwrap();
+        }
+        assert!(has_usage_schema(&db));
+        let probe = |custom| {
+            fetch_zcode_quota_from_candidates(&[], custom, has_usage_schema(&db), Duration::ZERO)
+        };
+        assert!(probe(false).unwrap().agy_binary.is_empty());
+        assert!(probe(true).is_err());
+    }
+
+    #[test]
+    fn reads_live_wal_but_never_rebuilds_incomplete_sidecars() {
+        let tmp = tempfile::tempdir().unwrap();
+        let live = tmp.path().join("live.sqlite");
+        let c = create_test_zcode_db(&live);
+        c.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             INSERT INTO model_usage (id, session_id, status, started_at, input_tokens)
+             VALUES ('req', 's', 'completed', 1760000000000, 720);",
+        )
+        .unwrap();
+        let cutoff = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        let wal = sibling_path(&live, "-wal");
+        let before = fs::read(&wal).unwrap();
+        assert!(!before.is_empty());
+        let rows = parse_usage_rows(&live, cutoff).unwrap();
+        assert_eq!(rows[0].total_tokens, 720);
+        assert_eq!(fs::read(&wal).unwrap(), before);
+
+        // Simulate a database copy with its WAL but no usable WAL index.
+        let db = tmp.path().join("copy.sqlite");
+        fs::copy(&live, &db).unwrap();
+        fs::copy(&wal, sibling_path(&db, "-wal")).unwrap();
+        let shm = sibling_path(&db, "-shm");
+        #[cfg(unix)]
+        {
+            let alias = tmp.path().join("alias.sqlite");
+            std::os::unix::fs::symlink(&db, &alias).unwrap();
+            fs::write(sibling_path(&alias, "-shm"), vec![0u8; 32768]).unwrap();
+            assert!(parse_usage_rows(&alias, cutoff).is_err());
+            assert!(!shm.exists());
+        }
+        for size in [0, 512, 32769] {
+            let bytes = vec![0u8; size];
+            fs::write(&shm, &bytes).unwrap();
+            assert!(parse_usage_rows(&db, cutoff).is_err());
+            assert_eq!(fs::read(&shm).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn glm_namespaces_do_not_change_cache_or_reasoning_buckets() {
+        for prefix in ["", "z-ai/", "zhipu/", "bigmodel/"] {
+            let model = format!("{prefix}GLM-5.4");
+            let norm = normalize_zcode_tokens(
+                Some("anthropic"),
+                Some(&model),
+                1000,
+                100,
+                0,
+                Some(0),
+                900,
+                None,
+                Some(0),
+            )
+            .unwrap();
+            assert_eq!((norm.input_tokens, norm.total_tokens), (100, 1100));
+            let tied = normalize_zcode_tokens(
+                Some("anthropic"),
+                Some(&model),
+                1000,
+                1000,
+                500,
+                Some(0),
+                500,
+                Some(2500),
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                (tied.input_tokens, tied.output_tokens, tied.reasoning_tokens),
+                (500, 1000, 500)
+            );
+        }
+    }
+
+    #[test]
     fn custom_path_missing_returns_explicit_error() {
-        let err = find_zcode_binary(Some("/nonexistent/path/to/zcode")).unwrap_err();
+        let err = resolve_zcode_candidates(Some("/nonexistent/path/to/zcode")).unwrap_err();
         assert!(err.contains("Custom zcode path"));
     }
 
@@ -1315,8 +1450,9 @@ mod tests {
 
         // Verify against the actual bundled SQLite URI parser that empty-authority UNC URIs are
         // accepted (never failing with `invalid uri authority`).
-        let flags =
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI;
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI;
         for uri in [&win_ext, &win_ext_unc, &win_unc] {
             if let Err(err) = Connection::open_with_flags(uri, flags) {
                 let msg = err.to_string().to_ascii_lowercase();
@@ -1332,7 +1468,11 @@ mod tests {
     fn resolves_official_zcode_db_env_precedence_and_refuses_credential_files() {
         let home = PathBuf::from("/tmp/fake-home");
         assert_eq!(
-            resolve_db_path_from(Some("/a/custom.sqlite"), Some("/b/alias.sqlite"), Some(&home)),
+            resolve_db_path_from(
+                Some("/a/custom.sqlite"),
+                Some("/b/alias.sqlite"),
+                Some(&home)
+            ),
             Some(PathBuf::from("/a/custom.sqlite"))
         );
         assert_eq!(

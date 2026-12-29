@@ -86,7 +86,7 @@ pub fn expected_parser_version(provider: &str) -> u32 {
         PROVIDER_COMMANDCODE => 2,
         PROVIDER_DSH => 2,
         PROVIDER_OPENCODE => 1,
-        PROVIDER_ZCODE => 1,
+        PROVIDER_ZCODE => 2,
         _ => 1,
     }
 }
@@ -1849,25 +1849,22 @@ fn discover_provider_plan(
             }
         }
         PROVIDER_ZCODE => {
-            if let Some(ref db_path) = roots.zcode_db {
-                let wal = zcode_quota::effective_wal_path(db_path);
-                // Intentionally exclude `-shm`: read-only WAL inspection can touch `-shm` mtime.
-                let (stamp, mtime, hot) = inspect_composite_paths(&[db_path, &wal], scan_started);
-                if mtime.0 != i64::MIN {
-                    let entry_key = String::from("zcode:db");
-                    seen_keys.insert(entry_key.clone());
-                    let existing = existing_meta.get(&entry_key);
-                    if is_meta_cache_hit(existing, &stamp, hot) {
-                        cached_hits += 1;
-                    } else {
-                        dirty_specs.push(DirtyJobSpec::ZCodeDb {
-                            entry_key,
-                            path: db_path.clone(),
-                            stamp,
-                            mtime,
-                            hot,
-                        });
-                    }
+            if let Some(files) = roots.zcode_db.as_deref().and_then(zcode_quota::db_files) {
+                // A failed read may retain prior usage only for the same database.
+                // Exclude -shm because SQLite updates reader marks during live WAL reads.
+                let (stamp, mtime, hot) =
+                    inspect_composite_paths(&[&files.db, &files.wal], scan_started);
+                seen_keys.insert(files.key.clone());
+                if is_meta_cache_hit(existing_meta.get(&files.key), &stamp, hot) {
+                    cached_hits += 1;
+                } else {
+                    dirty_specs.push(DirtyJobSpec::ZCodeDb {
+                        entry_key: files.key,
+                        path: files.db,
+                        stamp,
+                        mtime,
+                        hot,
+                    });
                 }
             }
         }
@@ -6222,6 +6219,42 @@ mod tests {
         assert!(mgr2.stats().files_cached >= 1);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn zcode_retains_cached_usage_only_for_the_same_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let index = tmp.path().join("index.zst");
+        let a = tmp.path().join("a.sqlite");
+        let b = tmp.path().join("b.sqlite");
+        for (path, count) in [(&a, 54321), (&b, 12345)] {
+            let db = rusqlite::Connection::open(path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE model_usage(session_id TEXT, input_tokens INTEGER, started_at INTEGER)",
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO model_usage VALUES ('s', ?1, ?2)",
+                rusqlite::params![count, Utc::now().timestamp_millis()],
+            )
+            .unwrap();
+        }
+        let scan = |path: &Path| {
+            let mut roots = ScanRoots::under_home(&home);
+            roots.zcode_db = Some(path.to_owned());
+            let mgr = TokenIndexManager::with_config(index.clone(), Some(roots), Duration::ZERO);
+            let (report, _) = mgr.local_token_usage(Some("zcode"), true);
+            (report.last_7d.zcode.total_tokens, report.zcode_sessions)
+        };
+        assert_eq!(scan(&a), (54321, 1));
+        fs::write(tmp.path().join("a.sqlite-wal"), b"incomplete").unwrap();
+        assert_eq!(scan(&a), (54321, 1));
+        let b_wal = tmp.path().join("b.sqlite-wal");
+        fs::write(&b_wal, b"incomplete").unwrap();
+        assert_eq!(scan(&b), (0, 0));
+        fs::remove_file(b_wal).unwrap();
+        assert_eq!(scan(&b), (12345, 1));
     }
 
     #[test]

@@ -111,7 +111,7 @@ fn expected_parser_version(provider: &str) -> i64 {
         PROVIDER_COMMANDCODE => 2,
         PROVIDER_DSH => 2,
         PROVIDER_OPENCODE => 2,
-        PROVIDER_ZCODE => 1,
+        PROVIDER_ZCODE => 2,
         _ => 2,
     }
 }
@@ -1189,21 +1189,16 @@ fn prepare_sync_batches(
     }
 
     // ZCode CLI/Desktop shared SQLite (`~/.zcode/cli/db/db.sqlite`, read-only `model_usage` projection).
-    if let Some(ref db_path) = roots.zcode_db {
-        if db_path.is_file() {
-            let ver = expected_parser_version(PROVIDER_ZCODE);
-            let wal_path = zcode_quota::effective_wal_path(db_path);
-            let aux = wal_path.is_file().then_some(wal_path.as_path());
-            let file_key = format!("zcode:{}", db_path.to_string_lossy());
-            if let Some(stamp) = build_stamp(db_path, aux, ver, scan_now_secs) {
-                seen_file_keys.insert(file_key.clone());
-                if !stamp_unchanged(existing.get(&file_key), &stamp) {
-                    jobs.push(ParseJob::ZCode {
-                        file_key,
-                        stamp,
-                        db_path: db_path.clone(),
-                    });
-                }
+    if let Some(files) = roots.zcode_db.as_deref().and_then(zcode_quota::db_files) {
+        let ver = expected_parser_version(PROVIDER_ZCODE);
+        if let Some(stamp) = build_stamp(&files.db, Some(&files.wal), ver, scan_now_secs) {
+            seen_file_keys.insert(files.key.clone());
+            if !stamp_unchanged(existing.get(&files.key), &stamp) {
+                jobs.push(ParseJob::ZCode {
+                    file_key: files.key,
+                    stamp,
+                    db_path: files.db,
+                });
             }
         }
     }
@@ -1360,7 +1355,9 @@ fn prepare_sync_batches(
             if seen_file_keys.contains(*k) {
                 return false;
             }
-            if effective_horizon >= RETENTION_DAYS {
+            // The single ZCode DB is always discovered, even on a short scan.
+            // Never mix a previous environment override into the current report.
+            if k.starts_with("zcode:") || effective_horizon >= RETENTION_DAYS {
                 true
             } else {
                 stamp.mtime_secs.max(stamp.aux_mtime_secs) >= collect_cutoff_secs.saturating_add(60)
@@ -10403,6 +10400,27 @@ mod tests {
         let _ = fs::remove_file(&tmp_db);
         let _ = fs::remove_file(tmp_db.with_extension("sqlite-wal"));
         let _ = fs::remove_file(tmp_db.with_extension("sqlite-shm"));
+    }
+
+    #[test]
+    fn zcode_short_scan_drops_requests_from_an_old_database_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut roots = ScanRoots::under_home(tmp.path());
+        let original = tmp.path().join("a.sqlite");
+        let replacement = tmp.path().join("b.sqlite");
+        for path in [&original, &replacement] {
+            let db = Connection::open(path).unwrap();
+            db.execute_batch("CREATE TABLE model_usage (started_at INTEGER, input_tokens INTEGER)")
+                .unwrap();
+        }
+        let old = zcode_quota::db_files(&original).unwrap();
+        let mut stamp = build_stamp(&old.db, None, expected_parser_version(PROVIDER_ZCODE), 0)
+            .unwrap();
+        stamp.mtime_secs = 1;
+        let existing = HashMap::from([(old.key.clone(), stamp)]);
+        roots.zcode_db = Some(replacement);
+        let (_, stale, _) = prepare_sync_batches(&existing, &roots, 2);
+        assert_eq!(stale, vec![old.key]);
     }
 
     #[test]

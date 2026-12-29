@@ -462,7 +462,11 @@ async fn apply_app_theme_on_main_thread(app: &AppHandle, state: &AppStateHandle,
     }
 }
 
-fn detect_provider_path(provider: &str, settings: &AppSettings) -> Option<String> {
+fn detect_provider_path(
+    provider: &str,
+    settings: &AppSettings,
+    snapshot: Option<&QuotaSnapshot>,
+) -> Option<String> {
     let found = match provider {
         PROVIDER_ANTIGRAVITY => {
             pty_quota::find_agy_binary(settings.custom_agy_path.as_deref()).ok()
@@ -500,7 +504,9 @@ fn detect_provider_path(provider: &str, settings: &AppSettings) -> Option<String
             desktop_usage::Roots::from_env().detected_path(provider)
         }
         PROVIDER_OPENCODE => opencode_quota::detect_provider_path(settings.custom_opencode_path.as_deref()),
-        PROVIDER_ZCODE => zcode_quota::detect_provider_path(settings.custom_zcode_path.as_deref()),
+        PROVIDER_ZCODE => {
+            zcode_quota::detect_provider_path(settings.custom_zcode_path.as_deref(), snapshot)
+        }
         _ => None,
     };
     found.map(|p| p.to_string_lossy().into_owned())
@@ -525,9 +531,9 @@ fn has_local_provider_logs(provider: &str) -> bool {
 fn is_provider_refreshable_with(
     binary_detected: bool,
     has_custom_path: bool,
-    has_local_logs: bool,
+    has_local_logs: impl FnOnce() -> bool,
 ) -> bool {
-    binary_detected || (!has_custom_path && has_local_logs)
+    binary_detected || (!has_custom_path && has_local_logs())
 }
 
 /// Returns true when a provider can produce a live or local-log snapshot: either its CLI binary
@@ -535,9 +541,9 @@ fn is_provider_refreshable_with(
 /// existing session logs on disk.
 fn is_provider_refreshable(provider: &str, settings: &AppSettings) -> bool {
     is_provider_refreshable_with(
-        detect_provider_path(provider, settings).is_some(),
+        detect_provider_path(provider, settings, None).is_some(),
         has_custom_provider_path(provider, settings),
-        has_local_provider_logs(provider),
+        || has_local_provider_logs(provider),
     )
 }
 
@@ -667,7 +673,7 @@ impl AppStateHandle {
                 .get(id)
                 .cloned()
                 .unwrap_or((None, false, None, None));
-            let detected_path = detect_provider_path(id, &settings);
+            let detected_path = detect_provider_path(id, &settings, snapshot.as_ref());
             providers.insert(
                 id.to_string(),
                 ProviderQuotaState {
@@ -2811,7 +2817,7 @@ fn maybe_self_heal_errored_provider(app: &AppHandle, state: &AppStateHandle, pro
         guard.settings.clone()
     };
 
-    if detect_provider_path(provider_id, &settings_for_detect).is_some() {
+    if detect_provider_path(provider_id, &settings_for_detect, None).is_some() {
         trigger_refresh_provider(
             app.clone(),
             state.clone(),
@@ -2848,7 +2854,7 @@ fn maybe_bootstrap_local_only_provider(app: &AppHandle, state: &AppStateHandle, 
     // DSH / OpenCode / Qoder may have local records without a CLI. With a CLI, respect
     // the usual network refresh policy, including manual-only settings.
     if matches!(provider_id, PROVIDER_DSH | PROVIDER_OPENCODE | PROVIDER_QODER)
-        && detect_provider_path(provider_id, &settings).is_some()
+        && detect_provider_path(provider_id, &settings, None).is_some()
     {
         return;
     }
@@ -6323,14 +6329,14 @@ mod tests {
     #[test]
     fn provider_refreshable_supports_local_log_only_fallback_unless_custom_path_overrides() {
         // Binary detected -> always refreshable.
-        assert!(is_provider_refreshable_with(true, false, false));
-        assert!(is_provider_refreshable_with(true, true, false));
+        assert!(is_provider_refreshable_with(true, false, || false));
+        assert!(is_provider_refreshable_with(true, true, || false));
         // No binary, no custom override, local logs exist -> refreshable (Local Token Mode).
-        assert!(is_provider_refreshable_with(false, false, true));
+        assert!(is_provider_refreshable_with(false, false, || true));
         // No binary, explicit custom path broken -> NOT silently masked by local logs.
-        assert!(!is_provider_refreshable_with(false, true, true));
+        assert!(!is_provider_refreshable_with(false, true, || true));
         // Neither binary nor local logs -> not refreshable.
-        assert!(!is_provider_refreshable_with(false, false, false));
+        assert!(!is_provider_refreshable_with(false, false, || false));
 
         let mut settings = AppSettings::default();
         assert!(!has_custom_provider_path(PROVIDER_QODER, &settings));
