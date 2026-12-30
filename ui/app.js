@@ -3996,7 +3996,9 @@
     syncQuotaHistory();
   }
 
+  let refreshGaugePace;
   function renderGaugeContents(view) {
+    refreshGaugePace = null;
     if (state.gaugeAnimFrame) {
       cancelAnimationFrame(state.gaugeAnimFrame);
       state.gaugeAnimFrame = null;
@@ -4368,6 +4370,23 @@
       ${footPillHtml}
       ${quotaHistoryButton(historyKind)}
     `;
+
+    if (!isStaleCached && !snap.cached && getWindowRemainingPct(win) != null) {
+      const svg = card.querySelector(".gauge-svg");
+      const metric = effectiveWindow === "weekly" ? "Weekly" : "Session";
+      refreshGaugePace = () => {
+        const fraction = window.quotaTimeFraction(win, snap.fetched_at, metric, activePid);
+        svg.querySelector(".quota-marker")?.remove();
+        if (fraction == null) {
+          delete svg.dataset.pace;
+          refreshGaugePace = null;
+          return;
+        }
+        svg.dataset.pace = window.quotaLevel(pct, fraction);
+        svg.insertAdjacentHTML("beforeend", window.quotaMarker(fraction, "gauge"));
+      };
+      refreshGaugePace();
+    }
 
     // Sync spring sliding thumb on [Weekly | 5H] toggle
     const gaugeToggle = card.querySelector(".gauge-toggle");
@@ -6598,16 +6617,19 @@
         const pctNum = q.placeholder || stale ? 0 : parseInt(q.value, 10);
         const resetTxt = stale ? "" : window.compactQuotaReset(q.window, provider?.snapshot?.fetched_at);
         const pctText = stale && !q.placeholder ? q.value + " · " + t().kpiStale : q.value;
-        const barColor = pctNum >= 50 ? "#16a34a" : pctNum >= 20 ? "#d97706" : "#dc2626";
+        const fraction = stale || q.placeholder ? null
+          : window.quotaTimeFraction(q.window, provider?.snapshot?.fetched_at, q.label, pid);
+        const barColor = { ok: "#16a34a", warn: "#d97706", crit: "#dc2626" }[window.quotaLevel(pctNum, fraction)];
         const c = 2 * Math.PI * 11;
         const arc = c * 0.78;
         const fill = pctNum > 0 ? arc * (pctNum / 100) : 0;
         parts.push(
           `<span style="display:inline-flex;align-items:center;gap:5px;padding:2px 6px;">` +
             `<span style="position:relative;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;flex-shrink:0;">` +
-              `<svg width="26" height="26" viewBox="0 0 26 26" style="transform:rotate(130deg);display:block;">` +
+              `<svg width="26" height="26" viewBox="-1 -1 28 28" style="transform:rotate(130deg);display:block;">` +
                 `<circle cx="13" cy="13" r="11" fill="none" stroke="rgba(15,23,42,0.14)" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="${arc.toFixed(1)} ${c.toFixed(1)}"></circle>` +
                 (fill > 0 ? `<circle cx="13" cy="13" r="11" fill="none" stroke="${barColor}" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="${fill.toFixed(1)} ${c.toFixed(1)}"></circle>` : "") +
+                window.quotaMarker(fraction, "preview") +
               `</svg>` +
               `<img src="${escapeHtml(meta.iconSrc)}" width="12" height="12" alt="" style="position:absolute;" />` +
             `</span>` +
@@ -11444,6 +11466,7 @@
       if (!document.hidden && state.view) {
         renderStatusbar(state.view);
         refreshStaleRelativeTimes(state.view);
+        refreshGaugePace?.();
         renderProviderRibbon(state.view);
         if (IS_WINDOWS && state.activeView === "settings" && state.settingsTab === "menubar") {
           renderTrayPreview(state.view);

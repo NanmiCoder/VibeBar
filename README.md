@@ -156,6 +156,12 @@ Choose **Year in review** in the sidebar, pick a year and sources, then select *
 - Replay combines [Kimi short IDs](https://www.kimi.com/code/docs/en/kimi-code/models) such as `k3` across Claude Code and Kimi Code. The summary shows coverage with and without reference rates. Details name the basis for each estimate that uses a comparable model, archived price or third-party quote. Recognized free routes count toward usage only.
 - DeepSeek estimates span off-peak and peak rates. Older Harness records without separate totals or write details contribute only their recorded input, cache hits and output. For summaries that combine input and cache writes, Replay uses the lowest and highest applicable rates. The breakdown identifies both subsets. Requests with ambiguous context tiers remain unpriced.
 
+### Reading quota pace
+
+![Windows dock with 40% left in green for two days and 88% in amber for six days and seventeen hours](./assets/readme/quota-pace.png)
+
+The gray marker shows the fraction of the quota window still to go. Assuming steady use, green means the remaining quota reaches or exceeds that marker. Amber means usage is running ahead of time. Below 20% remaining, red takes priority. If the period or reset is unknown, the marker stays hidden and existing colors apply.
+
 ## How VibeBar Queries Each Provider
 
 VibeBar **never** sends HTTP requests to any AI provider and **never** reads your OS Keychain, API keys, or OAuth tokens. Live quota is queried strictly through each **unmodified official local CLI**, paired with **pure offline local log scanning** for token and cache-hit analytics:

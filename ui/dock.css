@@ -11,6 +11,8 @@
 }
 
 html[data-theme="dark"] {
+  --quota-marker: #ccc;
+  --surface: #202020;
   --dock-ink: #f3f4f6;
   --dock-muted: #9ca3af;
   --dock-hover: rgba(255, 255, 255, 0.12);

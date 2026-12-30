@@ -4413,8 +4413,13 @@ html[data-theme="dark"] .prov-vis-chip.active {
 }
 
 .gauge-tick-live.is-active {
-  stroke: var(--accent);
+  stroke: var(--pace-color, var(--accent));
 }
+
+html[data-theme="dark"] { --quota-marker: #ccc; }
+.gauge-svg[data-pace="ok"] { --pace-color: var(--green); }
+.gauge-svg[data-pace="warn"] { --pace-color: var(--amber); }
+.gauge-svg[data-pace="crit"] { --pace-color: #dc2626; }
 
 /* ==================== EMPTY / LOADING / SKELETON STATES ==================== */
 .inline-state-box {
