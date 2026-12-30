@@ -1835,6 +1835,8 @@ fn hide_tray_hover_preview_window(app: &AppHandle, state: &AppStateHandle) {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct DockWidgetItem {
+    pub window_minutes: Option<u32>,
+    pub window_role: Option<String>,
     pub fetched_at: Option<String>,
     pub provider: String,
     pub name: String,
@@ -1949,6 +1951,8 @@ fn build_dock_widget_payload(state: &AppStateHandle) -> (DockWidgetPayload, bool
                 .map(str::to_owned)
         });
         items.push(DockWidgetItem {
+            window_minutes: selected.and_then(|(_, w)| w.window_minutes),
+            window_role: selected.and_then(|(_, w)| w.window_role.clone()),
             fetched_at: snap.map(|s| s.fetched_at.clone()),
             provider: pid.to_string(),
             name: provider_display_name(pid).to_string(),

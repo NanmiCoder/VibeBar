@@ -3603,6 +3603,70 @@ describe("VibeBar UI Headless Chromium E2E", () => {
     }
   });
 
+  it("compares quota with time left in the selected window and drops expired markers", async () => {
+    const { page, context, errors } = await openPage("index.html", undefined, { platform: "Win32" });
+    try {
+      const marker = page.locator("#gauge-card .quota-marker");
+      for (const [slot, fraction] of [["weekly", 102 / 168], ["5h", 0.45]]) {
+        await page.click(`[data-gw="${slot}"]`);
+        await marker.waitFor();
+        const angle = parseFloat((await marker.getAttribute("transform")).slice(7));
+        assert.ok(Math.abs(angle - (180 + 180 * fraction)) < 0.1);
+      }
+      const samples = await page.evaluate(() => {
+        const now = Date.now();
+        const fetched = new Date(now).toISOString();
+        const time = (win, provider = "codex", age = 0) =>
+          window.quotaTimeFraction(win, fetched, "Weekly", provider, now + age);
+        return [
+          time({ resets_in: "1h" }, "codex", 3600000),
+          time({ resets_in: "1h" }, "qoder"),
+          time({ resets_in: "8d" }),
+          time({ resets_in: "1h", window_role: "primary" }),
+          time({ resets_in: "45m", window_minutes: 90 }),
+          window.quotaLevel(50, 0.5), window.quotaLevel(19, 0.1), window.quotaLevel(40, null),
+        ];
+      });
+      assert.deepEqual(samples, [null, null, null, null, 0.5, "ok", "crit", "warn"]);
+      await page.click("#nav-settings");
+      await page.click("#tab-settings-menubar");
+      await page.locator("#tray-preview-strip .quota-marker").first().waitFor();
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("draws one neutral marker per comparable dock ring and warns even at 88%", async () => {
+    const { page, context, errors } = await openPage("dock.html", { width: 264, height: 44 }, { platform: "Win32" });
+    try {
+      await page.waitForSelector(".dock-tile");
+      await page.evaluate(() => {
+        const item = (provider, remaining_percent, resets_in) => ({
+          provider, name: provider, remaining_percent, resets_in, metric_label: "Weekly",
+          fetched_at: new Date().toISOString(),
+        });
+        window.__emitDock({
+          orientation: "horizontal", resolved_theme: "light", locked: true,
+          items: [item("antigravity", 85, "5d20h"), item("claude", 40, "2d"), item("codex", 88, "6d17h")],
+        });
+      });
+      assert.equal(await page.locator(".quota-marker").count(), 3);
+      assert.equal(await page.locator(".dock-ring-fill.level-ok").count(), 2);
+      assert.equal(await page.locator('[data-provider="codex"] .level-warn').count(), 1);
+      assert.equal(await page.locator(".quota-marker path:last-child").first()
+        .evaluate((p) => getComputedStyle(p).stroke), "rgb(102, 102, 102)");
+      if (process.env.VIBEBAR_SCREENSHOT_DIR) {
+        await page.locator("#dock-root").screenshot({
+          path: path.join(process.env.VIBEBAR_SCREENSHOT_DIR, "quota-pace.png"), animations: "disabled",
+        });
+      }
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  });
+
   it("renders Windows Taskbar settings, circular gauge strip preview, and dock.html in horizontal and vertical modes", async () => {
     const winSettings = await openPage("index.html", { width: 984, height: 620 }, {
       platform: "Win32",

@@ -19,14 +19,10 @@
 
   const root = document.getElementById("dock-root");
 
-  function levelClass(pct) {
-    if (typeof pct !== "number" || Number.isNaN(pct)) return "level-none";
-    if (pct >= 50) return "level-ok";
-    if (pct >= 20) return "level-warn";
-    return "level-crit";
-  }
-
-  function buildRingSvg(pctNum, hasPct) {
+  function buildRingSvg(pctNum, hasPct, item) {
+    const fraction = hasPct
+      ? window.quotaTimeFraction(item, item.fetched_at, item.metric_label, item.provider)
+      : null;
     const size = 30;
     const r = 13;
     const c = 2 * Math.PI * r;
@@ -34,7 +30,7 @@
     const fill = hasPct && pctNum > 0 ? arc * (pctNum / 100) : 0;
     const ns = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", `0 0 ${size} ${size}`);
+    svg.setAttribute("viewBox", "-1 -1 32 32");
     svg.setAttribute("class", "dock-ring-svg");
 
     const track = document.createElementNS(ns, "circle");
@@ -50,10 +46,11 @@
       prog.setAttribute("cx", String(size / 2));
       prog.setAttribute("cy", String(size / 2));
       prog.setAttribute("r", String(r));
-      prog.setAttribute("class", `dock-ring-fill ${levelClass(pctNum)}`);
+      prog.setAttribute("class", `dock-ring-fill level-${window.quotaLevel(pctNum, fraction)}`);
       prog.setAttribute("stroke-dasharray", `${fill.toFixed(2)} ${c.toFixed(2)}`);
       svg.appendChild(prog);
     }
+    svg.insertAdjacentHTML("beforeend", window.quotaMarker(fraction, "dock"));
     return svg;
   }
 
@@ -90,7 +87,7 @@
 
       const ringWrap = document.createElement("span");
       ringWrap.className = "dock-ring-wrap";
-      ringWrap.appendChild(buildRingSvg(pctNum, hasPct && !stale));
+      ringWrap.appendChild(buildRingSvg(pctNum, hasPct && !stale, item));
 
       const img = document.createElement("img");
       img.className = "dock-icon";
