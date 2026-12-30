@@ -10,7 +10,13 @@ scratch=$(mktemp -d)
 cleanup() {
   kill "${app_pid:-}" "${wm_pid:-}" "${panel_pid:-}" 2>/dev/null || true
   wait || true
-  rm -rf "$scratch"
+  # WebKit helpers can still write to XDG_DATA_HOME after the app exits.
+  # Retry briefly, then surface any persistent cleanup error.
+  for _ in {1..5}; do
+    rm -rf -- "$scratch" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  rm -rf -- "$scratch"
 }
 trap cleanup EXIT
 export HOME="$scratch" XDG_CONFIG_HOME="$scratch/config" XDG_DATA_HOME="$scratch/data"
