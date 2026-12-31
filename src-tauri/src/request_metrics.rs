@@ -109,7 +109,7 @@ fn expected_parser_version(provider: &str) -> i64 {
         PROVIDER_QODER => 2,
         PROVIDER_TRAE => 1,
         PROVIDER_COMMANDCODE => 2,
-        PROVIDER_DSH => 2,
+        PROVIDER_DSH => 3,
         PROVIDER_OPENCODE => 2,
         PROVIDER_ZCODE => 2,
         _ => 2,
@@ -698,15 +698,28 @@ fn load_synced_horizon(conn: &Connection) -> i64 {
 
 fn db_has_stale_parser_version(conn: &Connection) -> bool {
     let Ok(mut stmt) = conn.prepare(
-        "SELECT provider, MIN(parser_version) FROM file_sync_state GROUP BY provider",
+        "SELECT provider, MIN(parser_version),
+                provider = ?1 AND file_key GLOB 'dsh:sqlite:*' AS is_dsh_sqlite
+         FROM file_sync_state GROUP BY provider, is_dsh_sqlite",
     ) else {
         return false;
     };
-    let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) else {
+    let Ok(rows) = stmt.query_map([PROVIDER_DSH], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, bool>(2)?,
+        ))
+    }) else {
         return false;
     };
-    for row in rows.flatten() {
-        if row.1 < expected_parser_version(&row.0) {
+    for (provider, version, is_dsh_sqlite) in rows.flatten() {
+        let expected = if is_dsh_sqlite {
+            i64::from(dsh_quota::SQLITE_PARSER_VERSION)
+        } else {
+            expected_parser_version(&provider)
+        };
+        if version < expected {
             return true;
         }
     }
@@ -961,6 +974,11 @@ enum ParseJob {
         file_key: String,
         stamp: FileSyncStamp,
         path: PathBuf,
+    },
+    DshSqlite {
+        file_key: String,
+        stamp: FileSyncStamp,
+        db_path: PathBuf,
     },
     CommandCode {
         file_key: String,
@@ -1336,6 +1354,7 @@ fn prepare_sync_batches(
     }
 
     let mut dsh_candidates = Vec::new();
+    let mut dsh_sqlite_candidate = None;
     if let Some(root) = &roots.dsh_sessions_dir {
         let ver = expected_parser_version(PROVIDER_DSH);
         for path in dsh_quota::candidates(root, cutoff_sys) {
@@ -1343,6 +1362,17 @@ fn prepare_sync_batches(
             if let Some(stamp) = build_stamp(&path, None, ver, scan_now_secs) {
                 seen_file_keys.insert(file_key.clone());
                 dsh_candidates.push((file_key, stamp, path));
+            }
+        }
+        let db_path = dsh_quota::sqlite_db_path(root);
+        if db_path.is_file() {
+            let wal_path = sqlite_sidecar_path(&db_path, "-wal");
+            let aux = wal_path.is_file().then_some(wal_path.as_path());
+            let file_key = format!("dsh:sqlite:{}", db_path.to_string_lossy());
+            let sqlite_ver = i64::from(dsh_quota::SQLITE_PARSER_VERSION);
+            if let Some(stamp) = build_stamp(&db_path, aux, sqlite_ver, scan_now_secs) {
+                seen_file_keys.insert(file_key.clone());
+                dsh_sqlite_candidate = Some((file_key, stamp, db_path));
             }
         }
     }
@@ -1357,7 +1387,7 @@ fn prepare_sync_batches(
             }
             // The single ZCode DB is always discovered, even on a short scan.
             // Never mix a previous environment override into the current report.
-            if k.starts_with("zcode:") || effective_horizon >= RETENTION_DAYS {
+            if k.starts_with("zcode:") || k.starts_with("dsh:sqlite:") || effective_horizon >= RETENTION_DAYS {
                 true
             } else {
                 stamp.mtime_secs.max(stamp.aux_mtime_secs) >= collect_cutoff_secs.saturating_add(60)
@@ -1386,12 +1416,21 @@ fn prepare_sync_batches(
 
     // DSH appends to one generation. If a log disappears, a surviving
     // fork can become the owner of a request previously attributed to it.
+    let dsh_deleted = stale_file_keys.iter().any(|k| k.starts_with("dsh:"));
     if !dsh_candidates.is_empty() {
-        let deleted = stale_file_keys.iter().any(|k| k.starts_with("dsh:"));
         for (file_key, stamp, path) in dsh_candidates {
-            if deleted || !stamp_unchanged(existing.get(&file_key), &stamp) {
+            if dsh_deleted || !stamp_unchanged(existing.get(&file_key), &stamp) {
                 jobs.push(ParseJob::Dsh { file_key, stamp, path });
             }
+        }
+    }
+    if let Some((file_key, stamp, db_path)) = dsh_sqlite_candidate {
+        if dsh_deleted || !stamp_unchanged(existing.get(&file_key), &stamp) {
+            jobs.push(ParseJob::DshSqlite {
+                file_key,
+                stamp,
+                db_path,
+            });
         }
     }
 
@@ -2037,42 +2076,43 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
             }
         }
         ParseJob::Dsh { file_key, stamp, path } => {
-            let events = dsh_quota::parse_file(&path).turns.into_iter()
+            let events = dsh_quota::parse_file(&path)
+                .turns
+                .into_iter()
                 .filter(|t| t.ts_ms >= cutoff_ms)
-                .map(|turn| {
-                    let totals = turn.event.totals;
-                    let latency_ms = turn.start_ms.and_then(|start| {
-                        clamp_latency(start, turn.ts_ms, MAX_PLAUSIBLE_LATENCY_MS)
-                    });
-                    ParsedRequestEvent {
-                        request_id: format!("dsh:{}", turn.id),
-                        provider: PROVIDER_DSH,
-                        source: PROVIDER_DSH,
-                        model: turn.event.model,
-                        ts_ms: turn.ts_ms,
-                        input_tokens: totals.input_tokens,
-                        cached_input_tokens: totals.cached_input_tokens,
-                        output_tokens: totals.output_tokens,
-                        reasoning_tokens: totals.reasoning_tokens,
-                        total_tokens: totals.total_tokens,
-                        latency_ms,
-                        ttft_ms: None,
-                        decode_ms: None,
-                        // step/start precedes request preparation in Harness.
-                        timing_precision: if latency_ms.is_some() {
-                            PRECISION_ESTIMATED
-                        } else {
-                            PRECISION_NONE
-                        },
-                        model_calls: 1,
-                    }
-                }).collect();
+                .map(dsh_turn_to_request_event)
+                .collect();
             ParsedFileBatch {
                 file_key,
                 provider: PROVIDER_DSH,
                 stamp,
                 events,
                 commit_stamp: true,
+            }
+        }
+        ParseJob::DshSqlite {
+            file_key,
+            stamp,
+            db_path,
+        } => {
+            let (events, ok) = match dsh_quota::try_scan_sqlite(&db_path, None) {
+                Ok(scanned) => (
+                    scanned
+                        .turns
+                        .into_iter()
+                        .filter(|t| t.ts_ms >= cutoff_ms)
+                        .map(dsh_turn_to_request_event)
+                        .collect(),
+                    true,
+                ),
+                Err(_) => (Vec::new(), false),
+            };
+            ParsedFileBatch {
+                file_key,
+                provider: PROVIDER_DSH,
+                stamp,
+                events,
+                commit_stamp: ok,
             }
         }
         ParseJob::CommandCode {
@@ -2117,6 +2157,35 @@ fn run_parse_job(job: ParseJob, cutoff_ms: i64) -> ParsedFileBatch {
                 commit_stamp: ok,
             }
         }
+    }
+}
+
+fn dsh_turn_to_request_event(turn: dsh_quota::Turn) -> ParsedRequestEvent {
+    let totals = turn.event.totals;
+    let latency_ms = turn
+        .start_ms
+        .and_then(|start| clamp_latency(start, turn.ts_ms, MAX_PLAUSIBLE_LATENCY_MS));
+    ParsedRequestEvent {
+        request_id: format!("dsh:{}", turn.id),
+        provider: PROVIDER_DSH,
+        source: PROVIDER_DSH,
+        model: turn.event.model,
+        ts_ms: turn.ts_ms,
+        input_tokens: totals.input_tokens,
+        cached_input_tokens: totals.cached_input_tokens,
+        output_tokens: totals.output_tokens,
+        reasoning_tokens: totals.reasoning_tokens,
+        total_tokens: totals.total_tokens,
+        latency_ms,
+        ttft_ms: None,
+        decode_ms: None,
+        // step/start precedes request preparation in Harness.
+        timing_precision: if latency_ms.is_some() {
+            PRECISION_ESTIMATED
+        } else {
+            PRECISION_NONE
+        },
+        model_calls: 1,
     }
 }
 
@@ -9170,6 +9239,54 @@ mod tests {
 
         drop(conn);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn dsh_sqlite_upgrade_keeps_legacy_request_stamps_current() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE file_sync_state(file_key TEXT PRIMARY KEY, provider TEXT, parser_version INTEGER);
+             INSERT INTO file_sync_state VALUES ('dsh:legacy', 'dsh', 3), ('dsh:sqlite:db', 'dsh', 3);",
+        )
+        .unwrap();
+        assert!(db_has_stale_parser_version(&conn));
+        let version = i64::from(dsh_quota::SQLITE_PARSER_VERSION);
+        conn.execute(
+            "UPDATE file_sync_state SET parser_version = ?1 WHERE file_key = 'dsh:sqlite:db'",
+            [version],
+        )
+        .unwrap();
+        assert!(!db_has_stale_parser_version(&conn));
+        assert_eq!(expected_parser_version(PROVIDER_DSH), 3);
+
+        // A settled database with an incomplete schema must retry without committing v4.
+        let home = tempfile::tempdir().unwrap();
+        let roots = ScanRoots::under_home(home.path());
+        let root = roots.dsh_sessions_dir.as_ref().unwrap();
+        let db = dsh_quota::sqlite_db_path(root);
+        let legacy = root.join("project/legacy/session.jsonl");
+        let mut existing = HashMap::new();
+        for (prefix, path) in [("dsh:sqlite:", &db), ("dsh:", &legacy)] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            File::create(path)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(60))
+                .unwrap();
+            let key = format!("{prefix}{}", path.to_string_lossy());
+            existing.insert(key, build_stamp(path, None, 3, i64::MAX).unwrap());
+        }
+        let (_, stale, batches) = prepare_sync_batches(&existing, &roots, 2);
+        assert!(stale.is_empty());
+        assert_eq!(batches.len(), 1);
+        assert_eq!(
+            batches[0].file_key,
+            format!("dsh:sqlite:{}", db.to_string_lossy())
+        );
+        assert_eq!(batches[0].stamp.parser_version, version);
+        assert!(!batches[0].commit_stamp);
+        // Once a successful scan records the new version, both files hit the cache.
+        existing.get_mut(&batches[0].file_key).unwrap().parser_version = version;
+        assert!(prepare_sync_batches(&existing, &roots, 2).2.is_empty());
     }
 
     #[test]

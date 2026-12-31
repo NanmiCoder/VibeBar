@@ -84,7 +84,7 @@ pub fn expected_parser_version(provider: &str) -> u32 {
         PROVIDER_QODER => 2,
         PROVIDER_TRAE => 1,
         PROVIDER_COMMANDCODE => 2,
-        PROVIDER_DSH => 2,
+        PROVIDER_DSH => 3,
         PROVIDER_OPENCODE => 1,
         PROVIDER_ZCODE => 2,
         _ => 1,
@@ -354,6 +354,13 @@ pub enum IndexedPayload {
         path: String,
         #[serde(default)]
         latest_own_date: Option<NaiveDate>,
+        turns: Vec<ClaudeIndexedTurn>,
+    },
+    DshSqlite {
+        // Pre-versioned SQLite entries load as 0 without resetting the DSH section.
+        #[serde(default)]
+        parser_version: u32,
+        session_dates: Vec<(String, NaiveDate)>,
         turns: Vec<ClaudeIndexedTurn>,
     },
     CommandCode {
@@ -711,6 +718,13 @@ enum DirtyJobSpec {
         hot: bool,
     },
     ForkableJsonl {
+        entry_key: String,
+        path: PathBuf,
+        stamp: Vec<Option<FileStamp>>,
+        mtime: (i64, u32),
+        hot: bool,
+    },
+    DshSqlite {
         entry_key: String,
         path: PathBuf,
         stamp: Vec<Option<FileStamp>>,
@@ -1275,6 +1289,45 @@ impl DirtyJob {
                     },
                 ))
             }
+            DirtyJobSpec::DshSqlite {
+                entry_key,
+                path,
+                stamp,
+                mtime,
+                hot,
+            } => {
+                let scanned = dsh_quota::try_scan_sqlite(path, Some(retention_cutoff_date)).ok()?;
+                let turns = scanned
+                    .turns
+                    .into_iter()
+                    .filter(|t| t.event.local_date >= retention_cutoff_date)
+                    .map(|t| ClaudeIndexedTurn {
+                        detail: match (t.cache_writes, t.has_cache_read) {
+                            (None, true) => RequestDetail::ReadsOnly,
+                            (writes, _) => RequestDetail::from_total(writes),
+                        },
+                        local_date: t.event.local_date,
+                        msg_id: Some(t.id),
+                        model: t.event.model,
+                        totals: t.event.totals,
+                    })
+                    .collect();
+                Some((
+                    self.provider,
+                    entry_key.clone(),
+                    IndexedEntry {
+                        stamp: stamp.clone(),
+                        mtime_secs: mtime.0,
+                        mtime_nanos: mtime.1,
+                        hot_on_last_scan: *hot,
+                        payload: IndexedPayload::DshSqlite {
+                            parser_version: dsh_quota::SQLITE_PARSER_VERSION,
+                            session_dates: scanned.session_dates,
+                            turns,
+                        },
+                    },
+                ))
+            }
             DirtyJobSpec::OpenCodeDb {
                 entry_key,
                 path,
@@ -1400,6 +1453,14 @@ fn snapshot_section_meta(sec: Option<&ProviderIndexSection>) -> HashMap<String, 
     };
     sec.entries
         .iter()
+        // Omit stale stamps from discovery. Keep the payload until a re-read succeeds.
+        .filter(|(_, e)| {
+            !matches!(
+                &e.payload,
+                IndexedPayload::DshSqlite { parser_version, .. }
+                    if *parser_version != dsh_quota::SQLITE_PARSER_VERSION
+            )
+        })
         .map(|(k, e)| {
             let antigravity_db_path = match &e.payload {
                 IndexedPayload::Antigravity { db_path, .. } => Some(db_path.clone()),
@@ -1817,6 +1878,36 @@ fn discover_provider_plan(
                         mtime,
                         hot,
                     });
+                }
+            }
+            if provider == PROVIDER_DSH {
+                if let Some(root) = roots.dsh_sessions_dir.as_deref() {
+                    let db_path = dsh_quota::sqlite_db_path(root);
+                    let wal = {
+                        let mut raw = db_path.as_os_str().to_os_string();
+                        raw.push("-wal");
+                        PathBuf::from(raw)
+                    };
+                    // Exclude `-shm` for the same reason as OpenCode: read-only WAL inspection
+                    // can touch `-shm` mtime and cause cache thrashing.
+                    let (stamp, mtime, hot) =
+                        inspect_composite_paths(&[&db_path, &wal], scan_started);
+                    if mtime.0 != i64::MIN {
+                        let entry_key = String::from("dsh:sqlite");
+                        seen_keys.insert(entry_key.clone());
+                        let existing = existing_meta.get(&entry_key);
+                        if is_meta_cache_hit(existing, &stamp, hot) {
+                            cached_hits += 1;
+                        } else {
+                            dirty_specs.push(DirtyJobSpec::DshSqlite {
+                                entry_key,
+                                path: db_path,
+                                stamp,
+                                mtime,
+                                hot,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -3510,10 +3601,22 @@ fn project_with_usage(
                     IndexedPayload::Dsh { path, latest_own_date, turns } => {
                         // A fork's UUID may sort before its parent. Count activity
                         // after the seed independently of who owns copied rows.
+                        // Key by encoded session directory name so a session imported
+                        // into SQLite (while its JSONL file remains on disk) counts once.
                         if latest_own_date.is_some_and(|d| d >= query_cutoff_date) {
-                            seen_sessions.insert(path.clone());
+                            seen_sessions.insert(dsh_quota::jsonl_session_key(Path::new(path)));
                         }
                         Some((path.as_str(), turns.as_slice()))
+                    }
+                    IndexedPayload::DshSqlite {
+                        session_dates, turns, ..
+                    } => {
+                        for (session_id, d) in session_dates {
+                            if *d >= query_cutoff_date {
+                                seen_sessions.insert(dsh_quota::encode_segment(session_id));
+                            }
+                        }
+                        Some(("dsh:sqlite", turns.as_slice()))
                     }
                     IndexedPayload::CommandCode { path, turns } => {
                         Some((path.as_str(), turns.as_slice()))
@@ -4379,6 +4482,53 @@ mod tests {
         format!(
             "{{\"type\":\"assistant\",\"timestamp\":\"{ts}\",\"message\":{{\"id\":\"{msg_id}\",\"model\":\"{model}\",\"usage\":{{\"input_tokens\":{input},\"cache_read_input_tokens\":{cache_read},\"cache_creation_input_tokens\":0,\"output_tokens\":{output}}}}}}}\n"
         )
+    }
+
+    #[test]
+    fn dsh_sqlite_upgrade_reparses_only_the_unversioned_entry_once() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".dsh/sessions");
+        let db = dsh_quota::sqlite_db_path(&root);
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE segments(segment_id);
+                 CREATE TABLE segment_paths(segment_id, member_id, end_seq);
+                 CREATE TABLE sessions(session_id, head_segment_id, inherited_count);
+                 CREATE TABLE events(segment_id, seq, type, time, codec, data);",
+            )
+            .unwrap();
+        File::options()
+            .write(true)
+            .open(&db)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+        write_backdated_file(&root.join("project/legacy/session.jsonl"), "", 60);
+        let path = home.path().join("index.zst");
+        let scan = || {
+            let manager = TokenIndexManager::with_config(
+                path.clone(),
+                Some(ScanRoots::under_home(home.path())),
+                Duration::ZERO,
+            );
+            let (report, _) = manager.local_token_usage(Some(PROVIDER_DSH), false);
+            let stats = manager.stats();
+            (stats.files_parsed, stats.files_cached, report.dsh_sessions)
+        };
+        assert_eq!(scan(), (2, 0, 0));
+
+        // Simulate a pre-upgrade index with stale data and unchanged DB/WAL stamps.
+        let mut old = serde_json::to_value(load_index_from_disk(&path).unwrap()).unwrap();
+        let section = &mut old["providers"][PROVIDER_DSH];
+        assert_eq!(section["parser_version"], 3);
+        let payload = &mut section["entries"]["dsh:sqlite"]["payload"];
+        payload.as_object_mut().unwrap().remove("parser_version");
+        payload["session_dates"] = serde_json::json!([["stale", Local::now().date_naive()]]);
+        save_index_json_to_disk(&path, &serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(scan(), (1, 1, 0));
+        assert_eq!(scan(), (0, 2, 0));
     }
 
     #[test]
