@@ -18,6 +18,8 @@ use std::time::{Duration, Instant, SystemTime};
 pub const LOCAL_SOURCE: &str = "official_dsh_cli_local";
 const ACCOUNT_FILE: &str = ".credentials.yaml";
 const MAX_DECODED_EVENT_BYTES: u64 = 16 * 1024 * 1024;
+// Version 3 shared the JSONL stamp and could attribute forks to a later model.
+pub(crate) const SQLITE_PARSER_VERSION: u32 = 4;
 
 fn home() -> Option<PathBuf> {
     std::env::var("DSH_HOME")

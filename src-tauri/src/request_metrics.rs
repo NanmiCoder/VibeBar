@@ -698,15 +698,28 @@ fn load_synced_horizon(conn: &Connection) -> i64 {
 
 fn db_has_stale_parser_version(conn: &Connection) -> bool {
     let Ok(mut stmt) = conn.prepare(
-        "SELECT provider, MIN(parser_version) FROM file_sync_state GROUP BY provider",
+        "SELECT provider, MIN(parser_version),
+                provider = ?1 AND file_key GLOB 'dsh:sqlite:*' AS is_dsh_sqlite
+         FROM file_sync_state GROUP BY provider, is_dsh_sqlite",
     ) else {
         return false;
     };
-    let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) else {
+    let Ok(rows) = stmt.query_map([PROVIDER_DSH], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, bool>(2)?,
+        ))
+    }) else {
         return false;
     };
-    for row in rows.flatten() {
-        if row.1 < expected_parser_version(&row.0) {
+    for (provider, version, is_dsh_sqlite) in rows.flatten() {
+        let expected = if is_dsh_sqlite {
+            i64::from(dsh_quota::SQLITE_PARSER_VERSION)
+        } else {
+            expected_parser_version(&provider)
+        };
+        if version < expected {
             return true;
         }
     }
@@ -1356,7 +1369,8 @@ fn prepare_sync_batches(
             let wal_path = sqlite_sidecar_path(&db_path, "-wal");
             let aux = wal_path.is_file().then_some(wal_path.as_path());
             let file_key = format!("dsh:sqlite:{}", db_path.to_string_lossy());
-            if let Some(stamp) = build_stamp(&db_path, aux, ver, scan_now_secs) {
+            let sqlite_ver = i64::from(dsh_quota::SQLITE_PARSER_VERSION);
+            if let Some(stamp) = build_stamp(&db_path, aux, sqlite_ver, scan_now_secs) {
                 seen_file_keys.insert(file_key.clone());
                 dsh_sqlite_candidate = Some((file_key, stamp, db_path));
             }
@@ -9225,6 +9239,54 @@ mod tests {
 
         drop(conn);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn dsh_sqlite_upgrade_keeps_legacy_request_stamps_current() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE file_sync_state(file_key TEXT PRIMARY KEY, provider TEXT, parser_version INTEGER);
+             INSERT INTO file_sync_state VALUES ('dsh:legacy', 'dsh', 3), ('dsh:sqlite:db', 'dsh', 3);",
+        )
+        .unwrap();
+        assert!(db_has_stale_parser_version(&conn));
+        let version = i64::from(dsh_quota::SQLITE_PARSER_VERSION);
+        conn.execute(
+            "UPDATE file_sync_state SET parser_version = ?1 WHERE file_key = 'dsh:sqlite:db'",
+            [version],
+        )
+        .unwrap();
+        assert!(!db_has_stale_parser_version(&conn));
+        assert_eq!(expected_parser_version(PROVIDER_DSH), 3);
+
+        // A settled database with an incomplete schema must retry without committing v4.
+        let home = tempfile::tempdir().unwrap();
+        let roots = ScanRoots::under_home(home.path());
+        let root = roots.dsh_sessions_dir.as_ref().unwrap();
+        let db = dsh_quota::sqlite_db_path(root);
+        let legacy = root.join("project/legacy/session.jsonl");
+        let mut existing = HashMap::new();
+        for (prefix, path) in [("dsh:sqlite:", &db), ("dsh:", &legacy)] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            File::create(path)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(60))
+                .unwrap();
+            let key = format!("{prefix}{}", path.to_string_lossy());
+            existing.insert(key, build_stamp(path, None, 3, i64::MAX).unwrap());
+        }
+        let (_, stale, batches) = prepare_sync_batches(&existing, &roots, 2);
+        assert!(stale.is_empty());
+        assert_eq!(batches.len(), 1);
+        assert_eq!(
+            batches[0].file_key,
+            format!("dsh:sqlite:{}", db.to_string_lossy())
+        );
+        assert_eq!(batches[0].stamp.parser_version, version);
+        assert!(!batches[0].commit_stamp);
+        // Once a successful scan records the new version, both files hit the cache.
+        existing.get_mut(&batches[0].file_key).unwrap().parser_version = version;
+        assert!(prepare_sync_batches(&existing, &roots, 2).2.is_empty());
     }
 
     #[test]

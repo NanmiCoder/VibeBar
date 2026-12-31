@@ -357,6 +357,9 @@ pub enum IndexedPayload {
         turns: Vec<ClaudeIndexedTurn>,
     },
     DshSqlite {
+        // Pre-versioned SQLite entries load as 0 without resetting the DSH section.
+        #[serde(default)]
+        parser_version: u32,
         session_dates: Vec<(String, NaiveDate)>,
         turns: Vec<ClaudeIndexedTurn>,
     },
@@ -1318,6 +1321,7 @@ impl DirtyJob {
                         mtime_nanos: mtime.1,
                         hot_on_last_scan: *hot,
                         payload: IndexedPayload::DshSqlite {
+                            parser_version: dsh_quota::SQLITE_PARSER_VERSION,
                             session_dates: scanned.session_dates,
                             turns,
                         },
@@ -1449,6 +1453,14 @@ fn snapshot_section_meta(sec: Option<&ProviderIndexSection>) -> HashMap<String, 
     };
     sec.entries
         .iter()
+        // Omit stale stamps from discovery. Keep the payload until a re-read succeeds.
+        .filter(|(_, e)| {
+            !matches!(
+                &e.payload,
+                IndexedPayload::DshSqlite { parser_version, .. }
+                    if *parser_version != dsh_quota::SQLITE_PARSER_VERSION
+            )
+        })
         .map(|(k, e)| {
             let antigravity_db_path = match &e.payload {
                 IndexedPayload::Antigravity { db_path, .. } => Some(db_path.clone()),
@@ -3594,7 +3606,9 @@ fn project_with_usage(
                         }
                         Some((path.as_str(), turns.as_slice()))
                     }
-                    IndexedPayload::DshSqlite { session_dates, turns } => {
+                    IndexedPayload::DshSqlite {
+                        session_dates, turns, ..
+                    } => {
                         for (session_id, d) in session_dates {
                             if *d >= query_cutoff_date {
                                 seen_sessions.insert(dsh_quota::encode_segment(session_id));
@@ -4444,6 +4458,53 @@ mod tests {
         format!(
             "{{\"type\":\"assistant\",\"timestamp\":\"{ts}\",\"message\":{{\"id\":\"{msg_id}\",\"model\":\"{model}\",\"usage\":{{\"input_tokens\":{input},\"cache_read_input_tokens\":{cache_read},\"cache_creation_input_tokens\":0,\"output_tokens\":{output}}}}}}}\n"
         )
+    }
+
+    #[test]
+    fn dsh_sqlite_upgrade_reparses_only_the_unversioned_entry_once() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".dsh/sessions");
+        let db = dsh_quota::sqlite_db_path(&root);
+        fs::create_dir_all(db.parent().unwrap()).unwrap();
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE segments(segment_id);
+                 CREATE TABLE segment_paths(segment_id, member_id, end_seq);
+                 CREATE TABLE sessions(session_id, head_segment_id, inherited_count);
+                 CREATE TABLE events(segment_id, seq, type, time, codec, data);",
+            )
+            .unwrap();
+        File::options()
+            .write(true)
+            .open(&db)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+        write_backdated_file(&root.join("project/legacy/session.jsonl"), "", 60);
+        let path = home.path().join("index.zst");
+        let scan = || {
+            let manager = TokenIndexManager::with_config(
+                path.clone(),
+                Some(ScanRoots::under_home(home.path())),
+                Duration::ZERO,
+            );
+            let (report, _) = manager.local_token_usage(Some(PROVIDER_DSH), false);
+            let stats = manager.stats();
+            (stats.files_parsed, stats.files_cached, report.dsh_sessions)
+        };
+        assert_eq!(scan(), (2, 0, 0));
+
+        // Simulate a pre-upgrade index with stale data and unchanged DB/WAL stamps.
+        let mut old = serde_json::to_value(load_index_from_disk(&path).unwrap()).unwrap();
+        let section = &mut old["providers"][PROVIDER_DSH];
+        assert_eq!(section["parser_version"], 3);
+        let payload = &mut section["entries"]["dsh:sqlite"]["payload"];
+        payload.as_object_mut().unwrap().remove("parser_version");
+        payload["session_dates"] = serde_json::json!([["stale", Local::now().date_naive()]]);
+        save_index_json_to_disk(&path, &serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(scan(), (1, 1, 0));
+        assert_eq!(scan(), (0, 2, 0));
     }
 
     #[test]
